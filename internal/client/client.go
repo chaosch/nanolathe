@@ -301,8 +301,9 @@ type Client struct {
 	// shared by pointer with the record workers; texGen changes whenever the
 	// indices above are replaced, so a table built against old indices is
 	// rebuilt rather than read.
-	texRefs *sync.Map
-	texGen  uint64
+	texRefs      *sync.Map
+	texRefsCount int
+	texGen       uint64
 	// modelTextures is supplied by battle composition. Its players are bound
 	// before ticks begin; this client only reads the selected primitive frame.
 	modelTextures *ModelTextureRegistry

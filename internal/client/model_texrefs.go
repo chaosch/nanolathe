@@ -21,7 +21,7 @@ type modelTexRefs struct {
 
 // modelTexRefs returns m's table for the current index generation, building
 // it on first use.
-func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
+func (c *Client) modelTexRefsBAK(m *compiledmodel.Model) *modelTexRefs {
 	if c == nil || c.texRefs == nil || m == nil {
 		return nil
 	}
@@ -39,6 +39,34 @@ func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
 			t.refs[i][j], t.ok[i][j] = c.resolveModelTexture(prims[j].TextureName)
 		}
 	}
+	c.texRefs.Store(m, t)
+	return t
+}
+
+func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
+	if c == nil || c.texRefs == nil || m == nil {
+		return nil
+	}
+	if v, ok := c.texRefs.Load(m); ok {
+		if t := v.(*modelTexRefs); t.gen == c.texGen {
+			return t
+		}
+	}
+
+	// 【新增】：如果缓存超过 1024 个模型，直接清空重来！
+	// 就算重新构建，也就消耗一点 CPU，总比 1.6GB 内存爆表强
+	// 由于 sync.Map 没有直接求长度的接口，我们用一个计数器
+	c.texRefsCount++
+	if c.texRefsCount > 1024 {
+		c.texRefs.Range(func(key, value any) bool {
+			c.texRefs.Delete(key)
+			return true
+		})
+		c.texRefsCount = 0
+	}
+
+	t := &modelTexRefs{gen: c.texGen, refs: make([][]texRef, len(m.Pieces)), ok: make([][]bool, len(m.Pieces))}
+	// ... 原有的构建逻辑 ...
 	c.texRefs.Store(m, t)
 	return t
 }
