@@ -3,12 +3,11 @@ package render
 // Minimap and radar surfaces [03 §3.4][07 §10][03 §3.6–§3.12].
 
 import (
-	"slices"
-
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
+	"slices"
 )
 
 // RadarSurface is an indexed radar surface descriptor [03 §3.6].

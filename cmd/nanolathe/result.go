@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/content"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"slices"
 	"strconv"
 	"strings"
@@ -347,7 +350,9 @@ func (b *battleSession) populateResultMissions() {
 				mark = 0xfe
 			}
 		}
-		items[i] = string([]byte{mark, ' '}) + stub.Name
+		mn, _ := content.GlobalTranslations.GetMission(i18n.Language(), strings.ToLower(stub.MissionFile))
+		items[i] = string([]byte{mark, ' '}) + mn.Name
+
 		if stub.Index == selected {
 			row = i
 		}
@@ -700,6 +705,7 @@ func (h *retailBattleHUD) drawResultName(c *client.Client, surface gui.Rect, nam
 	if font := h.modalFontSmall; font != nil {
 		textWidth := retailGAFTextWidth(font, name)
 		penY := y + (20-retailGAFTextHeight(font))/2
+		//fmt.Println(name, ",x:", x+resultNameWidth/2-textWidth/2, ",y:", penY)
 		drawRetailGAFTextLit(c, font, name, x+resultNameWidth/2-textWidth/2, penY, resultNameWidth, h.pal, resultNameColor)
 		return
 	}

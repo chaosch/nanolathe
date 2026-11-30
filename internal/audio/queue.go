@@ -521,9 +521,7 @@ func (q *Queue) resolve(e Entry, now uint32, audible, showText bool) {
 			}
 		}
 		if line != "" && alive && unitName != "" {
-			if i18n.I18nLanguageNeedCJK() && !i18n.HasCJK(line) {
-				line = i18n.T(line)
-			}
+			line = i18n.T(line)
 			line = unitName + ": " + line
 			if q.onSpeech != nil {
 				q.onSpeech(line)

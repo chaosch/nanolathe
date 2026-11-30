@@ -166,9 +166,7 @@ func (c *Client) UITextWidth(fnt *formats.FNT, text string, x, y, maxWidth int, 
 	if c.fnt == nil || fnt == nil {
 		return
 	}
-	if i18n.I18nLanguageNeedCJK() && !hasCJK(text) || i18n.Language() != i18n.English {
-		text = i18n.T(text)
-	}
+	text = i18n.T(text)
 	c.emitGlyphs(drawlist.Glyphs{
 		Font:     fnt,
 		Text:     text,

@@ -675,6 +675,8 @@ func (g *gameShell) drawBriefingLine(c *client.Client, text string, x, y int, co
 	}
 	if g != nil && g.briefingFont != nil {
 		width, _ := c.Size()
+		//briefingFont height fixed on 12pix
+		g.briefingFont.Height = 12
 		c.UITextWidth(g.briefingFont, text, x, y, width-x, color)
 		return
 	}

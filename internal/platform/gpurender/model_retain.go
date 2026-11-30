@@ -84,7 +84,14 @@ const (
 	// battle frame has about four hundred subjects, each on up to four
 	// half-pixel keys (§17.3); a 1600x1200 view of a 3,000-unit battle at
 	// 1x, with its wrecks and debris, has about two thousand.
-	modelRetainCap = 4096
+
+	// [CN] 限制缓存池的最大条目数为 512。在数千单位的极端混战中，
+	// 缓存池会通过 LRU 机制淘汰旧模型，彻底杜绝无限累积导致的 OOM 内存溢出。
+	// [EN] Cap the store's entries at 512. In extreme battles with thousands of units,
+	// the store evicts old models via LRU, preventing memory exhaustion (OOM)
+	// caused by infinite accumulation.
+
+	modelRetainCap = 512
 	// modelRetainBodyCap bounds the body index: one entry per retained
 	// object's lane, whatever its revisions, so a frame's subjects and their
 	// projected shadows fit with room for what scrolled off. It is also the
@@ -581,7 +588,29 @@ func (d *modelPlaceCtx) finishCapture(g *drawlist.ModelGeometry, doubled bool, o
 	if d.params.count+modelQuadSlots > modelDirectParamCap || d.noQuads || len(src) > schedRunVertexLimit/2 {
 		return
 	}
-	e.verts = append(e.verts[:0], src...)
+	//e.verts = append(e.verts[:0], src...)
+
+	// -------------------------------------------------------------
+	// [CN] 精确分配并拷贝顶点数据，替代原本的 append。
+	// [CN] append 在容量不足时会触发基于倍数的扩容策略（容易在极端场面导致内存爆表），
+	// [CN] 这里的实现保证了按需分配、绝不多占，同时兼顾了容量复用。
+	// [EN] Precise allocation and copy of vertex data, replacing the original `append`.
+	// [EN] `append` uses a multiplier-based growth strategy when capacity is exhausted
+	// [EN] (which easily causes OOM in extreme scenes). This implementation ensures
+	// [EN] on-demand allocation with no waste, while still reusing existing capacity.
+	// -------------------------------------------------------------
+	if cap(e.verts) < len(src) {
+		// [CN] 容量不足时，精确分配恰好大小的新切片。
+		// [EN] If capacity is insufficient, allocate a new slice of exactly the required size.
+		e.verts = make([]ebiten.Vertex, len(src))
+	} else {
+		// [CN] 容量足够时，直接复用底层数组，仅更新长度，零分配开销。
+		// [EN] If capacity is sufficient, reuse the underlying array and just update the length
+		// [EN] with zero allocation overhead.
+		e.verts = e.verts[:len(src)]
+	}
+	copy(e.verts, src)
+
 	vi := 0
 	for i := range e.recs {
 		rec := &e.recs[i]

@@ -9,7 +9,7 @@ import (
 
 func retailGAFGlyphDispatch(font *formats.GAFEntry, r rune) *formats.GAFFrame {
 	//fmt.Println(string(r))
-	if i18n.I18nLanguageNeedCJK() && i18n.HasCJK(string(r)) {
+	if i18n.HasCJK(string(r)) {
 		return retailGAFGlyphCJK(font, r)
 	}
 	return retailGAFGlyph(font, byte(r))
@@ -33,8 +33,5 @@ func retailGAFGlyphCJK(font *formats.GAFEntry, r rune) *formats.GAFFrame {
 	if g == nil {
 		return nil
 	}
-	f := g.Frame()
-	f.Width = uint16(g.Advance)
-	f.YOffset = int16(tier.Px)
-	return f
+	return g.FrameFor(tier.Name, uint16(g.Advance), int16(retailGAFBaselineHeight(font))+2)
 }

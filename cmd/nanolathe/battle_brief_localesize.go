@@ -131,7 +131,7 @@ func retailWordWrapForCJK(text string, width int, measure func(string) int) stri
 	return out.String()
 }
 func briefingLayLineIncludeCJK(raw string, measure func(string) int, open *bool, budget int) briefingTextLine {
-	if i18n.I18nLanguageNeedCJK() && i18n.HasCJK(raw) {
+	if i18n.HasCJK(raw) {
 		return briefingLayLineForCJK(raw, measureCJk, open, budget)
 	} else {
 		return briefingLayLine(raw, measure, open, budget)

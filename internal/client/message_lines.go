@@ -124,10 +124,8 @@ func (c *Client) drawMessageLines() {
 // XOffset and its capital-I-normalized YOffset subtracted from the pen, then
 // advances by its frame width [03 R-FONT-01 §6][07 §4].
 func (c *Client) drawMessageGAFText(text string, x, y int) {
-	if i18n.I18nLanguageNeedCJK() {
-		if !i18n.HasCJK(text) {
-			text = i18n.T(text)
-		}
+	text = i18n.T(text)
+	if i18n.HasCJK(text) {
 		face := film.TextFaceInGame("tiny")
 		for _, r := range text {
 			if r < 0x20 {

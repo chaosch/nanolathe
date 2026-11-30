@@ -13,6 +13,17 @@ func materializeGAFFrameNoneText(data []byte, meta *GAFMetadataFrame, cache map[
 	frame.PlainPixels = frame.Pixels
 	frame.PlainTransparent = frame.Transparent
 	cache[meta] = frame
+	// 限制缓存上限，防止长时间战斗内存溢出
+	//Limit the cache size to prevent memory bloat during long battles.
+	if len(cache) > 2000 {
+		for k := range cache {
+			delete(cache, k)
+			if len(cache) <= 1500 {
+				break
+			}
+		}
+	}
+
 	if meta.SubframeCount != 0 {
 		// TODO(question): retail's ordinary loader relocates direct children;
 		// establish whether authored nested child tables are supported before

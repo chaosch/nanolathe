@@ -3,9 +3,8 @@ package formats
 import (
 	"encoding/binary"
 	"fmt"
-	"math"
-
 	"github.com/nanolathe-gg/nanolathe/vfs"
+	"math"
 )
 
 // GAFMetadata is the validated, pixel-free index of an animation bank. It
@@ -430,6 +429,9 @@ func materializeGAFFrame(data []byte, meta *GAFMetadataFrame, cache map[*GAFMeta
 	if frame, ok := cache[meta]; ok {
 		return frame, nil
 	}
+	//if _, ok := cache[meta]; !ok {
+	//	fmt.Fprintf(os.Stderr, "GAF cache miss: meta=%p w=%d h=%d cacheSize=%d\n", meta, meta.Width, meta.Height, len(cache))
+	//}
 	pixelCount := int(meta.Width) * int(meta.Height)
 	frame := &GAFFrame{Width: meta.Width, Height: meta.Height, XOffset: meta.XOffset, YOffset: meta.YOffset, ColorKey: meta.ColorKey, Compressed: meta.Compressed, Unknown2: meta.Unknown2, DataOffset: meta.DataOffset, Unknown3: meta.Unknown3, SubframeCount: meta.SubframeCount, AlternateBlitter: meta.AlternateBlitter, compositeDepth: meta.compositeDepth}
 	frame.Pixels = make([]byte, pixelCount)
@@ -437,6 +439,17 @@ func materializeGAFFrame(data []byte, meta *GAFMetadataFrame, cache map[*GAFMeta
 	frame.PlainPixels = frame.Pixels
 	frame.PlainTransparent = frame.Transparent
 	cache[meta] = frame
+	// 限制缓存上限，防止长时间战斗内存溢出
+	//Limit the cache size to prevent memory bloat during long battles.
+	if len(cache) > 2000 {
+		for k := range cache {
+			delete(cache, k)
+			if len(cache) <= 1500 {
+				break
+			}
+		}
+	}
+
 	if meta.SubframeCount != 0 {
 		// TODO(question): retail's ordinary loader relocates direct children;
 		// establish whether authored nested child tables are supported before

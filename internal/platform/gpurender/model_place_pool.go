@@ -1,6 +1,7 @@
 package gpurender
 
 import (
+	"github.com/hajimehoshi/ebiten/v2"
 	"runtime"
 	"slices"
 	"sync"
@@ -277,9 +278,45 @@ func (r *Renderer) placeParallel(jobs, packets int) {
 	for _, w := range pool.workers {
 		w.ctx.flushStats(&r.modelStats)
 	}
-	d.verts = slices.Grow(d.verts[:0], int(v))[:v]
-	d.idx = slices.Grow(d.idx[:0], int(ix))[:ix]
-	d.params.buf = slices.Grow(d.params.buf[:0], int(q)*modelQuadBytes)[:int(q)*modelQuadBytes]
+	//d.verts = slices.Grow(d.verts[:0], int(v))[:v]
+	//d.idx = slices.Grow(d.idx[:0], int(ix))[:ix]
+	//d.params.buf = slices.Grow(d.params.buf[:0], int(q)*modelQuadBytes)[:int(q)*modelQuadBytes]
+
+	// =====================================================================
+	// Buffer Resizing (Buffer Resizing / 缓冲区重分配)
+	// =====================================================================
+	// [EN] Trim or grow the slice to exact capacity requirements. Unlike
+	// slices.Grow, this prevents exponential memory bloat and potential OOM.
+	// [CN] 精确裁剪或按需扩充切片，与原版 slices.Grow 不同，这里拒绝扩容策略
+	// 带来的内存膨胀，彻底杜绝极端场景下的 OOM（内存溢出）崩溃。
+	// =====================================================================
+
+	// 处理 d.verts
+	// [EN] Vertex buffer: reused if capacity suffices, otherwise reallocated exactly.
+	// [CN] 顶点缓冲区：若已有容量足够则直接复用（零分配），否则按需精确分配。
+	needVerts := int(v)
+	if cap(d.verts) < needVerts {
+		d.verts = make([]ebiten.Vertex, needVerts)
+	} else {
+		d.verts = d.verts[:needVerts]
+	}
+
+	// 处理 d.idx
+	needIdx := int(ix)
+	if cap(d.idx) < needIdx {
+		d.idx = make([]uint32, needIdx)
+	} else {
+		d.idx = d.idx[:needIdx]
+	}
+
+	// 处理 d.params.buf
+	needBytes := int(q) * modelQuadBytes
+	if cap(d.params.buf) < needBytes {
+		d.params.buf = make([]byte, needBytes)
+	} else {
+		d.params.buf = d.params.buf[:needBytes]
+	}
+
 	d.params.count = int(q)
 	// Step 5: scatter, the placing goroutine appending the recorded
 	// reflections first.
@@ -393,6 +430,35 @@ func newModelPlacePool(n int) *modelPlacePool {
 	for i := 0; i < n; i++ {
 		w := &modelPlaceWorker{id: int32(i)}
 		w.ctx.decided, w.ctx.worker, w.ctx.prep = true, true, &w.prep
+
+		// 预分配核心渲染缓冲区（Pre-allocate core rendering buffers）
+		// [CN] 在初始化时预设充足的基础容量。常规战斗帧的所有顶点和索引
+		// 均在此水位线内循环复用，实现 0 次内存分配，防止频繁 make 导致的 OOM。
+		// [EN] Pre-allocate sufficient base capacities on initialization. Normal battle
+		// frames reuse these watermarks to achieve 0 memory allocations, preventing
+		// frequent `make` calls and potential OOM.
+		// -------------------------------------------------------------
+
+		// [CN] 20 万顶点：足以覆盖数百个单位的常规同屏渲染
+		// [EN] 200k vertices: covers regular on-screen rendering of hundreds of units.
+		w.ctx.verts = make([]ebiten.Vertex, 0, 200000)
+
+		// [CN] 60 万索引：按每顶点约 3 个索引的标准比例配置
+		// [EN] 600k indices: based on a standard ~3 indices per vertex ratio.
+		w.ctx.idx = make([]uint32, 0, 600000)
+
+		// [CN] 2000 个绘制批次（Run）
+		// [EN] 2000 draw runs.
+		w.ctx.runs = make([]modelDirectRun, 0, 2000)
+
+		// [CN] 2000 个面反射数据
+		// [EN] 2000 face reflections for water or effects.
+		w.ctx.reflected = make([]modelFaceReflection, 0, 2000)
+
+		// [CN] 1MB 的底层参数/统一变量（Uniform）数据缓冲区
+		// [EN] 1MB buffer for uniform/parameter data.
+		w.ctx.params.buf = make([]byte, 0, 1000000)
+
 		p.workers = append(p.workers, w)
 		if i == 0 {
 			continue

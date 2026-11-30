@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/nanolathe-gg/nanolathe/formats"
 	"image"
 	"image/png"
 	"sync"
@@ -18,8 +19,10 @@ type AtlasGlyph struct {
 	// Scale is how many face units one atlas pixel covers; zero means one.
 	// tools/film-font-cjk writes it for glyphs it rasterizes below the atlas
 	// resolution the Latin faces use.
-	Scale  float64
-	Levels []*image.Gray
+	Scale       float64
+	Levels      []*image.Gray
+	cachedFrame *formats.GAFFrame            // cache
+	tierFrames  map[string]*formats.GAFFrame // cache by tier
 }
 
 // Units is how many face Units one atlas texel of the Glyph covers.
@@ -58,7 +61,6 @@ func loadAtlasFace(name string) *AtlasFace {
 	if err != nil {
 		panic(err)
 	}
-	face.GpuTex = ebiten.NewImageFromImage(atlas)
 	//fmt.Println(face.GpuTex)
 	// ★ 核心：这里必须把整张 PNG 变成 GpuTex！
 	face.GpuTex = ebiten.NewImageFromImage(atlas)

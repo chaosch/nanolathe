@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
+	"unicode/utf8"
 )
 
 // retailGAFTextFont returns the primary frontend GAF-font slot. Frontend text
@@ -135,9 +137,7 @@ func drawRetailGAFTextClipped(c *client.Client, font *formats.GAFEntry, text str
 		return
 	}
 	baselineHeight := retailGAFBaselineHeight(font)
-	if i18n.Language() != i18n.English || i18n.I18nLanguageNeedCJK() && !i18n.HasCJK(text) {
-		text = i18n.T(text)
-	}
+	text = i18n.T(text)
 	remaining := maxWidth
 	for _, r := range text {
 		if r == 0 {
@@ -168,15 +168,14 @@ func drawRetailGAFTextClipped(c *client.Client, font *formats.GAFEntry, text str
 // drawRetailGAFTextLit draws each glyph normally at shade level zero; a
 // non-zero level remaps it through PALETTE.LHT. Only loading-screen stage
 // labels pass a non-zero level [07 §4][03 §4.3.1].
-func drawRetailGAFTextLit(c *client.Client, font *formats.GAFEntry, text string, x, y, maxWidth int, pal *palette.Tables, shade int) {
+func drawRetailGAFTextLit1(c *client.Client, font *formats.GAFEntry, text string, x, y, maxWidth int, pal *palette.Tables, shade int) {
 	if c == nil || font == nil {
 		return
 	}
 	baselineHeight := retailGAFBaselineHeight(font)
-	if i18n.Language() != i18n.English || i18n.I18nLanguageNeedCJK() && !i18n.HasCJK(text) {
-		text = i18n.T(text)
-	}
+	//text = i18n.T(text)
 	remaining := maxWidth
+	fmt.Println(text, ",x:", x, ",y:", y, ",width:", maxWidth)
 	for _, r := range text {
 		if r == 0 {
 			return
@@ -194,11 +193,103 @@ func drawRetailGAFTextLit(c *client.Client, font *formats.GAFEntry, text string,
 			// height. Glyph placement subtracts that normalized value and the
 			// frame XOffset from the text pen; ordinary GUI art uses a different
 			// placement contract [07 §4].
+			fmt.Println(string(r), ",x:", x-int(frame.XOffset), ",y:", y-(int(frame.YOffset)-baselineHeight))
 			c.UIBlitLit(frame,
 				x-int(frame.XOffset),
 				y-(int(frame.YOffset)-baselineHeight),
 				pal, shade,
 			)
+		}
+		x += advance
+		if remaining >= 0 {
+			remaining -= advance
+			if remaining < 0 {
+				return
+			}
+		}
+	}
+}
+
+// rewrite drawRetailGAFTextLit
+func drawRetailGAFTextLit(c *client.Client, font *formats.GAFEntry, text string, x, y, maxWidth int, pal *palette.Tables, shade int) {
+	if c == nil || font == nil {
+		return
+	}
+	baselineHeight := retailGAFBaselineHeight(font)
+	text = i18n.T(text)
+	remaining := maxWidth
+
+	drawByte := func(b byte) bool {
+		frame := retailGAFGlyph(font, b)
+		if frame == nil {
+			return true
+		}
+		advance := int(frame.Width)
+		if remaining >= 0 && remaining < advance {
+			return false
+		}
+		c.UIBlitLit(frame,
+			x-int(frame.XOffset),
+			y-(int(frame.YOffset)-baselineHeight),
+			pal, shade,
+		)
+		x += advance
+		if remaining >= 0 {
+			remaining -= advance
+			if remaining < 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	for len(text) > 0 {
+		b := text[0]
+
+		// 通用规则：不是合法 UTF-8 起始字节，就按 retail 单字节 glyph 画。
+		// 覆盖 0x80–0xBF（续字节）以及 0xF5–0xFF（非法起始字节）。
+		if b >= 0xF5 || (b >= 0x80 && b < 0xC0) {
+			if !drawByte(b) {
+				return
+			}
+			text = text[1:]
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(text)
+		if r == utf8.RuneError && size == 1 {
+			if !drawByte(b) {
+				return
+			}
+			text = text[1:]
+			continue
+		}
+		text = text[size:]
+
+		if r == 0 {
+			return
+		}
+		frame := retailGAFGlyphDispatch(font, r)
+		if frame == nil {
+			continue
+		}
+		advance := int(frame.Width)
+		if remaining >= 0 && remaining < advance {
+			return
+		}
+		if r != 0x20 {
+			if i18n.HasCJK(string(r)) {
+				c.UIBlit(frame,
+					x-int(frame.XOffset),
+					y-(int(frame.YOffset)-baselineHeight),
+				)
+			} else {
+				c.UIBlitLit(frame,
+					x-int(frame.XOffset),
+					y-(int(frame.YOffset)-baselineHeight),
+					pal, shade,
+				)
+			}
 		}
 		x += advance
 		if remaining >= 0 {

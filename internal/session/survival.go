@@ -1,9 +1,11 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nanolathe-gg/nanolathe/internal/ai"
 	"github.com/nanolathe-gg/nanolathe/internal/combat"
@@ -240,9 +242,53 @@ type SurvivalWaveRecord struct {
 
 // SurvivalGroupRecord is one entry direction of a planned wave.
 type SurvivalGroupRecord struct {
-	From   string   `json:"from"`
-	Domain string   `json:"domain"`
-	Units  []string `json:"units"`
+	From   string `json:"from"`
+	Domain string `json:"domain"`
+	// [CN] 改用 map 统计兵种数量，替代原本的全量字符串数组，极大节省内存。
+	// [EN] Use a map to count unit types instead of an array of full strings,
+	// [EN] significantly saving memory.
+	Units map[string]int `json:"units"`
+}
+
+// [CN] 自定义反序列化，完美兼容老存档（数组格式）和新存档（字典格式）。
+// [EN] Custom unmarshaler to perfectly support both old save files (array format)
+// [EN] and new save files (map format).
+func (s *SurvivalGroupRecord) UnmarshalJSON(data []byte) error {
+	type Alias struct {
+		From   string          `json:"from"`
+		Domain string          `json:"domain"`
+		Units  json.RawMessage `json:"units"`
+	}
+	var a Alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	s.From = a.From
+	s.Domain = a.Domain
+	s.Units = make(map[string]int)
+
+	if len(a.Units) == 0 {
+		return nil
+	}
+
+	// 核心：遇到老存档（数组）
+	if a.Units[0] == '[' {
+		var oldUnits []string
+		if err := json.Unmarshal(a.Units, &oldUnits); err != nil {
+			return err
+		}
+		for _, u := range oldUnits {
+			s.Units[u]++
+		}
+		return nil
+	}
+
+	// 遇到新存档（字典）
+	if a.Units[0] == '{' {
+		return json.Unmarshal(a.Units, &s.Units)
+	}
+
+	return nil
 }
 
 // SurvivalReport is the headless report's Survival block.
@@ -679,7 +725,7 @@ func (s *Session) stepSurvival(tick uint32) {
 			st.waveUnits = st.waveUnits[:0]
 			st.cleanLost = false
 			s.survivalCount(0)
-			s.survivalSay(tick, fmt.Sprintf("Wave %d has arrived", st.wave))
+			s.survivalSay(tick, i18n.T(fmt.Sprintf("Wave %d has arrived", st.wave)))
 		}
 	case survivalActive:
 		s.survivalSpawn(tick)
@@ -727,6 +773,51 @@ func (s *Session) stepSurvival(tick uint32) {
 	}
 }
 
+var survivalBeginWarningCalls atomic.Int64
+
+//	func (s *Session) survivalBeginWarning1(tick uint32) {
+//		n := survivalBeginWarningCalls.Add(1)
+//		fmt.Printf("survivalBeginWarning called %d times, wave=%d tick=%d\n", n, s.Survival.wave, tick)
+//		st := s.Survival
+//		st.wave++
+//		st.plan = s.survivalPlanWave(tick, s.survivalEntry())
+//		st.phase = survivalWarning
+//		st.phaseEnd = tick + st.tuning.WarningTime
+//		rec := SurvivalWaveRecord{Number: st.wave, Tick: tick, Budget: st.plan.Budget}
+//		for _, g := range st.plan.Groups {
+//			gr := SurvivalGroupRecord{From: compassWord(g.Angle), Domain: g.Domain.String()}
+//			for _, i := range g.Picks {
+//				gr.Units = append(gr.Units, st.pool.Units[i].Key)
+//			}
+//			rec.Groups = append(rec.Groups, gr)
+//		}
+//		st.history = append(st.history, rec)
+//		s.survivalPublishWarning(tick)
+//		var parts []string
+//		for _, g := range st.plan.Groups {
+//			dir := compassWord(g.Angle)
+//			var domainWord string
+//			switch g.Domain {
+//			case survival.Air:
+//				domainWord = "air"
+//			case survival.Naval:
+//				domainWord = "naval"
+//			case survival.Hover:
+//				domainWord = "hover"
+//			case survival.Amphibious:
+//				domainWord = "amphibious"
+//			case survival.Ground:
+//				domainWord = "ground"
+//			default:
+//				domainWord = "unknown"
+//			}
+//			phrase := fmt.Sprintf("%s from the %s", domainWord, dir)
+//			parts = append(parts, i18n.T(phrase))
+//		}
+//		s.survivalSay(tick, i18n.T(fmt.Sprintf("Wave %d incoming: %s", st.wave, strings.Join(parts, ", "))))
+//	}
+
+// rewrite survivalBeginWarning
 func (s *Session) survivalBeginWarning(tick uint32) {
 	st := s.Survival
 	st.wave++
@@ -734,11 +825,34 @@ func (s *Session) survivalBeginWarning(tick uint32) {
 	st.phase = survivalWarning
 	st.phaseEnd = tick + st.tuning.WarningTime
 	rec := SurvivalWaveRecord{Number: st.wave, Tick: tick, Budget: st.plan.Budget}
+	// -------------------------------------------------------------
+	// 遍历当前波次的每一个进攻分组（方向和兵种大类）
+	// [EN] Iterate through each attack group (direction and domain) of the current wave.
+	// -------------------------------------------------------------
 	for _, g := range st.plan.Groups {
-		gr := SurvivalGroupRecord{From: compassWord(g.Angle), Domain: g.Domain.String()}
-		for _, i := range g.Picks {
-			gr.Units = append(gr.Units, st.pool.Units[i].Key)
+		gr := SurvivalGroupRecord{
+			From:   compassWord(g.Angle),
+			Domain: g.Domain.String(),
+			// [CN] 改用 map 统计兵种数量，替代原本的全量字符串数组，极大节省内存。
+			// [EN] Use a map to count unit types instead of an array of full strings,
+			// [EN] significantly saving memory.
+			Units: make(map[string]int),
 		}
+
+		// -------------------------------------------------------------
+		// 统计当前分组内每种兵的具体数量
+		// [EN] Count the exact quantity of each unit type within the current group.
+		// -------------------------------------------------------------
+		for _, i := range g.Picks {
+			key := st.pool.Units[i].Key
+			// [CN] O(1) 复杂度累加数量，不再触发任何数组扩容或内存分配
+			// [EN] O(1) complexity to accumulate the count, avoiding any array
+			// [EN] resizing or memory allocation.
+			gr.Units[key]++
+		}
+
+		// [CN] 将该分组的统计结果追加到当前波次的记录中
+		// [EN] Append the group's statistical results to the current wave record.
 		rec.Groups = append(rec.Groups, gr)
 	}
 	st.history = append(st.history, rec)

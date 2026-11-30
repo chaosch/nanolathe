@@ -241,60 +241,150 @@ func (f *InGameAtlasFace) Frame(rn rune) *formats.GAFFrame {
 // Frame 从 Levels[0] 切出 GAFFrame，Pixels 存调色板索引 64~79。
 // Levels[0] 带 2px padding，字形在 (2,2) 开始。
 // 约定：灰度 0 = 透明；灰度 1 = 纯黑描边；其余 = 字形亮度。
+func (g *AtlasGlyph) Frame1() *formats.GAFFrame {
+	if g == nil || g.W <= 0 || g.H <= 0 || len(g.Levels) == 0 {
+		return nil
+	}
+	fmt.Printf("Frame cache miss: g=%p w=%d h=%d\n", g, g.W, g.H)
+	if g.cachedFrame == nil {
+		if g.cachedFrame == nil {
+		}
+
+		src := g.Levels[0]
+		if src == nil {
+			return nil
+		}
+
+		const pad = 2
+		w, h := g.W, g.H
+		pixels := make([]byte, w*h)
+		transparent := make([]bool, w*h)
+		b := src.Bounds()
+
+		for ty := 0; ty < h; ty++ {
+			for tx := 0; tx < w; tx++ {
+				sx := pad + tx
+				sy := pad + ty
+				idx := ty*w + tx
+
+				if sx < b.Min.X || sx >= b.Max.X || sy < b.Min.Y || sy >= b.Max.Y {
+					transparent[idx] = true
+					continue
+				}
+				gray := src.GrayAt(sx, sy).Y
+				if gray == 0 {
+					transparent[idx] = true
+					continue
+				}
+				if gray == 1 {
+					pixels[idx] = 79 // 描边
+					continue
+				}
+				ratio := math.Pow(float64(gray)/255.0, 0.8)
+				palIdx := 64 + int((1.0-ratio)*15)
+				if palIdx < 64 {
+					palIdx = 64
+				}
+				if palIdx > 78 {
+					palIdx = 78
+				}
+				pixels[idx] = byte(palIdx)
+			}
+		}
+		g.cachedFrame = &formats.GAFFrame{
+			Width:       uint16(w),
+			Height:      uint16(h),
+			Pixels:      pixels,
+			Transparent: transparent,
+		}
+	}
+	f := *g.cachedFrame
+	return &f
+}
+
+// 1. Frame 直接返回只读缓存，彻底消除 f := *g.cachedFrame 的分配
 func (g *AtlasGlyph) Frame() *formats.GAFFrame {
 	if g == nil || g.W <= 0 || g.H <= 0 || len(g.Levels) == 0 {
 		return nil
 	}
-	src := g.Levels[0]
-	if src == nil {
+	if g.cachedFrame == nil {
+		src := g.Levels[0]
+		if src == nil {
+			return nil
+		}
+		const pad = 2
+		w, h := g.W, g.H
+		pixels := make([]byte, w*h)
+		transparent := make([]bool, w*h)
+		b := src.Bounds()
+		for ty := 0; ty < h; ty++ {
+			for tx := 0; tx < w; tx++ {
+				sx := pad + tx
+				sy := pad + ty
+				idx := ty*w + tx
+				if sx < b.Min.X || sx >= b.Max.X || sy < b.Min.Y || sy >= b.Max.Y {
+					transparent[idx] = true
+					continue
+				}
+				gray := src.GrayAt(sx, sy).Y
+				if gray == 0 {
+					transparent[idx] = true
+					continue
+				}
+				if gray == 1 {
+					pixels[idx] = 79
+					continue
+				}
+				ratio := math.Pow(float64(gray)/255.0, 0.8)
+				palIdx := 64 + int((1.0-ratio)*15)
+				if palIdx < 64 {
+					palIdx = 64
+				}
+				if palIdx > 78 {
+					palIdx = 78
+				}
+				pixels[idx] = byte(palIdx)
+			}
+		}
+		g.cachedFrame = &formats.GAFFrame{
+			Width:       uint16(w),
+			Height:      uint16(h),
+			Pixels:      pixels,
+			Transparent: transparent,
+		}
+	}
+	return g.cachedFrame
+}
+
+// 2. FrameFor 必须一开始就查 map，命中直接返回，完全不碰 Frame()
+func (g *AtlasGlyph) FrameFor(tierName string, advance uint16, yOffset int16) *formats.GAFFrame {
+	if g == nil {
 		return nil
 	}
 
-	const pad = 2
-	w, h := g.W, g.H
-	pixels := make([]byte, w*h)
-	transparent := make([]bool, w*h)
-	b := src.Bounds()
-
-	for ty := 0; ty < h; ty++ {
-		for tx := 0; tx < w; tx++ {
-			sx := pad + tx
-			sy := pad + ty
-			idx := ty*w + tx
-
-			if sx < b.Min.X || sx >= b.Max.X || sy < b.Min.Y || sy >= b.Max.Y {
-				transparent[idx] = true
-				continue
-			}
-			gray := src.GrayAt(sx, sy).Y
-			if gray == 0 {
-				transparent[idx] = true
-				continue
-			}
-			if gray == 1 {
-				pixels[idx] = 79 // 描边
-				continue
-			}
-			ratio := math.Pow(float64(gray)/255.0, 0.8)
-			palIdx := 64 + int((1.0-ratio)*15)
-			if palIdx < 64 {
-				palIdx = 64
-			}
-			if palIdx > 78 {
-				palIdx = 78
-			}
-			pixels[idx] = byte(palIdx)
+	// 【核心修复】：先查缓存，命中直接返回，绝不分配！
+	if g.tierFrames != nil {
+		if f, ok := g.tierFrames[tierName]; ok {
+			return f
 		}
+	} else {
+		g.tierFrames = make(map[string]*formats.GAFFrame)
 	}
 
-	return &formats.GAFFrame{
-		Width:       uint16(w),
-		Height:      uint16(h),
-		Pixels:      pixels,
-		Transparent: transparent,
+	// 只有该字号第一次渲染时，才会走到这里
+	base := g.Frame() // 此时 Frame 也是直接返回缓存指针，不分配
+	if base == nil {
+		return nil
 	}
+
+	// 为该字号创建一个独立的 frame 副本
+	f := *base
+	f.Width = advance
+	f.YOffset = yOffset
+
+	g.tierFrames[tierName] = &f
+	return &f
 }
-
 func TextFaceInGame(name string) *AtlasFace {
 	key := name
 	if CJKReady() {

@@ -2,9 +2,6 @@ package session
 
 import (
 	"fmt"
-	"math"
-	"slices"
-
 	"github.com/nanolathe-gg/nanolathe/internal/cob"
 	"github.com/nanolathe-gg/nanolathe/internal/combat"
 	"github.com/nanolathe-gg/nanolathe/internal/construction"
@@ -17,6 +14,8 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/visibility"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
+	"math"
+	"slices"
 )
 
 // CursorToWorld resolves the presentation cursor through the authoritative
