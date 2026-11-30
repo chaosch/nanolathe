@@ -21,7 +21,7 @@ type modelTexRefs struct {
 
 // modelTexRefs returns m's table for the current index generation, building
 // it on first use.
-func (c *Client) modelTexRefsBAK(m *compiledmodel.Model) *modelTexRefs {
+func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
 	if c == nil || c.texRefs == nil || m == nil {
 		return nil
 	}
@@ -43,7 +43,7 @@ func (c *Client) modelTexRefsBAK(m *compiledmodel.Model) *modelTexRefs {
 	return t
 }
 
-func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
+func (c *Client) modelTexRefsBAK(m *compiledmodel.Model) *modelTexRefs {
 	if c == nil || c.texRefs == nil || m == nil {
 		return nil
 	}

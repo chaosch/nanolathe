@@ -856,6 +856,15 @@ func (s *Session) survivalBeginWarning(tick uint32) {
 		rec.Groups = append(rec.Groups, gr)
 	}
 	st.history = append(st.history, rec)
+	fmt.Printf("【生存模式】第 %d 波 (预算: %d)\n", rec.Number, rec.Budget)
+	for _, gr := range rec.Groups {
+		fmt.Printf("  -> 方向角度 %d 派出了 %d 个单位:\n", gr.From, len(gr.Units)) // 如果你有 Count 字段
+
+		// 遍历你之前存好的 map
+		for unitKey, count := range gr.Units {
+			fmt.Printf("     [%s]: %d\n", unitKey, count)
+		}
+	}
 	s.survivalPublishWarning(tick)
 	var parts []string
 	for _, g := range st.plan.Groups {

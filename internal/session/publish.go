@@ -15,6 +15,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/visibility"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
 	"math"
+	"slices"
 )
 
 // CursorToWorld resolves the presentation cursor through the authoritative
@@ -627,17 +628,7 @@ func appendPieceViews(dst []frame.PieceView, vm *cob.VM, link []int) []frame.Pie
 	// loops, so neither the per-lane capacity test nor the per-lane branch on
 	// the link remains. Every lane keeps its index, name, pose and flag bits.
 	base := len(dst)
-	need := base + len(vmPieces)
-	if cap(dst) < need {
-		// 分配刚好需要的大小，避免底层扩容翻倍
-		newDst := make([]frame.PieceView, need)
-		copy(newDst, dst)
-		dst = newDst
-	} else {
-		// 容量足够，直接在原有的内存上截断，零分配！
-		dst = dst[:need]
-	}
-	//dst = slices.Grow(dst, len(vmPieces))[:base+len(vmPieces)]
+	dst = slices.Grow(dst, len(vmPieces))[:base+len(vmPieces)]
 	lanes := dst[base:]
 	if link != nil {
 		for i := range vmPieces {
