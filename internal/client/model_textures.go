@@ -787,7 +787,8 @@ func (c *Client) buildTextureIndex(teamLogos ...string) {
 	}
 	r := newModelTextureRegistry(c.modelFS, true, teamLogos...)
 	c.texIndex, c.logoIndex = r.primary, r.logos
-	c.texGen++
+	//c.texGen++
+	c.InvalidateTexRefCache()
 }
 
 func (r *ModelTextureRegistry) buildTextureIndex() {

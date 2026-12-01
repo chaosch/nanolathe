@@ -1064,7 +1064,9 @@ func (c *Client) SetModelFS(fs *vfs.FS, teamLogos ...string) {
 	c.resetTrails()
 	c.texIndex = map[string]texRef{}
 	c.logoIndex = map[string]texRef{}
-	c.texGen++
+	//c.texGen++
+	c.InvalidateTexRefCache()
+
 	c.featureGAFs = map[string]*formats.GAF{}
 	c.featureFrames = map[string]*formats.GAFFrame{}
 	c.detailArt = nil
@@ -1121,7 +1123,9 @@ func (c *Client) SetModelTextureRegistry(registry *ModelTextureRegistry) {
 	c.modelFS = registry.fs
 	c.texIndex = registry.primary
 	c.logoIndex = registry.logos
-	c.texGen++
+	//c.texGen++
+	c.InvalidateTexRefCache()
+
 	c.models = map[string]*unitModel{}
 }
 

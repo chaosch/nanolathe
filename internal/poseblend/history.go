@@ -130,7 +130,7 @@ func (a *axis) sample(at int64, angle bool) int64 {
 // every other axis samples prev..cur normally. Unknown future endpoints hold.
 // Longer authored holds retain ordinary interpolation, avoiding late corrections
 // from an endpoint outside the lookback. fraction16 is clamped to [0,65535].
-func (h *History) Blend(dst, prev, cur []frame.PieceView, tick uint32, fraction16 int64) []frame.PieceView {
+func (h *History) BlendBak(dst, prev, cur []frame.PieceView, tick uint32, fraction16 int64) []frame.PieceView {
 	dst = append(dst[:0], cur...)
 	if len(prev) != len(cur) {
 		return dst
@@ -158,4 +158,66 @@ func (h *History) Blend(dst, prev, cur []frame.PieceView, tick uint32, fraction1
 		dst[i].RotX, dst[i].RotY, dst[i].RotZ = uint16(pv[3]), uint16(pv[4]), uint16(pv[5])
 	}
 	return dst
+}
+
+// Blend starts with the current tick's discrete fields. Only visible continuous
+// membership blends. Axes that exhibited two/three-tick holds sample tick+fraction-Delay;
+// every other axis samples prev..cur normally. Unknown future endpoints hold.
+// Longer authored holds retain ordinary interpolation, avoiding late corrections
+// from an endpoint outside the lookback. fraction16 is clamped to [0,65535].
+func (h *History) Blend(dst, prev, cur []frame.PieceView, tick uint32, fraction16 int64) []frame.PieceView {
+	dst = append(dst[:0], cur...)
+	if len(prev) != len(cur) {
+		return dst
+	}
+
+	fraction16 = max(int64(0), min(one-1, fraction16))
+	at := (int64(tick)-Delay)*one + fraction16
+
+	for i, p := range cur {
+		q := prev[i]
+		if p.Hidden || q.Hidden || !continuous(p, q) {
+			continue
+		}
+
+		// 栈上数组，每个i独立，互不干扰，不会覆盖！
+		pv := vecFromPiece(p)
+		qv := vecFromPiece(q)
+
+		tracked := h.valid && h.tick == tick && len(h.pieces) == len(cur) && continuous(h.pieces[i].identity, p)
+
+		for j := range pv {
+			isRot := j >= 3
+			value := mix(int64(qv[j]), int64(pv[j]), fraction16, isRot)
+			if tracked {
+				a := &h.pieces[i].axes[j]
+				if a.stepped && a.n > 1 {
+					value = a.sample(at, isRot)
+				}
+			}
+			pv[j] = float64(value)
+		}
+
+		pv.writeToPiece(&dst[i])
+	}
+	return dst
+}
+
+// vec6 固定6分量，栈分配，不逃逸到堆
+type vec6 [6]float64
+
+func vecFromPiece(p frame.PieceView) vec6 {
+	return vec6{
+		float64(p.Tx), float64(p.Ty), float64(p.Tz),
+		float64(p.RotX), float64(p.RotY), float64(p.RotZ),
+	}
+}
+
+func (v *vec6) writeToPiece(dst *frame.PieceView) {
+	dst.Tx = numeric.Fixed(v[0])
+	dst.Ty = numeric.Fixed(v[1])
+	dst.Tz = numeric.Fixed(v[2])
+	dst.RotX = uint16(v[3])
+	dst.RotY = uint16(v[4])
+	dst.RotZ = uint16(v[5])
 }

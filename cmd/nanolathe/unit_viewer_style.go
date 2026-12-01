@@ -108,9 +108,9 @@ func (s *toolsScreen) clip(dst *ebiten.Image, r screenkit.Rect) *ebiten.Image {
 // editor admission and wrapping identical before and after the graphics device
 // exists; the fonts themselves are uploaded lazily by Draw.
 func unitViewerMeasure(text string, style screenkit.Style, display bool) float64 {
-	font := "small"
+	font := "body"
 	if display {
-		font = "normal"
+		font = "display"
 	}
 	if !style.Verbatim {
 		text = i18n.T(text)

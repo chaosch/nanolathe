@@ -43,6 +43,15 @@ func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
 	return t
 }
 
+func (c *Client) InvalidateTexRefCache() {
+	c.texGen++
+	// 清空整个缓存map，旧条目失去引用，交给GC回收
+	c.texRefs.Range(func(k, v any) bool {
+		c.texRefs.Delete(k)
+		return true
+	})
+}
+
 func (c *Client) modelTexRefsBAK(m *compiledmodel.Model) *modelTexRefs {
 	if c == nil || c.texRefs == nil || m == nil {
 		return nil

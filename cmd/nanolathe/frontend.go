@@ -487,6 +487,7 @@ func newGameShell(opts Options, cs *contentSet) (*gameShell, error) {
 // mod remounts from.
 func runGameShell(launch, opts Options, cs *contentSet) error {
 	go func() {
+		fmt.Println("ENV:", os.Getenv("EBITENGINE_GRAPHICS_LIBRARY"))
 		log.Println("pprof: listening localhost:6060")
 		mux := http.NewServeMux()
 		mux.HandleFunc("/debug/pprof/", pprof.Index)

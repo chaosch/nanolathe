@@ -400,11 +400,6 @@ func (q *Queue) insertAt(now uint32, s Slot, unit pool.Handle, text string) bool
 		q.Count--
 	}
 	pri := slotTable[s].Priority
-	//if i18n.I18nLanguageNeedCJK() && !i18n.HasCJK(text) {
-	//	fmt.Println(text)
-	//	text = i18n.T(text)
-	//	fmt.Println(text)
-	//}
 	e := Entry{Slot: s, Frame: now, Unit: unit, Text: text, Priority: pri}
 	// insert sorted descending priority, after equals for FIFO (C16)
 	pos := 0

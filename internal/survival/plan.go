@@ -1,7 +1,6 @@
 package survival
 
 import (
-	"fmt"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/rng"
 )
 
@@ -156,15 +155,6 @@ func Plan(n int, tick uint32, pool *Pool, t Tuning, opts Options, enter Entry, r
 		if len(g.Picks) > 0 {
 			w.Groups = append(w.Groups, g)
 		}
-	}
-	//temp
-	totalUnits := 0
-	for _, g := range w.Groups {
-		totalUnits += len(g.Picks)
-		fmt.Printf("  方向角度 %d 派出了 %d 个单位\n", g.Angle, len(g.Picks))
-	}
-	if totalUnits > 0 {
-		fmt.Printf("【生存模式】生成第 %d 波：共 %d 个敌人 (预算: %d, 方向数: %d)\n", n, totalUnits, w.Budget, k)
 	}
 	return w
 }
