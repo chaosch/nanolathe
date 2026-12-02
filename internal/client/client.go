@@ -1,6 +1,7 @@
 package client
 
 import (
+	"fmt"
 	"image"
 	"sort"
 	"strconv"
@@ -769,6 +770,7 @@ func (c *Client) SetPalette(p *palette.Tables) {
 	if p != nil {
 		c.rebuildDisplayPalette()
 		c.ResolveUnitStyle()
+		//dumpGUIPALWithColor(p)
 	}
 }
 
@@ -1826,4 +1828,23 @@ func (c *Client) featureAnchorY(f frame.FeatureView) numeric.Fixed {
 		}
 	}
 	return y
+}
+
+func dumpGUIPALWithColor(t *palette.Tables) {
+	fmt.Println("==== GUIPAL dump (ANSI colored) ====")
+	for gid := uint8(0); gid < 16; gid++ {
+		pid := t.Logical[gid]
+		// GUIPAL 目标色
+		gr, gg, gb := t.GUI[gid][0], t.GUI[gid][1], t.GUI[gid][2]
+		// Base 实际匹配出来的颜色
+		br, bg, bb := t.Base[pid][0], t.Base[pid][1], t.Base[pid][2]
+
+		// ANSI 转义：用【实际匹配到的Base色】打印
+		fmt.Printf("\033[38;2;%d;%d;%dm gui %2d → base %3d | target(%3d,%3d,%3d) matched(%3d,%3d,%3d)\033[0m\n",
+			br, bg, bb,
+			gid, pid,
+			gr, gg, gb,
+			br, bg, bb,
+		)
+	}
 }

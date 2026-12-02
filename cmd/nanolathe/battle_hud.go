@@ -900,6 +900,7 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 			// the pointer. Do not consult the live unit pool or run the pointer
 			// picker from here — that would breach I6; `footerHoverUnit` is the
 			// composer's own per-frame pointer record.
+			fmt.Println(b.footerHoverUnit)
 			drawQueueOverlay(c, b, cur, cur.Tick, b.battleState().Input.ShiftHeld || queueFeedback, cur.Selection.LocalPlayer, b.cam.Tracked(), b.footerHoverUnit)
 		}
 		if overlay {

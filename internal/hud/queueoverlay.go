@@ -231,7 +231,6 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 			}
 		}
 	}
-
 	var out []QueuePrimitive
 	if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
 		// Walk the committed slice for stable output, including idle towers
@@ -245,7 +244,7 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				eligible = eligible || h != 0 && h == u.Slot
 			}
 			if !eligible {
-				continue
+				//continue
 			}
 			set, ok := opt.Range(u)
 			if !ok || set.HasMover {
@@ -257,8 +256,37 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 					out = appendWeaponRange(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, weapon.Range, slot, opt)
 				}
 			}
+			out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt)
+
 		}
 	}
+	//if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
+	//	// Walk the committed slice for stable output, including idle towers
+	//	for _, u := range f.Units {
+	//		if _, ok := units[u.Slot]; !ok {
+	//			continue
+	//		}
+	//		eligible := selected[u.Slot]
+	//		for _, h := range privileged {
+	//			eligible = eligible || h != 0 && h == u.Slot
+	//		}
+	//		if !eligible {
+	//			continue
+	//		}
+	//		set, ok := opt.Range(u)
+	//		if !ok || set.HasMover {
+	//			continue
+	//		}
+	//		worldPos := QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}
+	//		base := QueuePrimitive{Unit: u.Slot, Selected: selected[u.Slot], Center: opt.Project(u.X, u.Y, u.Z)}
+	//		for slot, weapon := range set.Weapons {
+	//			if weapon.Enabled && weapon.Range != 0 {
+	//				out = appendWeaponRange(out, base, worldPos, weapon.Range, slot, opt)
+	//			}
+	//		}
+	//	}
+	//}
+
 	for _, q := range f.OrderQueues {
 		_, ok := units[q.Unit]
 		if !ok {
@@ -393,12 +421,21 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 }
 
 const (
-	compactCloakColor = uint8(15)
-	compactRangeColor = uint8(12)
-	detailRangeColor  = uint8(14)
-	detailEvenColor   = uint8(12)
-	detailOddColor    = uint8(4)
-	rangeLabelColor   = uint8(15)
+	compactCloakColor  = uint8(13)
+	compactRangeColor  = uint8(12)
+	detailRangeColor   = uint8(14)
+	detailEvenColor    = uint8(12)
+	detailOddColor     = uint8(4)
+	rangeLabelColor    = uint8(15)
+	RadarRingColor     = uint8(10) // bright green
+	SonarRingColor     = uint8(11) // bright cyan
+	RadarJamRingColor  = uint8(4)  // **dark red**
+	SonarJamRingColor  = uint8(6)  // **dark red**
+	SightRingColor     = uint8(15) // white
+	BuildRingColor     = uint8(2)  // dark green
+	ManeuverRingColor  = uint8(14) // yellow
+	KamikazeRingColor  = uint8(12) // red
+	AttackRunRingColor = uint8(14) //yellow
 )
 
 func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, cloaked bool, set RangeSet, opt QueueOverlayOptions) []QueuePrimitive {
@@ -429,22 +466,24 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 	unitRadii := [...]struct {
 		radius int32
 		label  string
+		color  uint8
 	}{
-		{set.MinCloak, "mincloak"},
-		{set.Sight, "sight"},
-		{set.Radar, "radar"},
-		{set.Sonar, "sonar"},
-		{set.RadarJam, "radarjam"},
-		{set.SonarJam, "sonarjam"},
-		{set.BuildDistance, "build distance"},
-		{set.Maneuver, "maneuver"},
-		{set.KamikazeDistance, "kamikazedistance"},
+		{set.MinCloak, "mincloak", compactCloakColor},
+		{set.Sight, "sight", SightRingColor},
+		{set.Radar, "radar", RadarRingColor},
+		{set.Sonar, "sonar", SonarRingColor},
+		{set.RadarJam, "radarjam", RadarJamRingColor},
+		{set.SonarJam, "sonarjam", SonarJamRingColor},
+		{set.BuildDistance, "build distance", BuildRingColor},
+		{set.Maneuver, "maneuver", ManeuverRingColor},
+		{set.KamikazeDistance, "kamikazedistance", KamikazeRingColor},
+		{set.AttackRunLength, "attackrunlength", AttackRunRingColor},
 	}
 	for _, item := range unitRadii {
 		if item.radius == 0 {
 			continue
 		}
-		out = appendRangeRing(out, base, center, item.radius, detailRangeColor, item.label, ordinal, opt)
+		out = appendRangeRing(out, base, center, item.radius, item.color, item.label, ordinal, opt)
 		ordinal++
 	}
 
