@@ -11,12 +11,16 @@ import (
 	"strings"
 )
 
-//func ApplyTranslationTable(translationTable *TranslationTable) error {
-//	ntt := NewTranslationTable(make(map[string]string))
-//	for k, v := range translationTable {
-//		translationTable[k] = v
+//	func ApplyTranslationTable(translationTable *TranslationTable) error {
+//		ntt := NewTranslationTable(make(map[string]string))
+//		for k, v := range translationTable {
+//			translationTable[k] = v
+//		}
 //	}
-//}
+type WeaponTranslation struct {
+	Name     string
+	NameFrom string
+}
 
 type UnitTranslation struct {
 	Name            string
@@ -53,6 +57,7 @@ type LanguagePack struct {
 	Units     map[string]UnitTranslation
 	Missions  map[string]MissionTranslation
 	Campaigns map[string]CampaignTranslation
+	Weapons   map[string]WeaponTranslation // 新增：武器翻译
 	UI        map[string]UITranslation
 	Features  map[string]UITranslation // 新增：feature 翻译
 	Full      bool
@@ -81,6 +86,7 @@ func newLanguagePack() *LanguagePack {
 		Campaigns: make(map[string]CampaignTranslation),
 		UI:        make(map[string]UITranslation),
 		Features:  make(map[string]UITranslation),
+		Weapons:   make(map[string]WeaponTranslation),
 	}
 }
 
@@ -326,8 +332,8 @@ func (p *TranslationPack) LoadAll(looseDir string, sel string, gameFS vfs.FSOps)
 	// 5. 打印统计
 	for _, lang := range p.Order {
 		lp := p.Packs[lang]
-		fmt.Printf("[Translation] [%s] 单位 %d, 任务 %d, 战役 %d, UI %d 项\n",
-			lang, len(lp.Units), len(lp.Missions), len(lp.Campaigns), len(lp.UI))
+		fmt.Printf("[Translation] [%s] 单位 %d, 武器 %d, 任务 %d, 战役 %d, UI %d 项\n",
+			lang, len(lp.Units), len(lp.Weapons), len(lp.Missions), len(lp.Campaigns), len(lp.UI))
 	}
 	// 6.打印所有features
 	//e, _ := gameFS.ReadDir("features")
@@ -359,12 +365,14 @@ func (p *TranslationPack) loadAllForLang(lang string) {
 	p.loadUnits(lang, "ota")
 	p.loadCampaignsAndMissions(lang, "ota")
 	p.loadUITranslations(lang, "ota")
+	p.loadWeapons(lang, "ota")             // 新增
 	p.loadFeatureTranslations(lang, "ota") // 新增
 	if p.modeName != "" && p.modeName != "ota" {
 		p.loadUnits(lang, p.modeName)
 		p.loadCampaignsAndMissions(lang, p.modeName)
 		p.loadUITranslations(lang, p.modeName)
 		p.loadFeatureTranslations(lang, p.modeName) // 新增
+		p.loadWeapons(lang, p.modeName)             // 新增
 	}
 	//lp := p.pack(lang)
 	lp.Full = true
@@ -887,4 +895,85 @@ func (p *TranslationPack) fillNativeBriefs(lang string, lp *LanguagePack) {
 	if count > 0 {
 		fmt.Printf("[Translation]   - [%s] 从游戏本体加载英文简报 %d 项\n", lang, count)
 	}
+}
+
+func (p *TranslationPack) loadWeapons(lang, modName string) {
+	path := filepath.Join(lang, "loose", "translation/mods", modName, "weapons.tdf")
+	data, err := p.transFS.ReadFileLimit(path, 4<<20)
+	if err != nil {
+		return
+	}
+	doc, err := formats.ParseTDF(data)
+	if err != nil || doc.Root == nil {
+		return
+	}
+	lp := p.pack(lang)
+	count := 0
+	for _, section := range doc.Root.Sections() {
+		weaponKey := CanonicalKey(section.OriginalName)
+		if weaponKey == "" {
+			continue
+		}
+
+		name, _ := section.StringValue("name", "")
+		nameFrom, _ := section.StringValue("name-from", "")
+
+		lp.Weapons[weaponKey] = WeaponTranslation{
+			Name:     strings.TrimSpace(name),
+			NameFrom: strings.TrimSpace(nameFrom),
+		}
+		count++
+	}
+	if count > 0 {
+		fmt.Printf("[Translation]   - [%s] 载入武器翻译 %d 项 (%s)\n", lang, count, path)
+	}
+}
+
+// GetWeapon 查询武器翻译，带 English 回退
+func (p *TranslationPack) GetWeapon(lang, weaponKey string) (WeaponTranslation, bool) {
+	if p == nil {
+		return WeaponTranslation{}, false
+	}
+	key := CanonicalKey(weaponKey)
+
+	// 1. 优先查指定语言
+	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
+	if ok {
+		if t, found := lp.Weapons[key]; found {
+			return t, true
+		}
+	}
+
+	// 2. 如果没找到，且不是 english，回退到 english
+	if !strings.EqualFold(lang, "english") {
+		if enLp, ok := p.Packs["english"]; ok {
+			if t, found := enLp.Weapons[key]; found {
+				return t, true
+			}
+		}
+	}
+
+	return WeaponTranslation{}, false
+}
+
+func ApplyWeaponText(cat *Catalog) {
+	var matched, mismatched, missing int
+	for i, entry := range cat.Weapons {
+		key := entry.DefinitionHeader.CanonicalKey // 段名，不是 Name
+		t, ok := GlobalTranslations.GetWeapon(i18n.Language(), key)
+		if !ok || t.Name == "" {
+			missing++
+			fmt.Println("weaponKey:", key, ",weaponName:", cat.Weapons[i].Name, ",nameFrom:", t.NameFrom)
+			continue
+		}
+		if cat.Weapons[i].Name != t.NameFrom {
+			// mod 改过英文名：打印出来供重新翻译，仍然覆盖
+			fmt.Println("weaponKey:", key, ",weaponName:", cat.Weapons[i].Name, ",nameFrom:", t.NameFrom)
+			mismatched++
+		} else {
+			matched++
+		}
+		cat.Weapons[i].Name = t.Name
+	}
+	fmt.Printf("武器翻译：严格匹配 %d, 未严格匹配 %d, 无翻译 %d\n", matched, mismatched, missing)
 }

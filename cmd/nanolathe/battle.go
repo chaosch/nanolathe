@@ -748,6 +748,7 @@ func composeBattleEntryDetachedWithModels(sess *session.Session, cat *content.Ca
 	}
 	content.ApplyUnitText(cat)
 	content.ApplyFeatureText(cat)
+	content.ApplyWeaponText(cat)
 	b := &battleSession{
 		sess: sess, cat: cat, cam: cam, hud: hud, fs: cs.fs, cs: cs, shell: shell, iconRoots: strategicIconSearchRoots(cs),
 		showRanges: cs.presentation.ShowRanges, modBuildPageSize: cs.buildMenuPageSize(),

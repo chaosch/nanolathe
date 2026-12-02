@@ -52,7 +52,7 @@ func (b *battleSession) snapshotRanges(v frame.UnitView) (hud.RangeSet, bool) {
 	for i, w := range [3]*content.WeaponDef{d.Weapon1Def, d.Weapon2Def, d.Weapon3Def} {
 		if w != nil {
 			r.Weapons[i] = hud.RangeWeapon{
-				Enabled: v.EnabledWeaponSlots[i], Range: w.Range, Coverage: w.Coverage,
+				Enabled: v.EnabledWeaponSlots[i], Range: w.Range, Coverage: w.Coverage, Name: w.Name, DamageDefault: w.DamageDefault,
 				AreaOfEffect: int32(uint16(w.AreaOfEffect)),
 			}
 			if !r.HasMover && b.modernRangePresentation() && content.IsWeaponInactive(w) {

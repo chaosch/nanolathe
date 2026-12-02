@@ -7,6 +7,8 @@ package hud
 
 import (
 	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/content"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"math"
 
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
@@ -92,10 +94,12 @@ type QueuePrimitive struct {
 // normalizes its stored field widths; Enabled remains the separately published
 // live slot bit [06 R-WPN-05 §3][07 R-P0-11 §3].
 type RangeWeapon struct {
-	Enabled      bool
-	Range        int32
-	Coverage     int32
-	AreaOfEffect int32
+	Enabled       bool
+	Range         int32
+	Coverage      int32
+	AreaOfEffect  int32
+	Name          string
+	DamageDefault int32
 }
 
 // RangeSet is the fixed, presentation-only input to retail's compact and
@@ -235,8 +239,28 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 	if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
 		// Walk the committed slice for stable output, including idle towers
 		// with no published queue. Only the normal privileged sources qualify.
+		// 预扫：判定哪些单位会在下面的 range 节点出环，避免与驻停分支重复
+		rangeQueued := make(map[pool.Handle]bool, len(f.OrderQueues))
+
+		for _, q := range f.OrderQueues {
+			eligible := selected[q.Unit]
+			for _, h := range privileged {
+				eligible = eligible || h != 0 && h == q.Unit
+			}
+			if !eligible {
+				continue
+			}
+			for _, o := range q.Primary {
+				if queueOrderMask(o.Kind)&QueueRangeMask != 0 {
+					rangeQueued[q.Unit] = true
+					break
+				}
+			}
+		}
+
 		for _, u := range f.Units {
 			if _, ok := units[u.Slot]; !ok {
+				//fmt.Println("inMap=false  slot=", u.Slot, " name=", u.DefName)
 				continue
 			}
 			eligible := selected[u.Slot]
@@ -244,48 +268,26 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				eligible = eligible || h != 0 && h == u.Slot
 			}
 			if !eligible {
-				//continue
+				//fmt.Println("eligible=false  slot=", u.Slot, " sel=", selected[u.Slot])
+				continue
+			}
+			if rangeQueued[u.Slot] {
+				continue // 队列路径会画，这里不重复
 			}
 			set, ok := opt.Range(u)
 			if !ok || set.HasMover {
+				//fmt.Println("rangeOK=", ok, " hasMover=", set.HasMover, " wpn=", len(set.Weapons), " slot=", u.Slot)
 				continue
 			}
 			base := QueuePrimitive{Unit: u.Slot, Selected: selected[u.Slot], Center: opt.Project(u.X, u.Y, u.Z)}
 			for slot, weapon := range set.Weapons {
 				if weapon.Enabled && weapon.Range != 0 {
-					out = appendWeaponRange(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, weapon.Range, slot, opt)
+					out = appendWeaponRange(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, weapon.Range, slot, weapon.Name, opt)
 				}
 			}
 			out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt)
-
 		}
 	}
-	//if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
-	//	// Walk the committed slice for stable output, including idle towers
-	//	for _, u := range f.Units {
-	//		if _, ok := units[u.Slot]; !ok {
-	//			continue
-	//		}
-	//		eligible := selected[u.Slot]
-	//		for _, h := range privileged {
-	//			eligible = eligible || h != 0 && h == u.Slot
-	//		}
-	//		if !eligible {
-	//			continue
-	//		}
-	//		set, ok := opt.Range(u)
-	//		if !ok || set.HasMover {
-	//			continue
-	//		}
-	//		worldPos := QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}
-	//		base := QueuePrimitive{Unit: u.Slot, Selected: selected[u.Slot], Center: opt.Project(u.X, u.Y, u.Z)}
-	//		for slot, weapon := range set.Weapons {
-	//			if weapon.Enabled && weapon.Range != 0 {
-	//				out = appendWeaponRange(out, base, worldPos, weapon.Range, slot, opt)
-	//			}
-	//		}
-	//	}
-	//}
 
 	for _, q := range f.OrderQueues {
 		_, ok := units[q.Unit]
@@ -329,6 +331,7 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 		// The retail dispatcher walks the primary order list only [07 R-P0-11 §3].
 		for _, order := range q.Primary {
 			orderMask := queueOrderMask(order.Kind) & mask
+			//fmt.Println("ORDER unit=", q.Unit, "kind=", order.Kind, "orderMask=", orderMask, "mask=", mask, "sel=", isSelected)
 			if orderMask == 0 {
 				continue
 			}
@@ -457,7 +460,7 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 			if set.HasMover {
 				radius = set.KamikazeDistance
 			}
-			out = appendRangeRing(out, base, center, radius, compactRangeColor, "", 0, opt)
+			out = appendRangeRing(out, base, center, radius, KamikazeRingColor, "", 0, opt)
 		}
 		return out
 	}
@@ -468,16 +471,16 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 		label  string
 		color  uint8
 	}{
-		{set.MinCloak, "mincloak", compactCloakColor},
+		{set.MinCloak, "min cloak", compactCloakColor},
 		{set.Sight, "sight", SightRingColor},
 		{set.Radar, "radar", RadarRingColor},
 		{set.Sonar, "sonar", SonarRingColor},
-		{set.RadarJam, "radarjam", RadarJamRingColor},
-		{set.SonarJam, "sonarjam", SonarJamRingColor},
-		{set.BuildDistance, "build distance", BuildRingColor},
+		{set.RadarJam, "radar jam", RadarJamRingColor},
+		{set.SonarJam, "sonar jam", SonarJamRingColor},
+		{set.BuildDistance, "build", BuildRingColor},
 		{set.Maneuver, "maneuver", ManeuverRingColor},
-		{set.KamikazeDistance, "kamikazedistance", KamikazeRingColor},
-		{set.AttackRunLength, "attackrunlength", AttackRunRingColor},
+		{set.KamikazeDistance, "kamikaze", KamikazeRingColor},
+		//{set.AttackRunLength, "attack runlength", AttackRunRingColor},
 	}
 	for _, item := range unitRadii {
 		if item.radius == 0 {
@@ -499,8 +502,8 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 			// observable asymmetry [07 R-P0-11 §3].
 			enabled = set.Weapons[0].Enabled
 		}
-		if enabled && set.Weapons[slot].Range != 0 {
-			out = appendWeaponRange(out, base, center, set.Weapons[slot].Range, slot, opt)
+		if enabled && set.Weapons[slot].Range != 0 && set.Weapons[slot].DamageDefault > 0 {
+			out = appendWeaponRange(out, base, center, set.Weapons[slot].Range, slot, set.Weapons[slot].Name, opt)
 		}
 	}
 	return out
@@ -513,19 +516,50 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 func WeaponRangeOverlay(center QueueWorldPoint, weapons [3]RangeWeapon, opt QueueOverlayOptions) []QueuePrimitive {
 	var out []QueuePrimitive
 	for slot, weapon := range weapons {
-		if weapon.Enabled && weapon.Range != 0 {
-			out = appendWeaponRange(out, QueuePrimitive{}, center, weapon.Range, slot, opt)
+		if weapon.Enabled && weapon.Range != 0 && weapon.DamageDefault > 0 {
+			fmt.Println(weapon.Name, weapon.DamageDefault)
+			out = appendWeaponRange(out, QueuePrimitive{}, center, weapon.Range, slot, weapon.Name, opt)
 		}
 	}
 	return out
 }
 
-func appendWeaponRange(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, radius int32, slot int, opt QueueOverlayOptions) []QueuePrimitive {
+//{set.MinCloak, "mincloak", compactCloakColor},
+////{set.Sight, "sight", SightRingColor},
+//{set.Radar, "radar", RadarRingColor},
+//{set.Sonar, "sonar", SonarRingColor},
+//{set.RadarJam, "radarjam", RadarJamRingColor},
+//{set.SonarJam, "sonarjam", SonarJamRingColor},
+//{set.BuildDistance, "build distance", BuildRingColor},
+//{set.Maneuver, "maneuver", ManeuverRingColor},
+//{set.KamikazeDistance, "kamikazedistance", KamikazeRingColor},
+//{set.AttackRunLength, "attackrunlength", AttackRunRingColor},
+
+func RadarRangeOverlay(out []QueuePrimitive, center QueueWorldPoint, u *content.UnitDef, opt QueueOverlayOptions) []QueuePrimitive {
+	if u.RadarDistance > 0 {
+		out = appendRangeRing(out, QueuePrimitive{}, center, u.RadarDistance, RadarRingColor, "radar", 3, opt)
+	}
+	if u.RadarDistanceJam > 0 {
+		out = appendRangeRing(out, QueuePrimitive{}, center, u.RadarDistanceJam, RadarJamRingColor, "radar jam", 4, opt)
+	}
+	if u.SonarDistance > 0 {
+		out = appendRangeRing(out, QueuePrimitive{}, center, u.SonarDistance, SonarRingColor, "sonar", 5, opt)
+	}
+	if u.SonarDistanceJam > 0 {
+		out = appendRangeRing(out, QueuePrimitive{}, center, u.SonarDistanceJam, SonarJamRingColor, "sonar jam", 6, opt)
+	}
+	if u.SightDistance > 0 {
+		out = appendRangeRing(out, QueuePrimitive{}, center, u.SightDistance, SightRingColor, "sight", 7, opt)
+	}
+	return out
+}
+
+func appendWeaponRange(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, radius int32, slot int, name string, opt QueueOverlayOptions) []QueuePrimitive {
 	color := detailEvenColor
 	if opt.Tick&1 != 0 {
 		color = detailOddColor
 	}
-	return appendRangeRing(out, base, center, radius, color, fmt.Sprintf("weapon%d range", slot+1), slot, opt)
+	return appendRangeRing(out, base, center, radius, color, name, slot, opt)
 }
 
 func appendAttackRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, set RangeSet, opt QueueOverlayOptions) []QueuePrimitive {
@@ -555,6 +589,7 @@ func appendAttackRanges(out []QueuePrimitive, base QueuePrimitive, center QueueW
 // dword coordinate addition leaves the signed 32-bit domain is dropped rather
 // than drawn; see rangeRingPoint.
 func appendRangeRing(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, radius int32, color uint8, label string, labelOrdinal int, opt QueueOverlayOptions) []QueuePrimitive {
+	label = i18n.T(label)
 	if radius == 0 || opt.Project == nil || opt.GroundHeight == nil {
 		return out
 	}
@@ -771,7 +806,7 @@ var queueDescriptors = map[string]queueDescriptor{
 	"VTOL_RepairUnit":    {0x02, 6},
 	"VTOL_SeekAttack":    {0x00, 19},
 	"VTOL_SeekGuard":     {0x00, 19},
-	"VTOL_Standby":       {0x00, 15},
+	"VTOL_Standby":       {0x12, 15},
 	"VTOL_Unload":        {0x08, 9},
 	"Wait":               {0x00, 19},
 	"WaitForAttack":      {0x00, 19},
