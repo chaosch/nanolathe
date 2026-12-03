@@ -435,7 +435,7 @@ func unitViewerDamageOverrides(b *unitViewerRows, w *content.WeaponDef) {
 		if i < 0 {
 			groups, i = append(groups, group{value: value}), len(groups)
 		}
-		groups[i].names = append(groups[i].names, strings.ToUpper(key))
+		groups[i].names = append(groups[i].names, unitViewerUnitLabel(key))
 	}
 	for _, g := range groups {
 		if len(g.names) == 1 {
@@ -445,6 +445,17 @@ func unitViewerDamageOverrides(b *unitViewerRows, w *content.WeaponDef) {
 		b.pair(fmt.Sprintf("vs %d units", len(g.names)), fmt.Sprint(g.value), "")
 		b.wrapped(unitViewerRowNote, strings.Join(g.names, ", "), unitViewerNoteSize)
 	}
+}
+
+// unitViewerUnitLabel renders a DAMAGE key with the current language's unit
+// name. The key itself is the lookup identity and never translated; it stays
+// in parentheses so two keys sharing one translated name remain distinct.
+func unitViewerUnitLabel(key string) string {
+	upper := strings.ToUpper(key)
+	if t, ok := content.GlobalTranslations.GetUnit(i18n.Language(), key); ok && t.Name != "" {
+		return t.Name + "(" + upper + ")"
+	}
+	return upper
 }
 
 func containsFold(list []string, fold string) bool {

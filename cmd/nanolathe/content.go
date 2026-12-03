@@ -370,7 +370,6 @@ func mountContent(opts Options, baseRoots []string, selection modSelection) (*co
 		modName = mod.ID
 	}
 	content.GlobalTranslations.LoadAll(opts.LocalesDir, modName, set.fs)
-	content.ApplyTranslationsTable(set.translations)
 	return set, nil
 }
 

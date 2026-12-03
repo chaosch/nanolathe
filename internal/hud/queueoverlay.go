@@ -235,32 +235,13 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 			}
 		}
 	}
+
 	var out []QueuePrimitive
-	if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
+	if opt.ShowRanges && opt.Range != nil {
 		// Walk the committed slice for stable output, including idle towers
 		// with no published queue. Only the normal privileged sources qualify.
-		// 预扫：判定哪些单位会在下面的 range 节点出环，避免与驻停分支重复
-		rangeQueued := make(map[pool.Handle]bool, len(f.OrderQueues))
-
-		for _, q := range f.OrderQueues {
-			eligible := selected[q.Unit]
-			for _, h := range privileged {
-				eligible = eligible || h != 0 && h == q.Unit
-			}
-			if !eligible {
-				continue
-			}
-			for _, o := range q.Primary {
-				if queueOrderMask(o.Kind)&QueueRangeMask != 0 {
-					rangeQueued[q.Unit] = true
-					break
-				}
-			}
-		}
-
 		for _, u := range f.Units {
 			if _, ok := units[u.Slot]; !ok {
-				//fmt.Println("inMap=false  slot=", u.Slot, " name=", u.DefName)
 				continue
 			}
 			eligible := selected[u.Slot]
@@ -268,27 +249,27 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				eligible = eligible || h != 0 && h == u.Slot
 			}
 			if !eligible {
-				//fmt.Println("eligible=false  slot=", u.Slot, " sel=", selected[u.Slot])
 				continue
 			}
-			if rangeQueued[u.Slot] {
-				continue // 队列路径会画，这里不重复
-			}
 			set, ok := opt.Range(u)
-			if !ok || set.HasMover {
-				//fmt.Println("rangeOK=", ok, " hasMover=", set.HasMover, " wpn=", len(set.Weapons), " slot=", u.Slot)
+			if !ok {
 				continue
 			}
 			base := QueuePrimitive{Unit: u.Slot, Selected: selected[u.Slot], Center: opt.Project(u.X, u.Y, u.Z)}
+			center := QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}
+			// 传感器环不看移动性：地面、飞行、移动中、飞行中都画。
+			out = appendSensorRings(out, base, center, set, opt)
+			if set.HasMover {
+				// 移动单位的武器环仍只从下方队列路径的 range 位出，免得重复。
+				continue
+			}
 			for slot, weapon := range set.Weapons {
 				if weapon.Enabled && weapon.Range != 0 {
-					out = appendWeaponRange(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, weapon.Range, slot, weapon.Name, opt)
+					out = appendWeaponRange(out, base, center, weapon.Range, slot, weapon.Name, opt)
 				}
 			}
-			out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt)
 		}
 	}
-
 	for _, q := range f.OrderQueues {
 		_, ok := units[q.Unit]
 		if !ok {
@@ -331,7 +312,6 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 		// The retail dispatcher walks the primary order list only [07 R-P0-11 §3].
 		for _, order := range q.Primary {
 			orderMask := queueOrderMask(order.Kind) & mask
-			//fmt.Println("ORDER unit=", q.Unit, "kind=", order.Kind, "orderMask=", orderMask, "mask=", mask, "sel=", isSelected)
 			if orderMask == 0 {
 				continue
 			}
@@ -893,6 +873,28 @@ func circle15(center QueuePoint, radius int32) [][2]QueuePoint {
 	}
 	for i := range out {
 		out[i] = [2]QueuePoint{pts[i], pts[(i+1)%n]}
+	}
+	return out
+}
+
+func appendSensorRings(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, set RangeSet, opt QueueOverlayOptions) []QueuePrimitive {
+	rings := [...]struct {
+		radius int32
+		label  string
+		color  uint8
+		ord    int
+	}{
+		{set.Radar, "radar", RadarRingColor, 3},
+		{set.RadarJam, "radar jam", RadarJamRingColor, 4},
+		{set.Sonar, "sonar", SonarRingColor, 5},
+		{set.SonarJam, "sonar jam", SonarJamRingColor, 6},
+		//{set.Sight, "sight", SightRingColor, 7},
+	}
+	for _, r := range rings {
+		if r.radius <= 0 {
+			continue
+		}
+		out = appendRangeRing(out, base, center, r.radius, r.color, r.label, r.ord, opt)
 	}
 	return out
 }

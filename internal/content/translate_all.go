@@ -261,12 +261,6 @@ func (p *TranslationPack) LoadAll(looseDir string, sel string, gameFS vfs.FSOps)
 	}
 	defer p.Close()
 
-	// 1. 先加载游戏原版自带的数据 (Native)
-	fmt.Printf("[Translation] 提取游戏原版单位与 UI...\n")
-	p.loadGameNativeUnits()
-	p.loadGameNativeTranslations()
-
-	// 2. 扫描 locales 下实际存在的本地语言目录
 	entries, err := p.transFS.ReadDir(".")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[Translation] 读取语言目录失败: %v\n", err)
@@ -408,141 +402,6 @@ func (p *TranslationPack) loadUnits(lang, modName string) {
 	}
 	if count > 0 {
 		fmt.Printf("[Translation]   - [%s] 载入单位翻译 %d 项 (%s)\n", lang, count, path)
-	}
-}
-
-func (p *TranslationPack) loadGameNativeUnits() {
-	if p.gameFS == nil {
-		return
-	}
-
-	entries, err := p.gameFS.ReadDir("units")
-	if err != nil {
-		return
-	}
-
-	counts := make(map[string]int)
-
-	for _, e := range entries {
-		if e.IsDir || !strings.HasSuffix(strings.ToLower(e.Path), ".fbi") {
-			continue
-		}
-
-		data, err := p.gameFS.ReadFileLimit(e.Path, 2<<20)
-		if err != nil {
-			continue
-		}
-
-		doc, err := formats.ParseTDF(data)
-		if err != nil || doc.Root == nil {
-			continue
-		}
-
-		sec := doc.Root.Section("UNITINFO")
-		if sec == nil {
-			sec = doc.Root.Section("unitinfo")
-		}
-		if sec == nil && len(doc.Root.Sections()) > 0 {
-			sec = doc.Root.Sections()[0]
-		}
-		if sec == nil {
-			continue
-		}
-
-		unitName, _ := sec.StringValue("UnitName", "")
-		unitKey := CanonicalKey(unitName)
-		if unitKey == "" {
-			unitKey = CanonicalKey(strings.TrimSuffix(filepath.Base(e.Path), ".fbi"))
-		}
-		if unitKey == "" {
-			continue
-		}
-
-		// 1. 提取英文 (Name / Description)
-		name, _ := sec.StringValue("Name", "")
-		desc, _ := sec.StringValue("Description", "")
-		if name != "" || desc != "" {
-			enLp := p.pack("english")
-			enLp.Units[unitKey] = UnitTranslation{
-				Name:        strings.TrimSpace(name),
-				Description: strings.TrimSpace(desc),
-			}
-			counts["english"]++
-		}
-
-		// 2. 提取其他多语言 (直接基于 Languages 处理)
-		for _, langDef := range i18n.Languages {
-			if langDef.Code == "english" {
-				continue
-			}
-			fieldName := strings.Title(langDef.Code)
-			name, _ := sec.StringValue(fieldName+"Name", "")
-			desc, _ := sec.StringValue(fieldName+"Description", "")
-
-			if name != "" || desc != "" {
-				lp := p.pack(langDef.Code)
-				lp.Units[unitKey] = UnitTranslation{
-					Name:        strings.TrimSpace(name),
-					Description: strings.TrimSpace(desc),
-				}
-				counts[langDef.Code]++
-			}
-		}
-	}
-
-	for lang, count := range counts {
-		if count > 0 {
-			fmt.Printf("[Translation]   - 从游戏本体提取到 [%s] 单位数据 %d 项\n", lang, count)
-		}
-	}
-}
-
-func (p *TranslationPack) loadGameNativeTranslations() {
-	if p.gameFS == nil {
-		return
-	}
-
-	path := "gamedata/translate.tdf"
-	data, err := p.gameFS.ReadFileLimit(path, 4<<20)
-	if err != nil {
-		return
-	}
-
-	doc, err := formats.ParseTDF(data)
-	if err != nil || doc.Root == nil {
-		return
-	}
-
-	counts := make(map[string]int)
-
-	for _, sec := range doc.Root.Sections() {
-		code := strings.TrimSpace(sec.OriginalName)
-		if code == "" {
-			continue
-		}
-
-		for _, langDef := range i18n.Languages {
-			fieldName := strings.Title(langDef.Code)
-			text, ok := sec.StringValue(fieldName, "")
-			if ok && text != "" {
-				lp := p.pack(langDef.Code)
-				lp.UI[code] = UITranslation{Code: code, Text: strings.TrimSpace(text)}
-				counts[langDef.Code]++
-			}
-		}
-
-		// 单独处理 piglatin
-		if text, ok := sec.StringValue("piglatin", ""); ok && text != "" {
-			lp := p.pack("piglatin")
-			lp.UI[code] = UITranslation{Code: code, Text: strings.TrimSpace(text)}
-			counts["piglatin"]++
-		}
-	}
-
-	for lang, count := range counts {
-		if count > 0 {
-			fmt.Printf("[Translation]   - 从游戏本体提取到 [%s] UI 翻译 %d 项\n", lang, count)
-		}
 	}
 }
 
@@ -829,27 +688,41 @@ func (p *TranslationPack) loadFeatureTranslations(lang, modName string) {
 }
 
 func ApplyFeatureText(cat *Catalog) {
+	var matched, misMatched, missed int
 	for i, entry := range cat.Features {
-		if t, ok := GlobalTranslations.GetFeature(i18n.Language(), entry.Description); ok {
-			cat.Features[i].Description = t.Text
+		key := CanonicalKey(entry.Description)
+		if t, ok := GlobalTranslations.Packs[i18n.Language()].Features[key]; ok {
+			if cat.Features[i].Description == t.Code {
+				cat.Features[i].Description = t.Text
+				matched++
+			} else {
+				cat.Features[i].Description = t.Text
+				fmt.Println("feature description:", cat.Features[i].Description)
+				misMatched++
+			}
+		} else {
+			fmt.Println("feature description:", cat.Features[i].Description)
+			missed++
 		}
 	}
+	fmt.Println(fmt.Sprintf("物件翻译中严格匹配的单位数：%d,未严格匹配数：%d,新增物件数：%d", matched, misMatched, missed))
 }
 
 func ApplyUnitText(cat *Catalog) {
-	var machedUnit, mismachedUnit, newUnit int
+	var matchedUnit, mismatchedUnit, newUnit int
 	for i, entry := range cat.unitRecords {
-		if t, ok := GlobalTranslations.GetUnit(i18n.Language(), entry.UnitName); ok {
+		key := CanonicalKey(entry.UnitName)
+		if t, ok := GlobalTranslations.Packs[i18n.Language()].Units[key]; ok {
 			if cat.unitRecords[i].Name == t.NameFrom && cat.unitRecords[i].Description == t.DescriptionFrom {
 				cat.unitRecords[i].Name = t.Name
 				cat.unitRecords[i].Description = t.Description
-				machedUnit++
+				matchedUnit++
 			} else {
 				//when mod applied,different translation from loaded units print for translate work
 				fmt.Println("unitKey:", cat.unitRecords[i].UnitName, ",unitName:", cat.unitRecords[i].Name, ",unitDescription:", cat.unitRecords[i].Description)
 				cat.unitRecords[i].Name = t.Name
 				cat.unitRecords[i].Description = t.Description
-				mismachedUnit++
+				mismatchedUnit++
 			}
 		} else {
 			//when mod applied,different translation from loaded units print for translate work
@@ -857,7 +730,7 @@ func ApplyUnitText(cat *Catalog) {
 			newUnit++
 		}
 	}
-	fmt.Println(fmt.Sprintf("单位翻译中严格匹配的单位数：%d,未严格匹配数：%d,新增单位数：%d", machedUnit, mismachedUnit, newUnit))
+	fmt.Println(fmt.Sprintf("单位翻译中严格匹配的单位数：%d,未严格匹配数：%d,新增单位数：%d", matchedUnit, mismatchedUnit, newUnit))
 }
 
 // fillNativeBriefs 从 gameFS 的 camps/briefs 读取所有英文原版简报，
@@ -960,14 +833,13 @@ func ApplyWeaponText(cat *Catalog) {
 	var matched, mismatched, missing int
 	for i, entry := range cat.Weapons {
 		key := entry.DefinitionHeader.CanonicalKey // 段名，不是 Name
-		t, ok := GlobalTranslations.GetWeapon(i18n.Language(), key)
-		if !ok || t.Name == "" {
+		t, ok := GlobalTranslations.Packs[i18n.Language()].Weapons[key]
+		if !ok {
 			missing++
 			fmt.Println("weaponKey:", key, ",weaponName:", cat.Weapons[i].Name, ",nameFrom:", t.NameFrom)
 			continue
 		}
 		if cat.Weapons[i].Name != t.NameFrom {
-			// mod 改过英文名：打印出来供重新翻译，仍然覆盖
 			fmt.Println("weaponKey:", key, ",weaponName:", cat.Weapons[i].Name, ",nameFrom:", t.NameFrom)
 			mismatched++
 		} else {
@@ -976,4 +848,38 @@ func ApplyWeaponText(cat *Catalog) {
 		cat.Weapons[i].Name = t.Name
 	}
 	fmt.Printf("武器翻译：严格匹配 %d, 未严格匹配 %d, 无翻译 %d\n", matched, mismatched, missing)
+}
+
+// captureEnglishBase 把一份刚编译完的英文 catalog 登记为 english 语言的原文底座。
+// 切换回英文时 Apply* 靠它把 Name/Description 还原，重复编译以最后一次为准。
+func captureEnglishBase(c *Catalog) {
+	en := GlobalTranslations.pack("english")
+
+	for _, r := range c.unitRecords {
+		key := CanonicalKey(r.UnitName)
+		if key == "" {
+			continue
+		}
+		en.Units[key] = UnitTranslation{
+			Name: r.Name, Description: r.Description,
+			NameFrom: r.Name, DescriptionFrom: r.Description,
+		}
+	}
+
+	for _, w := range c.Weapons {
+		key := w.DefinitionHeader.CanonicalKey
+		if key == "" {
+			continue
+		}
+		en.Weapons[key] = WeaponTranslation{Name: w.Name, NameFrom: w.Name}
+	}
+
+	for _, f := range c.Features {
+		desc := f.Description
+		key := CanonicalKey(desc)
+		if key == "" {
+			continue
+		}
+		en.Features[key] = UITranslation{Code: desc, Text: desc}
+	}
 }

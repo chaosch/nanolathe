@@ -743,6 +743,9 @@ func (b *battleSession) isTalkGUIActive() bool { // [07 §10]
 func (b *battleSession) dispatchCtrlLetters(kbd *input.KeyboardState) {
 	shift := kbd.HasShift()
 	switch {
+	case kbd.KeyDown(input.KeyR):
+		b.selectSensorUnits(shift)
+		return
 	case kbd.KeyDown(input.KeyA):
 		// Select every own selectable unit, additive over the current
 		// selection, and clear the current build-menu unit [07 R-CAM-01 §2].

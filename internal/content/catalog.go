@@ -392,7 +392,6 @@ func CompileWithOptions(fs vfs.FSOps, opts Options) (*Catalog, error) {
 
 	// Manifest: vfs.ManifestHash() for identity [PLAN 02].
 	manifest, _ := manifestHashFor(fs)
-
 	c := &Catalog{
 		Limits:             requested,
 		compiled:           limits,
@@ -431,6 +430,7 @@ func CompileWithOptions(fs vfs.FSOps, opts Options) (*Catalog, error) {
 	// C12 Catalog.Hash computed over canonical bytes including defaults,
 	// independent of map iteration, identical across two runs (I1) [02 §5] C12.
 	c.Hash = catalogHash(c)
+	captureEnglishBase(c)
 	return c, nil
 }
 

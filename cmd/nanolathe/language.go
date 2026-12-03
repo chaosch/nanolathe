@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/film"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/platform/screenkit"
@@ -79,6 +80,12 @@ func (g *gameShell) requestedLanguage() string {
 func (g *gameShell) setInterfaceLanguage(code string) {
 	if err := i18n.SetLanguage(code); err != nil {
 		fmt.Fprintf(os.Stderr, "nanolathe: %v (using English)\n", err)
+	}
+	//content.ApplyTranslationsTable(g.cs.translations)
+	if g.battle != nil {
+		content.ApplyWeaponText(g.battle.cat)
+		content.ApplyUnitText(g.battle.cat)
+		content.ApplyFeatureText(g.battle.cat)
 	}
 }
 

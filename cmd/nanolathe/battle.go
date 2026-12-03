@@ -746,9 +746,9 @@ func composeBattleEntryDetachedWithModels(sess *session.Session, cat *content.Ca
 	if err != nil {
 		return nil, err
 	}
-	content.ApplyUnitText(cat)
-	content.ApplyFeatureText(cat)
-	content.ApplyWeaponText(cat)
+	//content.ApplyUnitText(cat)
+	//content.ApplyFeatureText(cat)
+	//content.ApplyWeaponText(cat)
 	b := &battleSession{
 		sess: sess, cat: cat, cam: cam, hud: hud, fs: cs.fs, cs: cs, shell: shell, iconRoots: strategicIconSearchRoots(cs),
 		showRanges: cs.presentation.ShowRanges, modBuildPageSize: cs.buildMenuPageSize(),
@@ -1685,4 +1685,19 @@ func (b *battleSession) overBattleViewport(x, y int32) bool {
 	left, top, bottom := b.cam.ChromeInset()
 	return x > left && x < b.cam.ViewW &&
 		y >= top && y < b.cam.ViewH-bottom
+}
+
+func (b *battleSession) selectSensorUnits(additive bool) {
+	if b == nil || b.cat == nil {
+		return
+	}
+	b.commitSelection(b.ownSelectableHandles(func(v frame.UnitView) bool {
+		d, ok := b.cat.Unit(v.DefName)
+		if !ok || d == nil {
+			return false
+		}
+		return d.RadarDistance != 0 || d.RadarDistanceJam != 0 ||
+			d.SonarDistance != 0 || d.SonarDistanceJam != 0
+	}), additive)
+	b.disarmPlacement()
 }
