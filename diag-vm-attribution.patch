@@ -1,0 +1,198 @@
+diff --git a/internal/cob/stats.go b/internal/cob/stats.go
+index 080173d..a4e2c2f 100644
+--- a/internal/cob/stats.go
++++ b/internal/cob/stats.go
+@@ -8,21 +8,30 @@ var (
+ 	statsInstructions atomic.Uint64
+ 	statsPortReads    atomic.Uint64
+ 	statsDrainedVMs   atomic.Uint64
++	statsFamilies     [16]atomic.Uint64
+ )
+ 
+ // StatsSnapshot is the counter set accumulated since the previous TakeStats.
+ type StatsSnapshot struct {
+-	Instructions uint64 // opcodes executed
+-	PortReads    uint64 // engine port reads
+-	DrainedVMs   uint64 // VMs that executed at least one opcode
++	Instructions uint64     // opcodes executed
++	PortReads    uint64     // engine port reads
++	DrainedVMs   uint64     // VMs that executed at least one opcode
++	Families     [16]uint64 // opcode count per family, indexed by the opcode high nibble
+ }
+ 
+ // TakeStats returns the counters accumulated since the previous call and
+ // resets them.
+ func TakeStats() StatsSnapshot {
+-	return StatsSnapshot{
++	st := StatsSnapshot{
+ 		Instructions: statsInstructions.Swap(0),
+ 		PortReads:    statsPortReads.Swap(0),
+ 		DrainedVMs:   statsDrainedVMs.Swap(0),
+ 	}
++	for i := range statsFamilies {
++		st.Families[i] = statsFamilies[i].Swap(0)
++	}
++	return st
+ }
++
++// LastInstructions reports the opcode count of the most recent Drain on v.
++func (v *VM) LastInstructions() uint64 { return v.lastInstr }
+diff --git a/internal/cob/vm.go b/internal/cob/vm.go
+index a134920..9b8a7c3 100644
+--- a/internal/cob/vm.go
++++ b/internal/cob/vm.go
+@@ -101,6 +101,10 @@ type VM struct {
+ 	// Drain. They carry no behaviour of their own.
+ 	statInstr uint64
+ 	statPorts uint64
++	statFam   [16]uint64 // opcode count per family, same lifetime as statInstr
++	// lastInstr is the opcode count of the most recent Drain, so callers can
++	// attribute cost to the owning unit without resetting the accumulators.
++	lastInstr uint64
+ 
+ 	// The two transport query opcodes read the owning unit's cargo linkage
+ 	// [04 §4.4][04 R-COB-03 §5]. They are not engine ports and carry no port
+@@ -1113,9 +1117,16 @@ func (v *VM) Drain(delta int) {
+ 	}
+ 	if v.statInstr != 0 {
+ 		statsInstructions.Add(v.statInstr)
++		v.lastInstr = v.statInstr // keep the last drain's count for attribution
+ 		v.statInstr = 0
+ 		statsDrainedVMs.Add(1)
+ 	}
++	for i := range v.statFam {
++		if n := v.statFam[i]; n != 0 {
++			statsFamilies[i].Add(n)
++			v.statFam[i] = 0
++		}
++	}
+ 	if v.statPorts != 0 {
+ 		statsPortReads.Add(v.statPorts)
+ 		v.statPorts = 0
+@@ -1426,6 +1437,7 @@ func (v *VM) runThread(idx int) {
+ 		v.statInstr++ // diagnostic opcode count
+ 		word := v.prog.Code[t.PC]
+ 		key := word & dispatchMask // [04 §4.3] C10
++		v.statFam[(key>>12)&0xf]++ // diagnostic opcode family
+ 		// The switch owns the dispatch set; its default takes the same
+ 		// unmatched-key kill path [04 §4.3] C11.
+ 		switch key {
+diff --git a/internal/session/sim_stats.go b/internal/session/sim_stats.go
+index 0a07279..5288e54 100644
+--- a/internal/session/sim_stats.go
++++ b/internal/session/sim_stats.go
+@@ -6,9 +6,10 @@ import (
+ 	"time"
+ 
+ 	"github.com/nanolathe-gg/nanolathe/internal/cob"
++	"github.com/nanolathe-gg/nanolathe/internal/units"
+ )
+ 
+-// simStatsEnvironment enables the diagnostic line when set to any non-empty
++// simStatsEnvironment enables the diagnostic lines when set to any non-empty
+ // value. Unset means the reporter is compiled in but never prints.
+ const simStatsEnvironment = "NL_SIMSTATS"
+ 
+@@ -17,8 +18,67 @@ const simStatsWindow = uint64(100)
+ var (
+ 	simStatsEnabled = os.Getenv(simStatsEnvironment) != ""
+ 	simStatsLast    = time.Now()
++	// simStatsUnitOps accumulates opcodes per unit definition name over the
++	// current window.
++	simStatsUnitOps = map[string]uint64{}
+ )
+ 
++// familyNames maps the opcode high nibble to the dispatch family it belongs to.
++var familyNames = [16]string{
++	1: "piece", 2: "stack", 3: "math", 4: "read",
++	5: "compare", 6: "flow", 7: "aux", 8: "write",
++}
++
++func familyPercent(f [16]uint64, total uint64) string {
++	if total == 0 {
++		return ""
++	}
++	out := ""
++	for i := 1; i <= 8; i++ {
++		if f[i] == 0 {
++			continue
++		}
++		out += fmt.Sprintf(" %s=%.0f%%", familyNames[i], float64(f[i])*100/float64(total))
++	}
++	return out
++}
++
++// simStatsRecordUnit folds one unit's most recent drain into the per-type
++// tally. It reads state only and changes nothing in the battle.
++func simStatsRecordUnit(u *units.Unit, vm *cob.VM) {
++	if !simStatsEnabled || u == nil || vm == nil {
++		return
++	}
++	name := "?"
++	if u.Def != nil && u.Def.UnitName != "" {
++		name = u.Def.UnitName
++	}
++	simStatsUnitOps[name] += vm.LastInstructions()
++}
++
++// simStatsTopUnits returns the window's heaviest unit types, in opcodes per
++// tick, and clears the tally.
++func simStatsTopUnits() string {
++	if len(simStatsUnitOps) == 0 {
++		return ""
++	}
++	out := ""
++	for i := 0; i < 5; i++ {
++		name, best := "", uint64(0)
++		for n, v := range simStatsUnitOps {
++			if v > best {
++				name, best = n, v
++			}
++		}
++		if best == 0 {
++			break
++		}
++		out += fmt.Sprintf(" %s=%d", name, best/simStatsWindow)
++		delete(simStatsUnitOps, name)
++	}
++	return out
++}
++
+ // reportSimStats prints one line every simStatsWindow simulated ticks.
+ func reportSimStats(tick uint32) {
+ 	if !simStatsEnabled || tick%uint32(simStatsWindow) != 0 {
+@@ -27,8 +87,13 @@ func reportSimStats(tick uint32) {
+ 	st := cob.TakeStats()
+ 	elapsed := time.Since(simStatsLast)
+ 	simStatsLast = time.Now()
+-	fmt.Printf("[simstats] tick=%d window=%v instr=%d ports=%d activeVMs=%d instrPerTick=%d portsPerTick=%d\n",
++	perVM := uint64(0)
++	if st.DrainedVMs != 0 {
++		perVM = st.Instructions / st.DrainedVMs
++	}
++	fmt.Printf("[simstats] tick=%d window=%v instr=%d ports=%d activeVMs=%d opsPerVM=%d%s\n",
+ 		tick, elapsed.Truncate(time.Millisecond),
+-		st.Instructions, st.PortReads, st.DrainedVMs,
+-		st.Instructions/simStatsWindow, st.PortReads/simStatsWindow)
++		st.Instructions, st.PortReads, st.DrainedVMs, perVM,
++		familyPercent(st.Families, st.Instructions))
++	fmt.Printf("[simstats-top]%s\n", simStatsTopUnits())
+ }
+diff --git a/internal/session/step.go b/internal/session/step.go
+index e203d74..5ed483a 100644
+--- a/internal/session/step.go
++++ b/internal/session/step.go
+@@ -498,11 +498,13 @@ func (s *Session) stepUnitPhase(tick uint32) {
+ 				// weapon update, including Fire/RockUnit starts [04 R-MOV-03 §1].
+ 				if vm := u.GetScript(); vm != nil {
+ 					vm.Drain(1)
++					simStatsRecordUnit(u, vm)
+ 				}
+ 			} else if u != nil {
+ 				// No weapon service for this unit: the visit still owns the COB drain [04 §4.2]
+ 				if vm := u.GetScript(); vm != nil {
+ 					vm.Drain(1)
++					simStatsRecordUnit(u, vm)
+ 				}
+ 			}
+ 			// Steps 5–8 follow the normal drain, including a death-latched

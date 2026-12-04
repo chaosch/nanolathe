@@ -1,0 +1,40 @@
+diff --git a/internal/cob/vm.go b/internal/cob/vm.go
+index a134920..9b8a7c3 100644
+--- a/internal/cob/vm.go
++++ b/internal/cob/vm.go
+@@ -103,2 +103,6 @@ type VM struct {
+ 	statPorts uint64
++	statFam   [16]uint64 // opcode count per family, same lifetime as statInstr
++	// lastInstr is the opcode count of the most recent Drain, so callers can
++	// attribute cost to the owning unit without resetting the accumulators.
++	lastInstr uint64
+ 
+@@ -1115,2 +1119,3 @@ func (v *VM) Drain(delta int) {
+ 		statsInstructions.Add(v.statInstr)
++		v.lastInstr = v.statInstr // keep the last drain's count for attribution
+ 		v.statInstr = 0
+@@ -1118,2 +1123,8 @@ func (v *VM) Drain(delta int) {
+ 	}
++	for i := range v.statFam {
++		if n := v.statFam[i]; n != 0 {
++			statsFamilies[i].Add(n)
++			v.statFam[i] = 0
++		}
++	}
+ 	if v.statPorts != 0 {
+@@ -1428,2 +1439,3 @@ func (v *VM) runThread(idx int) {
+ 		key := word & dispatchMask // [04 §4.3] C10
++		v.statFam[(key>>12)&0xf]++ // diagnostic opcode family
+ 		// The switch owns the dispatch set; its default takes the same
+diff --git a/internal/session/step.go b/internal/session/step.go
+index e203d74..5ed483a 100644
+--- a/internal/session/step.go
++++ b/internal/session/step.go
+@@ -500,2 +500,3 @@ func (s *Session) stepUnitPhase(tick uint32) {
+ 					vm.Drain(1)
++					simStatsRecordUnit(u, vm)
+ 				}
+@@ -505,2 +506,3 @@ func (s *Session) stepUnitPhase(tick uint32) {
+ 					vm.Drain(1)
++					simStatsRecordUnit(u, vm)
+ 				}

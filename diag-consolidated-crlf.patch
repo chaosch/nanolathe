@@ -1,0 +1,376 @@
+diff --git a/internal/cob/stats.go b/internal/cob/stats.go
+new file mode 100644
+index 0000000..15aa23e
+--- /dev/null
++++ b/internal/cob/stats.go
+@@ -0,0 +1,105 @@
++package cob
++
++import (
++	"fmt"
++	"sync/atomic"
++)
++
++// Diagnostic accumulators for the VM path. They answer one question: is the
++// simulation spending its time executing many opcodes or a few expensive ones.
++var (
++	statsInstructions atomic.Uint64
++	statsPortReads    atomic.Uint64
++	statsDrainedVMs   atomic.Uint64
++	statsScriptStarts atomic.Uint64
++	statsFamilies     [16]atomic.Uint64
++)
++
++// StatsSnapshot is the counter set accumulated since the previous TakeStats.
++type StatsSnapshot struct {
++	Instructions uint64     // opcodes executed
++	PortReads    uint64     // engine port reads
++	DrainedVMs   uint64     // VMs that executed at least one opcode
++	Starts       uint64     // threads created, one per script start or order retry
++	Families     [16]uint64 // opcode count per family, indexed by the opcode high nibble
++}
++
++// TakeStats returns the counters accumulated since the previous call and
++// resets them.
++func TakeStats() StatsSnapshot {
++	st := StatsSnapshot{
++		Instructions: statsInstructions.Swap(0),
++		PortReads:    statsPortReads.Swap(0),
++		DrainedVMs:   statsDrainedVMs.Swap(0),
++		Starts:       statsScriptStarts.Swap(0),
++	}
++	for i := range statsFamilies {
++		st.Families[i] = statsFamilies[i].Swap(0)
++	}
++	return st
++}
++
++// ScriptStarts reports the number of thread creations in the last window. A
++// build order that is dropped and re-issued costs exactly one start.
++func (s StatsSnapshot) ScriptStarts() uint64 { return s.Starts }
++
++// LastLoop reports the backward-jump target that the most recent Drain kept
++// returning to and how many times it did, plus the script that owns it.
++func (v *VM) LastLoop() (script string, pc int, streak uint32) {
++	if v.loopLastN == 0 {
++		return "", 0, 0
++	}
++	return v.PCName(v.loopLastPC), v.loopLastPC, v.loopLastN
++}
++
++// LastInstructions reports the opcode count of the most recent Drain on v.
++func (v *VM) LastInstructions() uint64 { return v.lastInstr }
++
++// threadStatusName names a slot status for diagnostics.
++func threadStatusName(status int) string {
++	switch status {
++	case ThreadRunning:
++		return "run"
++	case ThreadSleeping:
++		return "sleep"
++	case ThreadWaitTurn:
++		return "wait-turn"
++	case ThreadWaitMove:
++		return "wait-move"
++	case ThreadWaitCall:
++		return "wait-call"
++	}
++	return "?"
++}
++
++// PCName resolves a code offset to the enclosing script entry. Diagnostics
++// only: it walks the name table, so it never runs on a sim path.
++func (v *VM) PCName(pc int) string {
++	if v.prog == nil {
++		return ""
++	}
++	name, best := "", -1
++	for n, p := range v.prog.Scripts {
++		if p <= pc && p > best {
++			name, best = n, p
++		}
++	}
++	return name
++}
++
++// DebugThreads describes the busy slots of v as "slot:status pc=<offset>
++// <script>", one entry per running, sleeping or waiting slot.
++func (v *VM) DebugThreads() []string {
++	if v == nil {
++		return nil
++	}
++	out := make([]string, 0, len(v.Threads))
++	for i := range v.Threads {
++		t := &v.Threads[i]
++		if t.Status == ThreadIdle {
++			continue
++		}
++		out = append(out, fmt.Sprintf("%d:%s pc=%d %q", i, threadStatusName(t.Status), t.PC, v.PCName(t.PC)))
++	}
++	return out
++}
+diff --git a/internal/cob/vm.go b/internal/cob/vm.go
+index 968a465..56ccf7d 100644
+--- a/internal/cob/vm.go
++++ b/internal/cob/vm.go
+@@ -97,6 +97,22 @@ type VM struct {
+ 	diagnostics   []string                            // [P2-03] fallback diagnostics (divide, overflow, corrupt) not fatal
+ 	diagsDropped  uint32                              // fallback diagnostics discarded once the buffer is full
+ 
++	// Diagnostic accumulators folded into the package counters at the end of
++	// Drain. They carry no behaviour of their own.
++	statInstr uint64
++	statPorts uint64
++	statFam   [16]uint64 // opcode count per family, same lifetime as statInstr
++	// lastInstr is the opcode count of the most recent Drain, so callers can
++	// attribute cost to the owning unit without resetting the accumulators.
++	lastInstr uint64
++
++	// Loop counters for diagnostics: a script that spins in a single drain
++	// shows up as a large streak on one backward-jump target.
++	loopPC     int
++	loopStreak uint32
++	loopLastPC int
++	loopLastN  uint32
++
+ 	// The two transport query opcodes read the owning unit's cargo linkage
+ 	// [04 §4.4][04 R-COB-03 §5]. They are not engine ports and carry no port
+ 	// identifier, so they get their own binding rather than a portFuncs entry.
+@@ -420,6 +436,7 @@ func (v *VM) BindPortBinding(p Port, binding PortBinding) {
+ }
+ 
+ func (v *VM) readPort(id int32, args [4]int32) int32 {
++	v.statPorts++ // diagnostic port read count
+ 	if binding, ok := v.portBindings[Port(id)]; ok && binding.Read != nil {
+ 		return binding.Read(args)
+ 	}
+@@ -949,6 +966,7 @@ func (v *VM) start(script int, args []int32, arity int) bool {
+ 	// ON-04 Aim dispatch records thread relationship [06 §3.3]. The stale
+ 	// return and receiver for this slot were cleared by claimThread above.
+ 	v.lastStarted = idx
++	statsScriptStarts.Add(1)
+ 	return true
+ }
+ 
+@@ -1105,6 +1123,27 @@ func (v *VM) Drain(delta int) {
+ 	if delta != 0 {
+ 		v.interpolate(delta)
+ 	}
++	v.loopLastPC = v.loopPC
++	v.loopLastN = v.loopStreak
++	v.loopStreak = 0
++	// Always record the count, including zero: an idle VM must not keep
++	// reporting the burst it ran before going to sleep.
++	v.lastInstr = v.statInstr
++	if v.statInstr != 0 {
++		statsInstructions.Add(v.statInstr)
++		v.statInstr = 0
++		statsDrainedVMs.Add(1)
++	}
++	for i := range v.statFam {
++		if n := v.statFam[i]; n != 0 {
++			statsFamilies[i].Add(n)
++			v.statFam[i] = 0
++		}
++	}
++	if v.statPorts != 0 {
++		statsPortReads.Add(v.statPorts)
++		v.statPorts = 0
++	}
+ }
+ 
+ // isValidEntry reports whether word index is a script entry point [fmt cob] [04 §4.1].
+@@ -1408,8 +1447,10 @@ func (v *VM) runThread(idx int) {
+ 			v.killThread(idx)
+ 			return
+ 		}
++		v.statInstr++ // diagnostic opcode count
+ 		word := v.prog.Code[t.PC]
+ 		key := word & dispatchMask // [04 §4.3] C10
++		v.statFam[(key>>12)&0xf]++ // diagnostic opcode family
+ 		// The switch owns the dispatch set; its default takes the same
+ 		// unmatched-key kill path [04 §4.3] C11.
+ 		switch key {
+@@ -2205,6 +2246,16 @@ func (v *VM) runThread(idx int) {
+ 				v.killThread(idx)
+ 				return
+ 			}
++			if target <= t.PC {
++				// Backward edge: a script loop. A streak on one target means
++				// the body ran that many times inside this single drain.
++				if v.loopStreak != 0 && target == v.loopPC {
++					v.loopStreak++
++				} else {
++					v.loopPC = target
++					v.loopStreak = 1
++				}
++			}
+ 			t.PC = target // set absolutely [04 §4.3] C12
+ 		case 0x10065000: // return [04 §4.3] ON-04 Aim completion value
+ 			ret, _ := t.stackPop() // popped value delivered to completion callback when set [04 §4.3] [06 §3.3] ON-04
+diff --git a/internal/session/sim_stats.go b/internal/session/sim_stats.go
+new file mode 100644
+index 0000000..5cc7a70
+--- /dev/null
++++ b/internal/session/sim_stats.go
+@@ -0,0 +1,134 @@
++package session
++
++import (
++	"fmt"
++	"os"
++	"time"
++
++	"github.com/nanolathe-gg/nanolathe/internal/cob"
++	"github.com/nanolathe-gg/nanolathe/internal/units"
++)
++
++// simStatsEnvironment enables the diagnostic lines when set to any non-empty
++// value. Unset means the reporter is compiled in but never prints.
++const simStatsEnvironment = "NL_SIMSTATS"
++
++const simStatsWindow = uint64(100)
++
++var (
++	simStatsEnabled   = os.Getenv(simStatsEnvironment) != ""
++	simStatsLast      = time.Now()
++	simStatsUnitOps   = map[string]uint64{} // opcodes per unit definition name
++	simStatsUnitCount = map[string]uint64{} // drains per unit definition name
++	simStatsUnitMax   = map[string]uint64{} // largest single drain per definition
++	simStatsWorstOps  uint64                // largest single drain this window
++	simStatsWorstVM   *cob.VM
++	simStatsWorstName string
++	simStatsWorstLoop string // script that owns the spinning backward jump
++	simStatsWorstPC   int
++	simStatsWorstN    uint32
++)
++
++// familyNames maps the opcode high nibble to the dispatch family it belongs to.
++var familyNames = [16]string{
++	1: "piece", 2: "stack", 3: "math", 4: "read",
++	5: "compare", 6: "flow", 7: "aux", 8: "write",
++}
++
++func familyPercent(f [16]uint64, total uint64) string {
++	if total == 0 {
++		return ""
++	}
++	out := ""
++	for i := 1; i <= 8; i++ {
++		if f[i] == 0 {
++			continue
++		}
++		out += fmt.Sprintf(" %s=%.0f%%", familyNames[i], float64(f[i])*100/float64(total))
++	}
++	return out
++}
++
++// simStatsRecordUnit folds one unit's most recent drain into the per-type
++// tally. It reads state only and changes nothing in the battle.
++func simStatsRecordUnit(u *units.Unit, vm *cob.VM) {
++	if !simStatsEnabled || u == nil || vm == nil {
++		return
++	}
++	ops := vm.LastInstructions()
++	if ops == 0 {
++		return
++	}
++	name := "?"
++	if u.Def != nil && u.Def.UnitName != "" {
++		name = u.Def.UnitName
++	}
++	simStatsUnitOps[name] += ops
++	simStatsUnitCount[name]++
++	if ops > simStatsUnitMax[name] {
++		simStatsUnitMax[name] = ops
++	}
++	if ops > simStatsWorstOps {
++		simStatsWorstOps = ops
++		simStatsWorstVM = vm
++		simStatsWorstName = name
++		simStatsWorstLoop, simStatsWorstPC, simStatsWorstN = vm.LastLoop()
++	}
++}
++
++// simStatsTopUnits reports the window's heaviest unit types and clears the
++// tally. Values are per tick for the whole type, plus the per-unit average.
++func simStatsTopUnits() string {
++	out := ""
++	for i := 0; i < 5; i++ {
++		name, best := "", uint64(0)
++		for n, v := range simStatsUnitOps {
++			if v > best {
++				name, best = n, v
++			}
++		}
++		if best == 0 {
++			break
++		}
++		count := simStatsUnitCount[name]
++		avg := uint64(0)
++		if count != 0 {
++			avg = best / count / simStatsWindow
++		}
++		out += fmt.Sprintf(" %s ops/tick=%d units=%d avg=%d max=%d",
++			name, best/simStatsWindow, count/simStatsWindow, avg, simStatsUnitMax[name])
++		delete(simStatsUnitOps, name)
++		delete(simStatsUnitCount, name)
++		delete(simStatsUnitMax, name)
++	}
++	return out
++}
++
++// reportSimStats prints one line every simStatsWindow simulated ticks.
++func reportSimStats(tick uint32) {
++	if !simStatsEnabled || tick%uint32(simStatsWindow) != 0 {
++		return
++	}
++	st := cob.TakeStats()
++	elapsed := time.Since(simStatsLast)
++	simStatsLast = time.Now()
++	perVM := uint64(0)
++	if st.DrainedVMs != 0 {
++		perVM = st.Instructions / st.DrainedVMs
++	}
++	fmt.Printf("[simstats] tick=%d window=%v instr=%d ports=%d activeVMs=%d opsPerVM=%d starts=%d%s\n",
++		tick, elapsed.Truncate(time.Millisecond),
++		st.Instructions, st.PortReads, st.DrainedVMs, perVM, st.ScriptStarts(),
++		familyPercent(st.Families, st.Instructions))
++	fmt.Printf("[simstats-top]%s\n", simStatsTopUnits())
++	if simStatsWorstVM != nil {
++		fmt.Printf("[simstats-worst] %s max=%d loop=%q pc=%d streak=%d threads: %v\n",
++			simStatsWorstName, simStatsWorstOps,
++			simStatsWorstLoop, simStatsWorstPC, simStatsWorstN,
++			simStatsWorstVM.DebugThreads())
++		simStatsWorstOps = 0
++		simStatsWorstLoop, simStatsWorstPC, simStatsWorstN = "", 0, 0
++		simStatsWorstVM = nil
++		simStatsWorstName = ""
++	}
++}
+diff --git a/internal/session/step.go b/internal/session/step.go
+index 7a45e1b..5ed483a 100644
+--- a/internal/session/step.go
++++ b/internal/session/step.go
+@@ -498,11 +498,13 @@ func (s *Session) stepUnitPhase(tick uint32) {
+ 				// weapon update, including Fire/RockUnit starts [04 R-MOV-03 §1].
+ 				if vm := u.GetScript(); vm != nil {
+ 					vm.Drain(1)
++					simStatsRecordUnit(u, vm)
+ 				}
+ 			} else if u != nil {
+ 				// No weapon service for this unit: the visit still owns the COB drain [04 §4.2]
+ 				if vm := u.GetScript(); vm != nil {
+ 					vm.Drain(1)
++					simStatsRecordUnit(u, vm)
+ 				}
+ 			}
+ 			// Steps 5–8 follow the normal drain, including a death-latched
+@@ -1347,6 +1349,7 @@ func (s *Session) ExecuteStep(plan StepPlan) {
+ 			s.checkpointAdmission.ticked = true
+ 		}
+ 		s.stepOneSubTick(tick)
++		reportSimStats(tick)
+ 		executed = true
+ 		s.replayTickEnded(tick) // a recorder's tick count and 30-tick checksum (DESIGN_MULTIPLAYER §10)
+ 		// Publication is outside the phase registry and follows sharing/result

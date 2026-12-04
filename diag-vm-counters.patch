@@ -1,0 +1,134 @@
+diff --git a/internal/cob/stats.go b/internal/cob/stats.go
+new file mode 100644
+index 0000000..080173d
+--- /dev/null
++++ b/internal/cob/stats.go
+@@ -0,0 +1,28 @@
++package cob
++
++import "sync/atomic"
++
++// Diagnostic accumulators for the VM path. They answer one question: is the
++// simulation spending its time executing many opcodes or a few expensive ones.
++var (
++	statsInstructions atomic.Uint64
++	statsPortReads    atomic.Uint64
++	statsDrainedVMs   atomic.Uint64
++)
++
++// StatsSnapshot is the counter set accumulated since the previous TakeStats.
++type StatsSnapshot struct {
++	Instructions uint64 // opcodes executed
++	PortReads    uint64 // engine port reads
++	DrainedVMs   uint64 // VMs that executed at least one opcode
++}
++
++// TakeStats returns the counters accumulated since the previous call and
++// resets them.
++func TakeStats() StatsSnapshot {
++	return StatsSnapshot{
++		Instructions: statsInstructions.Swap(0),
++		PortReads:    statsPortReads.Swap(0),
++		DrainedVMs:   statsDrainedVMs.Swap(0),
++	}
++}
+diff --git a/internal/cob/vm.go b/internal/cob/vm.go
+index 968a465..a134920 100644
+--- a/internal/cob/vm.go
++++ b/internal/cob/vm.go
+@@ -97,6 +97,11 @@ type VM struct {
+ 	diagnostics   []string                            // [P2-03] fallback diagnostics (divide, overflow, corrupt) not fatal
+ 	diagsDropped  uint32                              // fallback diagnostics discarded once the buffer is full
+ 
++	// Diagnostic accumulators folded into the package counters at the end of
++	// Drain. They carry no behaviour of their own.
++	statInstr uint64
++	statPorts uint64
++
+ 	// The two transport query opcodes read the owning unit's cargo linkage
+ 	// [04 §4.4][04 R-COB-03 §5]. They are not engine ports and carry no port
+ 	// identifier, so they get their own binding rather than a portFuncs entry.
+@@ -420,6 +425,7 @@ func (v *VM) BindPortBinding(p Port, binding PortBinding) {
+ }
+ 
+ func (v *VM) readPort(id int32, args [4]int32) int32 {
++	v.statPorts++ // diagnostic port read count
+ 	if binding, ok := v.portBindings[Port(id)]; ok && binding.Read != nil {
+ 		return binding.Read(args)
+ 	}
+@@ -1105,6 +1111,15 @@ func (v *VM) Drain(delta int) {
+ 	if delta != 0 {
+ 		v.interpolate(delta)
+ 	}
++	if v.statInstr != 0 {
++		statsInstructions.Add(v.statInstr)
++		v.statInstr = 0
++		statsDrainedVMs.Add(1)
++	}
++	if v.statPorts != 0 {
++		statsPortReads.Add(v.statPorts)
++		v.statPorts = 0
++	}
+ }
+ 
+ // isValidEntry reports whether word index is a script entry point [fmt cob] [04 §4.1].
+@@ -1408,6 +1423,7 @@ func (v *VM) runThread(idx int) {
+ 			v.killThread(idx)
+ 			return
+ 		}
++		v.statInstr++ // diagnostic opcode count
+ 		word := v.prog.Code[t.PC]
+ 		key := word & dispatchMask // [04 §4.3] C10
+ 		// The switch owns the dispatch set; its default takes the same
+diff --git a/internal/session/sim_stats.go b/internal/session/sim_stats.go
+new file mode 100644
+index 0000000..0a07279
+--- /dev/null
++++ b/internal/session/sim_stats.go
+@@ -0,0 +1,34 @@
++package session
++
++import (
++	"fmt"
++	"os"
++	"time"
++
++	"github.com/nanolathe-gg/nanolathe/internal/cob"
++)
++
++// simStatsEnvironment enables the diagnostic line when set to any non-empty
++// value. Unset means the reporter is compiled in but never prints.
++const simStatsEnvironment = "NL_SIMSTATS"
++
++const simStatsWindow = uint64(100)
++
++var (
++	simStatsEnabled = os.Getenv(simStatsEnvironment) != ""
++	simStatsLast    = time.Now()
++)
++
++// reportSimStats prints one line every simStatsWindow simulated ticks.
++func reportSimStats(tick uint32) {
++	if !simStatsEnabled || tick%uint32(simStatsWindow) != 0 {
++		return
++	}
++	st := cob.TakeStats()
++	elapsed := time.Since(simStatsLast)
++	simStatsLast = time.Now()
++	fmt.Printf("[simstats] tick=%d window=%v instr=%d ports=%d activeVMs=%d instrPerTick=%d portsPerTick=%d\n",
++		tick, elapsed.Truncate(time.Millisecond),
++		st.Instructions, st.PortReads, st.DrainedVMs,
++		st.Instructions/simStatsWindow, st.PortReads/simStatsWindow)
++}
+diff --git a/internal/session/step.go b/internal/session/step.go
+index 7a45e1b..e203d74 100644
+--- a/internal/session/step.go
++++ b/internal/session/step.go
+@@ -1347,6 +1347,7 @@ func (s *Session) ExecuteStep(plan StepPlan) {
+ 			s.checkpointAdmission.ticked = true
+ 		}
+ 		s.stepOneSubTick(tick)
++		reportSimStats(tick)
+ 		executed = true
+ 		s.replayTickEnded(tick) // a recorder's tick count and 30-tick checksum (DESIGN_MULTIPLAYER §10)
+ 		// Publication is outside the phase registry and follows sharing/result

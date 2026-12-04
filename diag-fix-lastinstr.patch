@@ -1,0 +1,25 @@
+diff --git a/internal/cob/vm.go b/internal/cob/vm.go
+index 9b8a7c3..5de4272 100644
+--- a/internal/cob/vm.go
++++ b/internal/cob/vm.go
+@@ -959,6 +959,7 @@ func (v *VM) start(script int, args []int32, arity int) bool {
+ 	// ON-04 Aim dispatch records thread relationship [06 §3.3]. The stale
+ 	// return and receiver for this slot were cleared by claimThread above.
+ 	v.lastStarted = idx
++	statsScriptStarts.Add(1)
+ 	return true
+ }
+ 
+@@ -1115,9 +1116,11 @@ func (v *VM) Drain(delta int) {
+ 	if delta != 0 {
+ 		v.interpolate(delta)
+ 	}
++	// Always record the count, including zero: an idle VM must not keep
++	// reporting the burst it ran before going to sleep.
++	v.lastInstr = v.statInstr
+ 	if v.statInstr != 0 {
+ 		statsInstructions.Add(v.statInstr)
+-		v.lastInstr = v.statInstr // keep the last drain's count for attribution
+ 		v.statInstr = 0
+ 		statsDrainedVMs.Add(1)
+ 	}

@@ -1,0 +1,181 @@
+diff --git a/internal/pool/pool.go b/internal/pool/pool.go
+index 2e9e26d..f9954a4 100644
+--- a/internal/pool/pool.go
++++ b/internal/pool/pool.go
+@@ -128,10 +128,17 @@ type Units struct {
+ 	// fifty units. Alloc and Free are the only writers of alive/defID, and each
+ 	// sets or clears both together, so the maintained count is exactly the
+ 	// scan's answer.
+-	used   int
+-	limit  int                          // per-player unit limit [05 R-SHARE-01 §7]
+-	slices [10]struct{ start, end int } // inclusive per-player bounds [P0-16 §3.1]
+-	sliced bool
++	used int
++	// highWater is the highest slot index ever allocated on this pool. Script
++	// port 70 publishes it as the handle ceiling so a script's scan over
++	// handles stops at slots that can exist instead of walking every slot the
++	// configured unit limit reserves. Free never lowers it: a reused lowest-
++	// free slot keeps the pool's live handles below this bound, and lowering
++	// would force the next scan to grow again.
++	highWater int
++	limit     int                          // per-player unit limit [05 R-SHARE-01 §7]
++	slices    [10]struct{ start, end int } // inclusive per-player bounds [P0-16 §3.1]
++	sliced    bool
+ }
+ 
+ // NewUnitsSliced creates a sliced retail pool for a session per-player unit
+@@ -182,6 +189,7 @@ func (p *Units) InitSlicedWithOrder(limit int, order PlayerPermutation) error {
+ 	p.alive = make([]bool, total)
+ 	p.defID = make([]uint16, total)
+ 	p.used = 0
++	p.highWater = 0
+ 	p.slotIndex = make([]uint16, total)
+ 	for i := 0; i < total; i++ {
+ 		p.slotIndex[i] = uint16(i) // slot index stamped at init, retained after free [P0-16 §3.4]
+@@ -319,6 +327,9 @@ func (p *Units) AllocForPlayerWithDef(player int, defID uint16, limitEnabled boo
+ 			p.alive[i] = true
+ 			p.defID[i] = defID
+ 			p.used++
++			if i > p.highWater {
++				p.highWater = i
++			}
+ 			return Handle(i), true
+ 		}
+ 	}
+@@ -355,6 +366,9 @@ func (p *Units) AllocForcedWithDef(player int, defID uint16, forced Handle, limi
+ 	p.alive[idx] = true
+ 	p.defID[idx] = defID
+ 	p.used++
++	if idx > p.highWater {
++		p.highWater = idx
++	}
+ 	return forced, true
+ }
+ 
+@@ -420,6 +434,17 @@ func (p *Units) Used() int {
+ 	return p.used
+ }
+ 
++// HighestUsed reports the highest slot index ever allocated, or zero when no
++// slot has been allocated yet. It is maintained by the allocators, not a scan.
++// Restored battles reach it through AllocForcedWithDef, so a save whose units
++// sit high in a player slice still publishes a ceiling that covers them.
++func (p *Units) HighestUsed() Handle {
++	if p == nil {
++		return 0
++	}
++	return Handle(p.highWater)
++}
++
+ // TotalRecords returns the total record count including slot 0 [P0-16 §3.1].
+ func (p *Units) TotalRecords() int {
+ 	if p == nil || p.alive == nil {
+diff --git a/internal/session/script_ports.go b/internal/session/script_ports.go
+index caa35f2..2e3d560 100644
+--- a/internal/session/script_ports.go
++++ b/internal/session/script_ports.go
+@@ -42,7 +42,7 @@ func (CommunityScriptPorts) ReadScriptPort(s *Session, reading *units.Unit, port
+ 	case 69:
+ 		return 1
+ 	case 70:
+-		return sessionUnitLimit(s) * 10
++		return scriptHandleCeiling(s)
+ 	case 71:
+ 		return int32(uint16(reading.Handle))
+ 	case 72:
+@@ -112,6 +112,27 @@ func (s *Session) scriptPortRules() ScriptPortRules {
+ 	return s.Rules.ScriptPorts
+ }
+ 
++// scriptHandleCeiling is port 70's answer: the highest handle a script has to
++// consider. Retail publishes the whole addressable pool (10 player slices of
++// the configured unit limit), and the shipped scripts use it only as the upper
++// bound of a per-handle scan inside Detect/StackCheck style scripts. Walking
++// every reserved slot costs O(10*limit) reads per scan even when the battle
++// holds a few hundred units, and that scan repeats on the script's own sleep
++// period for every engineer on the map. Publishing the highest slot ever
++// allocated keeps every live handle below the bound while dropping the empty
++// tail, so the observable script behaviour is unchanged and the scan shrinks
++// with the battle instead of with the configured limit.
++func scriptHandleCeiling(s *Session) int32 {
++	fallback := sessionUnitLimit(s) * 10
++	if s == nil || s.Units == nil {
++		return fallback
++	}
++	if h := s.Units.HighestUsedHandle(); h > 0 {
++		return int32(h)
++	}
++	return fallback
++}
++
+ var adoptedScriptPorts = [...]cob.Port{32, 69, 70, 71, 72, 73, 74, 75}
+ 
+ func (s *Session) bindScriptPorts(vm *cob.VM, u *units.Unit) {
+diff --git a/internal/session/script_ports_test.go b/internal/session/script_ports_test.go
+index 5bd7e86..12eed15 100644
+--- a/internal/session/script_ports_test.go
++++ b/internal/session/script_ports_test.go
+@@ -55,7 +55,9 @@ func TestCommunityScriptPorts(t *testing.T) {
+ 	}{
+ 		{32, 0, 700},
+ 		{69, 0, 1},
+-		{70, 0, 30},
++		// Port 70 publishes the highest slot ever allocated, not the pool's
++		// 10*limit reservation: the fixture reserves 1..30 and allocates 4 and 7.
++		{70, 0, 7},
+ 		{71, 0, int32(uint16(reading.Handle))},
+ 		{72, int32(target.Handle), 1},
+ 		{73, int32(target.Handle), 50},
+@@ -71,6 +73,32 @@ func TestCommunityScriptPorts(t *testing.T) {
+ 	}
+ }
+ 
++// Port 70's ceiling follows the highest slot ever allocated so a script's
++// per-handle scan covers every live handle without walking the empty tail the
++// configured unit limit reserves. Free must not lower it, because the next
++// allocation can reuse the same slot and the ceiling has to still cover it.
++func TestCommunityScriptPort70FollowsHighestAllocatedSlot(t *testing.T) {
++	s, reading, target := newScriptPortFixture(t)
++	rules := s.scriptPortRules()
++	ceiling := func() int32 { return rules.ReadScriptPort(s, reading, 70, [4]int32{}) }
++	want := int32(max(uint16(reading.Handle), uint16(target.Handle)))
++	if got := ceiling(); got != want {
++		t.Fatalf("port 70 = %d, want highest allocated slot %d", got, want)
++	}
++	// A retired but not yet reused slice keeps the ceiling: no live handle sits
++	// above it and nothing has shrunk the pool.
++	s.Units.FinalizeDeath(reading.Handle, 1)
++	if got := ceiling(); got != want {
++		t.Fatalf("port 70 after free = %d, want %d", got, want)
++	}
++	// A session whose pool has allocated nothing yet keeps the retail
++	// reservation: there is no allocated slot to publish.
++	empty := &Session{Skirmish: SkirmishConfig{UnitLimit: 3}}
++	if got := scriptHandleCeiling(empty); got != 30 {
++		t.Fatalf("port 70 without an allocation = %d, want fallback 30", got)
++	}
++}
++
+ // Port 73 uses the source's single-precision product and truncates it before
+ // adding one. Raw target slots have no occupancy gate, so a freed record keeps
+ // the fraction until the slot is reused
+diff --git a/internal/units/units.go b/internal/units/units.go
+index 252d186..4ed4bc2 100644
+--- a/internal/units/units.go
++++ b/internal/units/units.go
+@@ -1120,6 +1120,15 @@ type World struct {
+ 	checkpointBinderSource vfs.FSOps
+ }
+ 
++// HighestUsedHandle exposes the pool's highest ever allocated slot. Script
++// port 70 publishes this as its handle ceiling; see pool.Units.HighestUsed.
++func (w *World) HighestUsedHandle() pool.Handle {
++	if w == nil || w.pool == nil {
++		return 0
++	}
++	return w.pool.HighestUsed()
++}
++
+ // NewSliced creates the unit world over a retail sliced pool sized from the
+ // session per-player unit limit: physical cap = limit*10+1 records, sliced
+ // per-player limit each [05 R-SHARE-01 §7] [P0-16 §3.1]. Stock ~2000-5001

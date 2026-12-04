@@ -1,0 +1,25 @@
+brief   UITextWidth UITextWidth gameshell drawBriefingLine
+
+
+现代渲染  ：最后 func (r *Renderer) Glyphs(g drawlist.Glyphs) {
+
+ 
+经典渲染：最后 func (s classicSink) Glyphs(g drawlist.Glyphs) {
+
+单字符逐个渲染 
+
+主菜单按钮,单字符逐个输出
+ func (g *gameShell) drawRetailGAFTextLit(c *client.Client, font *formats.GAFEntry, text string, x, y, maxWidth int, pal *palette.Tables, shade int) {
+
+			c.UIBlitLit(frame,
+				x-int(frame.XOffset),
+				y-(int(frame.YOffset)-baselineHeight),
+				pal, shade,
+			)
+
+
+drawRetailGAFTextLit
+BVF5W2
+
+
+drawBattleButtonCaption List.Recordsprite
