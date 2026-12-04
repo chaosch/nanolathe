@@ -34,7 +34,7 @@ func (b *battleSession) placementRangeOverlay(c *client.Client, opt hud.QueueOve
 	var weapons [3]hud.RangeWeapon
 	for slot, w := range [3]*content.WeaponDef{d.Weapon1Def, d.Weapon2Def, d.Weapon3Def} {
 		if !content.IsWeaponInactive(w) {
-			weapons[slot] = hud.RangeWeapon{Enabled: true, Range: w.Range, Name: w.Name, DamageDefault: w.DamageDefault}
+			weapons[slot] = hud.RangeWeapon{Enabled: true, Range: w.Range, Name: hud.WeaponName(w), DamageDefault: w.DamageDefault}
 		}
 	}
 	x, z := world.PlacementCenter(state.BuildCellX, state.BuildCellZ, state.BuildFootX, state.BuildFootZ)

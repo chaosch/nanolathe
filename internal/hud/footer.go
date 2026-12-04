@@ -213,8 +213,8 @@ func buildCard(out *Footer, cat *content.Catalog, gadgetName string) {
 	// Two spaces between the display name and the costs; both costs are the
 	// stored singles, truncated for integer text [07 R-HUD-03 §3].
 	out.Texts = append(out.Texts,
-		FooterText{Anchor: AnchorName, Text: fmt.Sprintf("%s  M:%d E:%d", def.Name, numeric.TruncateFloat64ToLow32(float64(def.BuildCostMetal)), numeric.TruncateFloat64ToLow32(float64(def.BuildCostEnergy))), Color: rawColor(FooterTextColor)},
-		FooterText{Anchor: AnchorDescription, Text: def.Description, Color: rawColor(FooterTextColor)},
+		FooterText{Anchor: AnchorName, Text: fmt.Sprintf("%s  M:%d E:%d", UnitName(def), numeric.TruncateFloat64ToLow32(float64(def.BuildCostMetal)), numeric.TruncateFloat64ToLow32(float64(def.BuildCostEnergy))), Color: rawColor(FooterTextColor)},
+		FooterText{Anchor: AnchorDescription, Text: UnitDesc(def), Color: rawColor(FooterTextColor)},
 	)
 }
 
@@ -233,7 +233,7 @@ func featureLine(out *Footer, cat *content.Catalog, key string, overlay bool) {
 	}
 	text := def.Description
 	if overlay {
-		text = def.CanonicalKey
+		text = FeatureText(def.Description)
 	}
 	// An indestructible feature shows the name alone. Otherwise the line is
 	// "%s %s%s" whose second and third arguments are themselves " M:%d" when
@@ -292,7 +292,7 @@ func unitReadout(out *Footer, f *frame.Frame, cat *content.Catalog, viewer uint8
 	// player's lobby name only in a multiplayer session (kind 3), which is out
 	// of Nanolathe's scope [07 R-HUD-03 §2][08 R-OOS-01].
 	if def != nil && def.Name != "" {
-		out.Texts = append(out.Texts, FooterText{Anchor: AnchorUnitName, Text: hover.UnitNamePrefix + def.Name, Color: rawColor(FooterTextColor), Centered: true})
+		out.Texts = append(out.Texts, FooterText{Anchor: AnchorUnitName, Text: hover.UnitNamePrefix + UnitName(def), Color: rawColor(FooterTextColor), Centered: true})
 	}
 	// The bar is drawn for an own unit or a definition that does not author
 	// hidedamage; allies see no bar either [07 R-HUD-03 §2][04 R-SPEC-01 §6].
@@ -369,7 +369,7 @@ func secondaryField(out *Footer, f *frame.Frame, cat *content.Catalog, viewer ui
 	}
 	def := footerUnitDef(cat, target)
 	if def != nil && def.Name != "" {
-		out.Texts = append(out.Texts, FooterText{Anchor: AnchorUnitName2, Text: def.Name, Color: rawColor(FooterTextColor), Centered: true})
+		out.Texts = append(out.Texts, FooterText{Anchor: AnchorUnitName2, Text: UnitName(def), Color: rawColor(FooterTextColor), Centered: true})
 	}
 	if target.Owner == viewer || def == nil || !def.HideDamage {
 		out.Bars = append(out.Bars, FooterBar{Anchor: AnchorDamageBar2, HP: target.Health, Max: target.MaxHealth})

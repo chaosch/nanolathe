@@ -4,6 +4,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/film"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"strings"
+	"unicode/utf8"
 )
 
 func briefingSplitBlinkRunsIncludeCJK(text string) string {
@@ -15,7 +16,6 @@ func briefingSplitBlinkRunsIncludeCJK(text string) string {
 }
 
 func briefingSplitBlinkRunsForCJK(text string) string {
-	// 将输入按 Rune（Unicode 字符）拆分，确保一个汉字作为一个整体处理
 	src := []rune(text)
 	out := make([]rune, 0, len(src)+16)
 	var blinkStack [][]rune
@@ -96,7 +96,7 @@ func retailWordWrapForCJK(text string, width int, measure func(string) int) stri
 		}
 
 		// 2. 颜色控制符透传
-		if r == '&' && i+1 < len(runes) {
+		if r == '&' && i+1 < len(runes) && runes[i+1] < 0x80 {
 			out.WriteRune(r)
 			i++
 			out.WriteRune(runes[i])
@@ -105,12 +105,6 @@ func retailWordWrapForCJK(text string, width int, measure func(string) int) stri
 
 		// 3. 计算字符真实宽度
 		charW := measure(string(r)) // 先用原版逻辑（针对英文）
-		if r > 127 {
-			// ★ 核心修改：如果是中文（多字节），强制用一个合适的中文字宽。
-			// 如果你渲染出来的中文字号比较大，这里可以改成 14 或 16。
-			// 这是保证黑框不溢出的关键。
-			charW = 12
-		}
 
 		// 4. 超宽换行
 		if currentLineWidth+charW > width && currentLineWidth > 0 {
@@ -131,7 +125,7 @@ func retailWordWrapForCJK(text string, width int, measure func(string) int) stri
 	return out.String()
 }
 func briefingLayLineIncludeCJK(raw string, measure func(string) int, open *bool, budget int) briefingTextLine {
-	if i18n.HasCJK(raw) {
+	if i18n.I18nLanguageNeedCJK() && i18n.HasCJK(raw) {
 		return briefingLayLineForCJK(raw, measureCJk, open, budget)
 	} else {
 		return briefingLayLine(raw, measure, open, budget)
@@ -150,7 +144,9 @@ func measureCJk(text string) int {
 			break
 		}
 		g := face.Glyphs[string(b)]
-		if g == nil { // offset 0 means absent glyph [02 §7][03 §7.1]
+		g, ok := face.Glyphs[string(b)]
+		if !ok {
+			width += 6 // matches the rasterizer's missing-glyph advance
 			continue
 		}
 		width += int(g.Advance)
@@ -160,25 +156,6 @@ func measureCJk(text string) int {
 func briefingLayLineForCJK(raw string, measure func(string) int, open *bool, budget int) briefingTextLine {
 	var out []byte
 	var runs []briefingTextRun
-
-	runeLen := func(s string, i int) int {
-		if i >= len(s) {
-			return 0
-		}
-		b := s[i]
-		switch {
-		case b&0x80 == 0x00:
-			return 1
-		case b&0xE0 == 0xC0:
-			return 2
-		case b&0xF0 == 0xE0:
-			return 3
-		case b&0xF8 == 0xF0:
-			return 4
-		default:
-			return 1
-		}
-	}
 
 	for i := 0; i < len(raw); {
 		// 1. 跳过所有换行符，不参与 measure 测量
@@ -193,7 +170,7 @@ func briefingLayLineForCJK(raw string, measure func(string) int, open *bool, bud
 				letter := byte(0)
 				nl := 0
 				if i+1 < len(raw) {
-					nl = runeLen(raw, i+1)
+					nl = briefingRuneLen(raw, i+1)
 					if raw[i+1] < 0x80 {
 						letter = raw[i+1]
 					}
@@ -205,7 +182,7 @@ func briefingLayLineForCJK(raw string, measure func(string) int, open *bool, bud
 					}
 					end := start
 					for end < len(raw) && raw[end] != '&' && end-start < 127 {
-						end += runeLen(raw, end)
+						end += briefingRuneLen(raw, end)
 					}
 					if end > len(raw) {
 						end = len(raw)
@@ -231,7 +208,7 @@ func briefingLayLineForCJK(raw string, measure func(string) int, open *bool, bud
 		}
 
 		// 3. 只收集纯文字用于计算宽度
-		n := runeLen(raw, i)
+		n := briefingRuneLen(raw, i)
 		if n == 0 {
 			break
 		}
@@ -240,4 +217,18 @@ func briefingLayLineForCJK(raw string, measure func(string) int, open *bool, bud
 	}
 
 	return briefingTextLine{Text: string(out), Runs: runs}
+}
+
+// maxBriefingRunBytes is the retail label buffer: one bracketed run carries at
+// most 127 bytes [07 R-FE-02 §7].
+const maxBriefingRunBytes = 127
+
+// briefingRuneLen is the byte length of the rune at s[i]. Invalid UTF-8
+// advances one byte, the same as DecodeRuneInString reports.
+func briefingRuneLen(s string, i int) int {
+	if i < 0 || i >= len(s) {
+		return 0
+	}
+	_, n := utf8.DecodeRuneInString(s[i:])
+	return n
 }

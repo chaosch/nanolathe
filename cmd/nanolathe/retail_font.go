@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
@@ -168,49 +167,20 @@ func drawRetailGAFTextClipped(c *client.Client, font *formats.GAFEntry, text str
 // drawRetailGAFTextLit draws each glyph normally at shade level zero; a
 // non-zero level remaps it through PALETTE.LHT. Only loading-screen stage
 // labels pass a non-zero level [07 §4][03 §4.3.1].
-func drawRetailGAFTextLit1(c *client.Client, font *formats.GAFEntry, text string, x, y, maxWidth int, pal *palette.Tables, shade int) {
-	if c == nil || font == nil {
-		return
-	}
-	baselineHeight := retailGAFBaselineHeight(font)
-	//text = i18n.T(text)
-	remaining := maxWidth
-	fmt.Println(text, ",x:", x, ",y:", y, ",width:", maxWidth)
-	for _, r := range text {
-		if r == 0 {
-			return
-		}
-		frame := retailGAFGlyphDispatch(font, r)
-		if frame == nil {
-			continue
-		}
-		advance := int(frame.Width)
-		if remaining >= 0 && remaining < advance {
-			return
-		}
-		if r != 0x20 {
-			// Font loading normalizes each frame's YOffset by the capital-I
-			// height. Glyph placement subtracts that normalized value and the
-			// frame XOffset from the text pen; ordinary GUI art uses a different
-			// placement contract [07 §4].
-			fmt.Println(string(r), ",x:", x-int(frame.XOffset), ",y:", y-(int(frame.YOffset)-baselineHeight))
-			c.UIBlitLit(frame,
-				x-int(frame.XOffset),
-				y-(int(frame.YOffset)-baselineHeight),
-				pal, shade,
-			)
-		}
-		x += advance
-		if remaining >= 0 {
-			remaining -= advance
-			if remaining < 0 {
-				return
-			}
-		}
-	}
-}
 
-// rewrite drawRetailGAFTextLit
+// drawRetailGAFTextLit draws one run of GAF text with the requested shade.
+// The authored art stays in charge of Latin and Cyrillic: the run is first
+// put into the interface language, then every byte that is not a UTF-8
+// lead or continuation is drawn straight from the font's byte frame table,
+// so ASCII kerning and the shade remap behave exactly as the original
+// frontend. Valid runes go through retailGAFGlyphDispatch; a rune the CJK
+// atlases carry is blitted unlit, because its colour is already baked into
+// the tier face, while everything else keeps the palette remap.
+//
+// maxWidth is the pen budget in pixels: negative means unbounded, and the
+// loop stops before the glyph that would cross it, so a clipped run never
+// draws past its box. A nil client or font draws nothing.
+
 func drawRetailGAFTextLit(c *client.Client, font *formats.GAFEntry, text string, x, y, maxWidth int, pal *palette.Tables, shade int) {
 	if c == nil || font == nil {
 		return

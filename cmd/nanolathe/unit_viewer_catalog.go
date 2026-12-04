@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"github.com/nanolathe-gg/nanolathe/internal/hud"
 	"slices"
 	"strings"
 
@@ -39,8 +40,8 @@ func unitViewerEntries(c *content.Catalog) []unitViewerEntry {
 		}
 		ordered = append(ordered, orderedEntry{
 			entry: unitViewerEntry{Key: key, Def: def},
-			name:  def.Name, identity: identity,
-			foldName: strings.ToLower(def.Name), foldIdentity: strings.ToLower(identity),
+			name:  hud.UnitName(def), identity: identity,
+			foldName: strings.ToLower(hud.UnitName(def)), foldIdentity: strings.ToLower(identity),
 			ordinal: ordinal,
 		})
 	}
@@ -74,8 +75,8 @@ func filterUnitViewerEntries(entries []unitViewerEntry, query string) []unitView
 		if entry.Def == nil {
 			continue
 		}
-		name := strings.ToLower(entry.Def.Name)
-		identity := strings.ToLower(entry.Def.UnitName)
+		name := strings.ToLower(hud.UnitName(entry.Def))
+		identity := strings.ToLower(hud.UnitName(entry.Def))
 		key := strings.ToLower(entry.Key)
 		matches := true
 		for _, token := range tokens {

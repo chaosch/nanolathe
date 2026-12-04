@@ -30,10 +30,6 @@ func (c *contentSet) nlPreviewCatalog() (*content.Catalog, error) {
 	}
 	c.preview.catalogOnce.Do(func() {
 		c.preview.catalog, c.preview.catalogErr = c.compileCatalog(nil)
-		if c.preview.catalogErr == nil {
-			content.ApplyUnitText(c.preview.catalog)
-			content.ApplyWeaponText(c.preview.catalog)
-		}
 	})
 	return c.preview.catalog, c.preview.catalogErr
 }

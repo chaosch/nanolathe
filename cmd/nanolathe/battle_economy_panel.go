@@ -519,7 +519,9 @@ func (h *retailBattleHUD) drawEconomyPanel(c *client.Client, b *battleSession, f
 			unitName := lead.unit.DefName
 			if b.cat != nil {
 				if def, ok := b.cat.Unit(unitName); ok && def.Name != "" {
-					unitName = def.Name
+					if n := hud.UnitName(def); n != "" {
+						unitName = n
+					}
 				}
 			}
 			detail = fmt.Sprintf("%d/%d  %s  %.1f", index, len(row.contributors), unitName, lead.amount)

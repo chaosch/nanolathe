@@ -31,7 +31,10 @@ func retailGAFGlyphCJK(font *formats.GAFEntry, r rune) *formats.GAFFrame {
 	}
 	g := face.Glyphs[string(r)]
 	if g == nil {
-		return nil
+		// A translated name can carry a rune outside the baked set. Fall back
+		// to the font's own '?' frame so the character stays visible and keeps
+		// an authored advance instead of vanishing from the line.
+		return retailGAFGlyph(font, '?')
 	}
 	return g.FrameFor(tier.Name, uint16(g.Advance), int16(retailGAFBaselineHeight(font))+2)
 }

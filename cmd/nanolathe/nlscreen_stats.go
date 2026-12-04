@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/hud"
 	"image/color"
 	"slices"
 	"strconv"
@@ -249,7 +250,7 @@ func (s *nlScreen) heroMutatorStats(screen *ebiten.Image, key string, x, y, a fl
 		if img := s.art.pic(name); img != nil {
 			screenkit.Image(screen, img, pic, a, false)
 		}
-		label := bu.Name
+		label := hud.UnitName(bu)
 		if label == "" {
 			label = name
 		}

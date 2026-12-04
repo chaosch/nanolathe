@@ -5,6 +5,7 @@ package main
 // (DESIGN_DEVELOPER_TOOLS §7).
 
 import (
+	"github.com/nanolathe-gg/nanolathe/internal/hud"
 	"math"
 	"strings"
 	"time"
@@ -505,7 +506,8 @@ func (s *toolsScreen) changeZoom(steps float64) {
 }
 
 func unitViewerName(def *content.UnitDef) string {
-	if name := strings.TrimSpace(def.Name); name != "" {
+	//covers title, list rows and the retail rows
+	if name := strings.TrimSpace(hud.UnitName(def)); name != "" {
 		return name
 	}
 	return def.UnitName

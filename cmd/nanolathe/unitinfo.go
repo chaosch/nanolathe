@@ -16,6 +16,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
@@ -348,9 +349,9 @@ func (h *retailBattleHUD) drawUnitInfo(c *client.Client) {
 	// a 128-byte limit argument [07 R-HUD-03 §8]. The authored label carries
 	// no text of its own, so the runtime binds it before the window draws.
 	if i := window.GadgetIndex("NAME"); i >= 0 {
-		name := screen.def.Name
+		name := hud.UnitName(screen.def)
 		if len(name) > unitInfoNameLimit {
-			name = name[:unitInfoNameLimit]
+			name = truncateUTF8(screen.def.Name, unitInfoNameLimit)
 		}
 		window.Gadgets[i].Text = name
 	}
@@ -409,4 +410,17 @@ func (h *retailBattleHUD) drawUnitInfoRows(c *client.Client, screen *unitInfoScr
 			originX+unitInfoValueColumn, originY+label.Y, -1,
 			int(clip.X), int(clip.Y), int(clip.W), int(clip.H))
 	}
+}
+
+// truncateUTF8 clips s to at most limit bytes without splitting a rune. The
+// NAME gadget keeps the retail 128-byte limit; a Chinese name crossing it
+// would otherwise end in half a character.
+func truncateUTF8(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
 }

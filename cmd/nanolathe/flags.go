@@ -59,7 +59,8 @@ type Options struct {
 	GameplaySet       bool
 	GameplayOverrides []community.Overrides
 	// ModConfig is the path of a nanolathe-mod.json whose content section
-	// and rules apply to the mount: the config for a manual --root stack or a
+	// and rules
+	//apply to the mount: the config for a manual --root stack or a
 	// benchmark run, or a config tried against an installed --mod in place of
 	// its own. Empty means the selected mod's own config, else the saved
 	// preference (settings contentProfile), else plain content

@@ -1,6 +1,8 @@
 package session
 
 import (
+	"github.com/nanolathe-gg/nanolathe/internal/content"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/internal/audio"
@@ -75,6 +77,13 @@ func (s *Session) audioResolver(h pool.Handle) (*audio.Category, string, bool) {
 	if u == nil || u.Def == nil {
 		return nil, "", false
 	}
+	// The message line prefix is content text, not UI text: resolve it through
+	// GlobalTranslations so the ring shows the same name as the footer, while
+	// the catalog itself keeps the authored English name.
+	name := u.Def.Name
+	if t, ok := content.GlobalTranslations.GetUnit(i18n.Language(), u.Def.UnitName); ok && strings.TrimSpace(t.Name) != "" {
+		name = strings.TrimSpace(t.Name)
+	}
 	// A name miss is not silence: the authored text is converted to a category
 	// ordinal, and an absent or non-numeric value lands on the first authored
 	// category [02 §5 "Cross-reference failure policy"][02 R-CAT-01 §5]. Eleven
@@ -83,9 +92,9 @@ func (s *Session) audioResolver(h pool.Handle) (*audio.Category, string, bool) {
 	// name no category and speak the first category's lines.
 	sc := s.Catalog.ResolveSoundCategory(u.Def.SoundCategory)
 	if sc == nil {
-		return nil, u.Def.Name, u.Alive && !u.Dying
+		return nil, name, u.Alive && !u.Dying
 	}
-	return audio.CategoryFromContent(sc), u.Def.Name, u.Alive && !u.Dying
+	return audio.CategoryFromContent(sc), name, u.Alive && !u.Dying
 }
 
 // SetAudioViewport sets the presentation viewport for positional pan and
