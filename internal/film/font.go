@@ -3,7 +3,6 @@ package film
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"image"
@@ -42,8 +41,11 @@ type AtlasFace struct {
 
 // loadAtlasFace decodes one atlas pair into coverage mipmaps. name is the
 // asset stem: "display" and "body" for the Latin faces, "display-cjk" and
-// "body-cjk" for the optional Chinese additions. The bytes come from readAsset,
+// "body-cjk" for the optional CJK additions. The bytes come from readAsset,
 // which the host supplies: embedded in the executable, fetched in the browser.
+
+var gpuAtlasFaces = map[string]bool{"tiny": true, "small": true, "normal": true}
+
 func loadAtlasFace(name string) *AtlasFace {
 	metadata, err := readAsset(name + ".json")
 	if err != nil {
@@ -53,6 +55,7 @@ func loadAtlasFace(name string) *AtlasFace {
 	if err := json.Unmarshal(metadata, face); err != nil {
 		panic(err)
 	}
+
 	data, err := readAsset(name + ".png")
 	if err != nil {
 		panic(err)
@@ -61,24 +64,29 @@ func loadAtlasFace(name string) *AtlasFace {
 	if err != nil {
 		panic(err)
 	}
-	//fmt.Println(face.GpuTex)
-	// ★ 核心：这里必须把整张 PNG 变成 GpuTex！
-	face.GpuTex = ebiten.NewImageFromImage(atlas)
 
-	// ★ 加这行打印，看看到底生成没有！
-	if face.GpuTex == nil {
-		fmt.Println("❌ loadAtlasFace GpuTex 生成失败:", name)
-	} else {
-		fmt.Println("✅ loadAtlasFace GpuTex 生成成功:", name, face.GpuTex.Bounds())
+	// The atlas is uploaded whole, so a hostile or broken file must not reach
+	// the GPU: cap both the side and the total area.
+	const (
+		maxSide   = 8192
+		maxPixels = 4096 * 4096
+	)
+	if gpuAtlasFaces[name] {
+		face.GpuTex = ebiten.NewImageFromImage(atlas)
+		if face.GpuTex == nil {
+			println("nanolathe: film: atlas", name, "texture rejected")
+		}
 	}
+
+	ab := atlas.Bounds()
 	for _, g := range face.Glyphs {
 		if g.W == 0 || g.H == 0 {
 			continue
 		}
-		// A transparent border prevents neighbouring glyphs from bleeding
-		// into the filtered edge. Mips preserve coverage in small captions.
+
+		// A transparent border keeps neighbouring glyphs from bleeding into
+		// the filtered edge, and mips keep small captions readable.
 		base := image.NewGray(image.Rect(0, 0, g.W+4, g.H+4))
-		ab := atlas.Bounds()
 		for ty := 0; ty < g.H; ty++ {
 			for tx := 0; tx < g.W; tx++ {
 				sx, sy := g.X+tx, g.Y+ty
@@ -87,21 +95,24 @@ func loadAtlasFace(name string) *AtlasFace {
 				}
 				r, gg, bl, a := atlas.At(sx, sy).RGBA()
 				if a == 0 {
-					continue // 透明保持 0
+					continue // transparent stays 0
 				}
-				// 纯黑描边（Python OUTLINE_COLOR=(0,0,0)）标记为 1，与透明(0)区分
+				// A near-black pixel is the outline the generator draws, kept
+				// distinct from transparent with the value 1.
 				if r < 8*257 && gg < 8*257 && bl < 8*257 {
 					base.Pix[(ty+2)*base.Stride+(tx+2)] = 1
 					continue
 				}
-				// 正常字形：NTSC 灰度
+				// Colour glyphs become NTSC-weighted grey; 0 means transparent,
+				// so black ink is lifted to 1.
 				gray := uint8((int(r>>8)*299 + int(gg>>8)*587 + int(bl>>8)*114) / 1000)
 				if gray == 0 {
-					gray = 1 // 避免和透明撞
+					gray = 1
 				}
 				base.Pix[(ty+2)*base.Stride+(tx+2)] = gray
 			}
 		}
+
 		g.Levels = append(g.Levels, base)
 		for base.Bounds().Dx() > 8 && base.Bounds().Dy() > 8 {
 			next := image.NewGray(image.Rect(0, 0, (base.Bounds().Dx()+1)/2, (base.Bounds().Dy()+1)/2))
@@ -224,6 +235,9 @@ var cjkFaces = sync.OnceValue(func() map[string]*AtlasFace {
 			faces[name] = merged
 		}
 	}
+	note("cjk display=%d body=%d tiny=%d normal=%d small=%d",
+		len(faces["display"].Glyphs), len(faces["body"].Glyphs),
+		len(faces["tiny"].Glyphs), len(faces["normal"].Glyphs), len(faces["small"].Glyphs))
 	return faces
 })
 

@@ -1,22 +1,29 @@
 package content
 
+// Translation data lives beside the player's language, never inside the
+// catalog: catalog entries keep the authored English strings, so the catalog
+// hash and save hashes stay language independent. Draw-time call sites query
+// this pack with i18n.Language() through the helpers in internal/hud/labels.go.
+//
+// Two channels are deliberately absent here:
+//   - retail gamedata/translate.tdf: UI strings come from internal/i18n alone,
+//     so this pack carries content names and briefings only.
+//   - in-place catalog rewriting: nothing mutates the catalog after load.
+
 import (
+	"bufio"
 	"fmt"
-	"github.com/nanolathe-gg/nanolathe/formats"
-	"github.com/nanolathe-gg/nanolathe/internal/i18n"
-	"github.com/nanolathe-gg/nanolathe/vfs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+
+	"github.com/nanolathe-gg/nanolathe/formats"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
+	"github.com/nanolathe-gg/nanolathe/vfs"
 )
 
-//	func ApplyTranslationTable(translationTable *TranslationTable) error {
-//		ntt := NewTranslationTable(make(map[string]string))
-//		for k, v := range translationTable {
-//			translationTable[k] = v
-//		}
-//	}
 type WeaponTranslation struct {
 	Name     string
 	NameFrom string
@@ -47,7 +54,9 @@ type BriefTranslation struct {
 	Text []byte
 }
 
-type UITranslation struct {
+// FeatureTranslation is the feature translation shape: Code is the authored
+// description the entry was written for, Text is the displayed description.
+type FeatureTranslation struct {
 	Code string
 	Text string
 }
@@ -57,13 +66,14 @@ type LanguagePack struct {
 	Units     map[string]UnitTranslation
 	Missions  map[string]MissionTranslation
 	Campaigns map[string]CampaignTranslation
-	Weapons   map[string]WeaponTranslation // 新增：武器翻译
-	UI        map[string]UITranslation
-	Features  map[string]UITranslation // 新增：feature 翻译
+	Weapons   map[string]WeaponTranslation
+	Features  map[string]FeatureTranslation
 	Full      bool
 }
 
 type TranslationPack struct {
+	mu sync.RWMutex
+
 	looseDir string
 	modeName string
 
@@ -72,6 +82,11 @@ type TranslationPack struct {
 
 	Packs map[string]*LanguagePack
 	Order []string
+
+	// notes are load diagnostics: one entry per translation file that was
+	// attempted and did not load, plus parse failures. Success stays silent, so
+	// a skipped pack shows up in the startup report instead of disappearing.
+	notes []string
 }
 
 var GlobalTranslations = &TranslationPack{
@@ -84,26 +99,47 @@ func newLanguagePack() *LanguagePack {
 		Units:     make(map[string]UnitTranslation),
 		Missions:  make(map[string]MissionTranslation),
 		Campaigns: make(map[string]CampaignTranslation),
-		UI:        make(map[string]UITranslation),
-		Features:  make(map[string]UITranslation),
 		Weapons:   make(map[string]WeaponTranslation),
+		Features:  make(map[string]FeatureTranslation),
 	}
 }
 
-func (p *TranslationPack) pack(lang string) *LanguagePack {
+func normalizeLang(lang string) string {
+	return strings.ToLower(strings.TrimSpace(lang))
+}
+
+// packLocked returns the pack for lang, creating it when absent. Callers must
+// hold p.mu for writing.
+func (p *TranslationPack) packLocked(lang string) *LanguagePack {
 	if p.Packs == nil {
 		p.Packs = make(map[string]*LanguagePack)
 	}
-	lp, ok := p.Packs[lang]
-	if !ok {
-		lp = newLanguagePack()
-		p.Packs[lang] = lp
+	lang = normalizeLang(lang)
+	if lp, ok := p.Packs[lang]; ok {
+		return lp
 	}
+	lp := newLanguagePack()
+	p.Packs[lang] = lp
 	return lp
 }
 
+// notef records one load diagnostic. Callers hold the write lock.
+func (p *TranslationPack) notef(format string, args ...any) {
+	p.notes = append(p.notes, fmt.Sprintf(format, args...))
+}
+
+// Diagnostics returns the load notes, oldest first.
+func (p *TranslationPack) Diagnostics() []string {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return append([]string(nil), p.notes...)
+}
+
 // ============================================================================
-// 查询方法 (包含 English 回退)
+// Lookups (content names fall back to English, campaigns and briefs do not)
 // ============================================================================
 
 func (p *TranslationPack) GetUnit(lang, unitKey string) (UnitTranslation, bool) {
@@ -111,59 +147,96 @@ func (p *TranslationPack) GetUnit(lang, unitKey string) (UnitTranslation, bool) 
 		return UnitTranslation{}, false
 	}
 	key := CanonicalKey(unitKey)
+	if key == "" {
+		return UnitTranslation{}, false
+	}
 
-	// 1. 优先查指定语言
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
-	if ok {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if lp, ok := p.Packs[normalizeLang(lang)]; ok {
 		if t, found := lp.Units[key]; found {
 			return t, true
 		}
 	}
-
-	// 2. 如果没找到，且不是 english，回退到 english
-	if !strings.EqualFold(lang, "english") {
-		if enLp, ok := p.Packs["english"]; ok {
-			if t, found := enLp.Units[key]; found {
+	if !strings.EqualFold(normalizeLang(lang), "english") {
+		if lp, ok := p.Packs["english"]; ok {
+			if t, found := lp.Units[key]; found {
 				return t, true
 			}
 		}
 	}
-
 	return UnitTranslation{}, false
 }
 
-func (p *TranslationPack) GetUI(lang, code string) (UITranslation, bool) {
+func (p *TranslationPack) GetWeapon(lang, weaponKey string) (WeaponTranslation, bool) {
 	if p == nil {
-		return UITranslation{}, false
+		return WeaponTranslation{}, false
 	}
-	code = strings.TrimSpace(code)
+	key := CanonicalKey(weaponKey)
+	if key == "" {
+		return WeaponTranslation{}, false
+	}
 
-	// 1. 优先查指定语言
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
-	if ok {
-		if u, found := lp.UI[code]; found {
-			return u, true
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if lp, ok := p.Packs[normalizeLang(lang)]; ok {
+		if t, found := lp.Weapons[key]; found {
+			return t, true
 		}
 	}
-
-	// 2. 如果没找到，且不是 english，回退到 english
-	if !strings.EqualFold(lang, "english") {
-		if enLp, ok := p.Packs["english"]; ok {
-			if u, found := enLp.UI[code]; found {
-				return u, true
+	if !strings.EqualFold(normalizeLang(lang), "english") {
+		if lp, ok := p.Packs["english"]; ok {
+			if t, found := lp.Weapons[key]; found {
+				return t, true
 			}
 		}
 	}
-
-	return UITranslation{}, false
+	return WeaponTranslation{}, false
 }
 
-// GetCampaign 无回退
+// GetFeature looks up a feature description by the authored description; the
+// store is keyed by CanonicalKey, so casing and spacing differences between
+// the catalog and the translation file still match.
+func (p *TranslationPack) GetFeature(lang, featureKey string) (FeatureTranslation, bool) {
+	if p == nil {
+		return FeatureTranslation{}, false
+	}
+	key := CanonicalKey(featureKey)
+	if key == "" {
+		return FeatureTranslation{}, false
+	}
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if lp, ok := p.Packs[normalizeLang(lang)]; ok {
+		if t, found := lp.Features[key]; found {
+			return t, true
+		}
+	}
+	if !strings.EqualFold(normalizeLang(lang), "english") {
+		if lp, ok := p.Packs["english"]; ok {
+			if t, found := lp.Features[key]; found {
+				return t, true
+			}
+		}
+	}
+	return FeatureTranslation{}, false
+}
+
+// GetCampaign never falls back: a campaign name either has a translation in
+// the selected language or the caller keeps the authored name.
 func (p *TranslationPack) GetCampaign(lang, code string) (CampaignTranslation, bool) {
 	if p == nil || code == "" {
 		return CampaignTranslation{}, false
 	}
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	lp, ok := p.Packs[normalizeLang(lang)]
 	if !ok {
 		return CampaignTranslation{}, false
 	}
@@ -172,12 +245,16 @@ func (p *TranslationPack) GetCampaign(lang, code string) (CampaignTranslation, b
 	return c, ok
 }
 
-// GetMission 无回退
+// GetMission never falls back.
 func (p *TranslationPack) GetMission(lang, otaFile string) (MissionTranslation, bool) {
 	if p == nil || otaFile == "" {
 		return MissionTranslation{}, false
 	}
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	lp, ok := p.Packs[normalizeLang(lang)]
 	if !ok {
 		return MissionTranslation{}, false
 	}
@@ -186,12 +263,16 @@ func (p *TranslationPack) GetMission(lang, otaFile string) (MissionTranslation, 
 	return m, ok
 }
 
-// GetBrief 无回退
+// GetBrief never falls back.
 func (p *TranslationPack) GetBrief(lang, briefName string) (BriefTranslation, bool) {
 	if p == nil || briefName == "" {
 		return BriefTranslation{}, false
 	}
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	lp, ok := p.Packs[normalizeLang(lang)]
 	if !ok {
 		return BriefTranslation{}, false
 	}
@@ -200,187 +281,214 @@ func (p *TranslationPack) GetBrief(lang, briefName string) (BriefTranslation, bo
 	return b, ok
 }
 
+// Languages is the load order, English first, for the language picker.
 func (p *TranslationPack) Languages() []string {
 	if p == nil {
 		return nil
 	}
-	return p.Order
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	return append([]string(nil), p.Order...)
 }
 
+// GetPack exposes a pack for startup diagnostics. Callers must not mutate it.
 func (p *TranslationPack) GetPack(lang string) (*LanguagePack, bool) {
 	if p == nil {
 		return nil, false
 	}
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	lp, ok := p.Packs[normalizeLang(lang)]
 	return lp, ok
 }
 
 // ============================================================================
-// 加载环境管理
+// Load environment
 // ============================================================================
 
 func (p *TranslationPack) Clear() {
-	p.Packs = make(map[string]*LanguagePack)
-	p.Order = nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clearLocked()
 }
 
+func (p *TranslationPack) clearLocked() {
+	p.Packs = make(map[string]*LanguagePack)
+	p.Order = nil
+	p.notes = nil
+}
+
+// Init mounts the loose locale directory. A previous mount is closed first so
+// a reload never leaks the old vfs handle.
 func (p *TranslationPack) Init(looseDir string, sel string, gameFS vfs.FSOps) error {
-	p.Clear()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.initLocked(looseDir, sel, gameFS)
+}
+
+func (p *TranslationPack) initLocked(looseDir string, sel string, gameFS vfs.FSOps) error {
+	p.clearLocked()
+	p.closeLocked()
+
 	p.looseDir = looseDir
 	p.modeName = sel
 	p.gameFS = gameFS
 
-	fmt.Printf("[Translation] 开始挂载翻译包根目录 (locales): %s\n", looseDir)
-
 	tmp := vfs.New()
 	if err := tmp.MountDirectory(looseDir, 5000); err != nil {
 		tmp.Close()
-		return fmt.Errorf("[Translation] 挂载失败: %w", err)
+		return fmt.Errorf("i18n: mounting locale directory: %w", err)
 	}
 	p.transFS = tmp
 	return nil
 }
 
 func (p *TranslationPack) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closeLocked()
+}
+
+func (p *TranslationPack) closeLocked() {
 	if p.transFS != nil {
 		p.transFS.Close()
 		p.transFS = nil
 	}
 	p.gameFS = nil
-	fmt.Printf("[Translation] 翻译包已卸载\n")
 }
 
 // ============================================================================
-// 统一加载入口
+// Load entry point
 // ============================================================================
 
+// LoadAll reads the whole language tree and publishes it in one step: the write
+// lock is held for the entire load, so a concurrent lookup sees either the old
+// tables or the complete new ones, never a half filled pack.
 func (p *TranslationPack) LoadAll(looseDir string, sel string, gameFS vfs.FSOps) {
-	if err := p.Init(looseDir, sel, gameFS); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.initLocked(looseDir, sel, gameFS); err != nil {
+		fmt.Fprintf(os.Stderr, "nanolathe: i18n: %v\n", err)
 		return
 	}
-	defer p.Close()
+	defer p.closeLocked()
 
+	p.loadAllLocked()
+}
+
+func (p *TranslationPack) loadAllLocked() {
+	// 1. Authored data from the game itself (FBI Name/Description fields).
+	p.loadGameNativeUnits()
+
+	// 2. Locale directories actually present under locales/.
 	entries, err := p.transFS.ReadDir(".")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[Translation] 读取语言目录失败: %v\n", err)
+		p.notef("reading locale directories: %v", err)
 		return
 	}
 
-	localDirs := make(map[string]bool)
+	local := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if !e.IsDir {
 			continue
 		}
-		lang := strings.ToLower(e.Path)
-		if lang != "" {
-			localDirs[lang] = true
+		if lang := normalizeLang(e.Path); lang != "" {
+			local[lang] = true
 		}
 	}
 
-	// 3. 根据 Languages 定义和实际存在的目录，按序加载本地包
-	var finalOrder []string
-	for _, langDef := range i18n.Languages {
-		langKey := strings.ToLower(langDef.Code)
-
-		if localDirs[langKey] {
-			fmt.Printf("[Translation] 开始加载本地语言包: %s (%s)\n", langKey, langDef.Name)
-			p.loadAllForLang(langKey)
-			finalOrder = append(finalOrder, langKey)
-			delete(localDirs, langKey)
-		} else if _, exists := p.Packs[langKey]; exists {
-			finalOrder = append(finalOrder, langKey)
+	// 3. Known languages in i18n.Languages order, then any unknown directory.
+	order := make([]string, 0, len(p.Packs)+len(local))
+	for _, def := range i18n.Languages {
+		code := normalizeLang(def.Code)
+		if local[code] {
+			p.loadAllForLang(code)
+			delete(local, code)
+		}
+		if _, ok := p.Packs[code]; ok {
+			order = append(order, code)
 		}
 	}
 
-	// 4. 处理剩余未在 Languages 中定义但实际存在的语言
-	var remainingLocal []string
-	for lang := range localDirs {
-		remainingLocal = append(remainingLocal, lang)
+	rest := make([]string, 0, len(local))
+	for lang := range local {
+		rest = append(rest, lang)
 	}
-	sort.Strings(remainingLocal)
-	for _, lang := range remainingLocal {
-		fmt.Printf("[Translation] 开始加载未知本地语言包: %s\n", lang)
+	sort.Strings(rest)
+	for _, lang := range rest {
 		p.loadAllForLang(lang)
-		finalOrder = append(finalOrder, lang)
+		order = append(order, lang)
 	}
 
-	var remainingPacks []string
+	// 4. Packs that only the native extraction filled still need an order slot.
+	seen := make(map[string]bool, len(order))
+	for _, lang := range order {
+		seen[lang] = true
+	}
+	stray := make([]string, 0)
 	for lang := range p.Packs {
-		found := false
-		for _, l := range finalOrder {
-			if l == lang {
-				found = true
-				break
-			}
-		}
-		if !found {
-			remainingPacks = append(remainingPacks, lang)
+		if !seen[lang] {
+			stray = append(stray, lang)
 		}
 	}
-	sort.Strings(remainingPacks)
-	finalOrder = append(finalOrder, remainingPacks...)
-
-	p.Order = finalOrder
-
-	// 5. 打印统计
-	for _, lang := range p.Order {
-		lp := p.Packs[lang]
-		fmt.Printf("[Translation] [%s] 单位 %d, 武器 %d, 任务 %d, 战役 %d, UI %d 项\n",
-			lang, len(lp.Units), len(lp.Weapons), len(lp.Missions), len(lp.Campaigns), len(lp.UI))
-	}
-	// 6.打印所有features
-	//e, _ := gameFS.ReadDir("features")
-	//for _, fi := range e {
-	//	file, _ := gameFS.ReadDir(filepath.Join("features", fi.Name))
-	//	for _, f := range file {
-	//		data, _ := gameFS.ReadFileLimit(filepath.Join("features", fi.Name, f.Name), 4<<20)
-	//		doc, _ := formats.ParseTDF(data)
-	//		for _, section := range doc.Root.Sections() {
-	//			//world, _ := section.StringValue("world", "")
-	//			desc, _ := section.StringValue("description", "")
-	//			//cata, _ := section.StringValue("category", "")
-	//			fmt.Println(desc)
-	//		}
-	//	}
-	//}
+	sort.Strings(stray)
+	p.Order = append(order, stray...)
 }
 
 // ============================================================================
-// 内部加载逻辑
+// Loading internals. Every function below requires p.mu held for writing.
 // ============================================================================
 
 func (p *TranslationPack) loadAllForLang(lang string) {
-	lp := p.pack(lang)
+	lp := p.packLocked(lang)
 
-	// 1. 英文底座：gameFS 的 camps/briefs 全部 txt
-	p.fillNativeBriefs(lang, lp)
+	// English briefing base first, so a locale that only ships a few briefs
+	// still has the original text underneath.
+	p.fillNativeBriefs(lp)
 
 	p.loadUnits(lang, "ota")
 	p.loadCampaignsAndMissions(lang, "ota")
-	p.loadUITranslations(lang, "ota")
-	p.loadWeapons(lang, "ota")             // 新增
-	p.loadFeatureTranslations(lang, "ota") // 新增
+	p.loadWeapons(lang, "ota")
+	p.loadFeatureTranslations(lang, "ota")
+
 	if p.modeName != "" && p.modeName != "ota" {
 		p.loadUnits(lang, p.modeName)
 		p.loadCampaignsAndMissions(lang, p.modeName)
-		p.loadUITranslations(lang, p.modeName)
-		p.loadFeatureTranslations(lang, p.modeName) // 新增
-		p.loadWeapons(lang, p.modeName)             // 新增
+		p.loadWeapons(lang, p.modeName)
+		p.loadFeatureTranslations(lang, p.modeName)
 	}
-	//lp := p.pack(lang)
 	lp.Full = true
+}
+
+// noteMissing records a translation file that could not be read. Only the base
+// tree reports absence: a mod that ships no locale files is expected, and
+// logging every mod would bury the one line that matters.
+func (p *TranslationPack) noteMissing(kind, path, modName string, err error) {
+	if modName != "ota" {
+		return
+	}
+	p.notef("%s %s: %v", kind, path, err)
 }
 
 func (p *TranslationPack) loadUnits(lang, modName string) {
 	path := filepath.Join(lang, "loose", "translation/mods", modName, "units.tdf")
 	data, err := p.transFS.ReadFileLimit(path, 4<<20)
 	if err != nil {
+		p.noteMissing("units", path, modName, err)
 		return
 	}
 	doc, err := formats.ParseTDF(data)
-	lp := p.pack(lang)
-	count := 0
+	if err != nil || doc.Root == nil {
+		p.notef("units %s: parse: %v", path, err)
+		return
+	}
+
+	lp := p.packLocked(lang)
 	for _, section := range doc.Root.Sections() {
 		unitKey := CanonicalKey(section.OriginalName)
 		if unitKey == "" {
@@ -398,20 +506,103 @@ func (p *TranslationPack) loadUnits(lang, modName string) {
 			NameFrom:        strings.TrimSpace(nameFrom),
 			DescriptionFrom: strings.TrimSpace(descriptionFrom),
 		}
-		count++
-	}
-	if count > 0 {
-		fmt.Printf("[Translation]   - [%s] 载入单位翻译 %d 项 (%s)\n", lang, count, path)
 	}
 }
 
+// loadGameNativeUnits seeds the English pack from FBI Name/Description and any
+// localised <Language>Name fields the retail data ships. Locale files loaded
+// afterwards overwrite these entries.
+func (p *TranslationPack) loadGameNativeUnits() {
+	if p.gameFS == nil {
+		return
+	}
+
+	entries, err := p.gameFS.ReadDir("units")
+	if err != nil {
+		return
+	}
+
+	for _, e := range entries {
+		if e.IsDir || !strings.HasSuffix(strings.ToLower(e.Path), ".fbi") {
+			continue
+		}
+
+		data, err := p.gameFS.ReadFileLimit(e.Path, 2<<20)
+		if err != nil {
+			continue
+		}
+
+		doc, err := formats.ParseTDF(data)
+		if err != nil || doc.Root == nil {
+			continue
+		}
+
+		sec := doc.Root.Section("UNITINFO")
+		if sec == nil {
+			sec = doc.Root.Section("unitinfo")
+		}
+		if sec == nil && len(doc.Root.Sections()) > 0 {
+			sec = doc.Root.Sections()[0]
+		}
+		if sec == nil {
+			continue
+		}
+
+		unitName, _ := sec.StringValue("UnitName", "")
+		unitKey := CanonicalKey(unitName)
+		if unitKey == "" {
+			unitKey = CanonicalKey(strings.TrimSuffix(filepath.Base(e.Path), ".fbi"))
+		}
+		if unitKey == "" {
+			continue
+		}
+
+		name, _ := sec.StringValue("Name", "")
+		desc, _ := sec.StringValue("Description", "")
+		if name != "" || desc != "" {
+			p.packLocked("english").Units[unitKey] = UnitTranslation{
+				Name:        strings.TrimSpace(name),
+				Description: strings.TrimSpace(desc),
+			}
+		}
+
+		for _, langDef := range i18n.Languages {
+			if langDef.Code == "english" {
+				continue
+			}
+			field := titleField(langDef.Code)
+			name, _ := sec.StringValue(field+"Name", "")
+			desc, _ := sec.StringValue(field+"Description", "")
+			if name != "" || desc != "" {
+				p.packLocked(langDef.Code).Units[unitKey] = UnitTranslation{
+					Name:        strings.TrimSpace(name),
+					Description: strings.TrimSpace(desc),
+				}
+			}
+		}
+	}
+}
+
+// titleField upper-cases the first ASCII byte, so "chinese" becomes the
+// "ChineseName" field name the retail FBI files use.
+func titleField(code string) string {
+	if code == "" {
+		return ""
+	}
+	b := []byte(code)
+	if b[0] >= 'a' && b[0] <= 'z' {
+		b[0] -= 'a' - 'A'
+	}
+	return string(b)
+}
+
 func (p *TranslationPack) loadCampaignsAndMissions(lang, modName string) {
-	lp := p.pack(lang)
+	lp := p.packLocked(lang)
 
 	campsRoot := filepath.Join(lang, "loose", "translation/mods", modName, "camps")
 	campaignsDir := filepath.Join(campsRoot, "camps")
-
 	briefsDir := filepath.Join(campsRoot, "briefs")
+
 	if entries, err := p.transFS.ReadDir(briefsDir); err == nil {
 		for _, e := range entries {
 			if e.IsDir || !strings.HasSuffix(strings.ToLower(e.Path), ".txt") {
@@ -551,193 +742,10 @@ func (p *TranslationPack) extractBriefName(otaFile string) string {
 	return ""
 }
 
-func (p *TranslationPack) loadUITranslations(lang, modName string) {
-	path := filepath.Join(lang, "loose", "translation/mods", modName, "translate.tdf")
-	data, err := p.transFS.ReadFileLimit(path, 4<<20)
-	if err != nil {
-		return
-	}
-
-	doc, err := formats.ParseTDF(data)
-	if err != nil || doc.Root == nil {
-		return
-	}
-
-	lp := p.pack(lang)
-	count := 0
-	for _, section := range doc.Root.Sections() {
-		code := section.OriginalName
-		text, hasText := section.StringValue("translation", "")
-
-		if code != "" && hasText && text != "" {
-			code = strings.TrimSpace(code)
-			text = strings.TrimSpace(text)
-
-			lp.UI[code] = UITranslation{
-				Code: code,
-				Text: text,
-			}
-			count++
-		}
-	}
-	if count > 0 {
-		fmt.Printf("[Translation]   - [%s] 载入 UI 翻译 %d 项 (%s)\n", lang, count, path)
-	}
-}
-
-// NewTranslationTable 构造一个正确的翻译表。
-func newTranslationTable(entries map[string]string) *TranslationTable {
-	// 1. 收集所有的 source，去重
-	sources := make([]string, 0, len(entries))
-	for src := range entries {
-		sources = append(sources, src)
-	}
-
-	// 2. 按 source 的字节序排序 (byte-sorted source order)
-	sort.Strings(sources)
-
-	// 3. 按排序后的顺序组装 entries
-	t := &TranslationTable{
-		entries: make([]translationEntry, 0, len(sources)),
-	}
-	for _, src := range sources {
-		t.entries = append(t.entries, translationEntry{
-			source:      src,
-			translation: entries[src],
-		})
-	}
-	return t
-}
-
-func ApplyTranslationsTable(table *TranslationTable) {
-	kv := make(map[string]string)
-	for _, entry := range GlobalTranslations.Packs[i18n.Language()].UI {
-		kv[entry.Code] = entry.Text
-	}
-	table = newTranslationTable(kv)
-}
-
-// GetFeature 查询 feature 翻译，带 English 回退
-func (p *TranslationPack) GetFeature(lang, featureKey string) (UITranslation, bool) {
-	if p == nil {
-		return UITranslation{}, false
-	}
-	key := strings.TrimSpace(featureKey)
-
-	// 1. 优先查指定语言
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
-	if ok {
-		if t, found := lp.Features[key]; found {
-			return t, true
-		}
-	}
-
-	// 2. 回退到 english
-	if !strings.EqualFold(lang, "english") {
-		if enLp, ok := p.Packs["english"]; ok {
-			if t, found := enLp.Features[key]; found {
-				return t, true
-			}
-		}
-	}
-
-	return UITranslation{}, false
-}
-
-// loadFeatureTranslations 加载 features 翻译
-// 约定格式：
-// [some_feature]
-//
-//	{
-//	    description=Wreckage;
-//	    translation=残骸;
-//	}
-func (p *TranslationPack) loadFeatureTranslations(lang, modName string) {
-	path := filepath.Join(lang, "loose", "translation/mods", modName, "features.tdf")
-	data, err := p.transFS.ReadFileLimit(path, 4<<20)
-	if err != nil {
-		return
-	}
-
-	doc, err := formats.ParseTDF(data)
-	if err != nil || doc.Root == nil {
-		return
-	}
-
-	lp := p.pack(lang)
-	count := 0
-	for _, section := range doc.Root.Sections() {
-		code := section.OriginalName
-		trans, hasTrans := section.StringValue("translation", "")
-
-		code = strings.TrimSpace(code)
-		trans = strings.TrimSpace(trans)
-		if code == "" || !hasTrans || trans == "" {
-			continue
-		}
-
-		lp.Features[code] = UITranslation{
-			Code: code,
-			Text: trans,
-		}
-		count++
-	}
-	if count > 0 {
-		fmt.Printf("[Translation]   - [%s] 载入 Feature 翻译 %d 项 (%s)\n", lang, count, path)
-	}
-}
-
-func ApplyFeatureText(cat *Catalog) {
-	var matched, misMatched, missed int
-	for i, entry := range cat.Features {
-		key := CanonicalKey(entry.Description)
-		if t, ok := GlobalTranslations.Packs[i18n.Language()].Features[key]; ok {
-			if cat.Features[i].Description == t.Code {
-				cat.Features[i].Description = t.Text
-				matched++
-			} else {
-				cat.Features[i].Description = t.Text
-				fmt.Println("feature description:", cat.Features[i].Description)
-				misMatched++
-			}
-		} else {
-			fmt.Println("feature description:", cat.Features[i].Description)
-			missed++
-		}
-	}
-	fmt.Println(fmt.Sprintf("物件翻译中严格匹配的单位数：%d,未严格匹配数：%d,新增物件数：%d", matched, misMatched, missed))
-}
-
-func ApplyUnitText(cat *Catalog) {
-	var matchedUnit, mismatchedUnit, newUnit int
-	for i, entry := range cat.unitRecords {
-		key := CanonicalKey(entry.UnitName)
-		if t, ok := GlobalTranslations.Packs[i18n.Language()].Units[key]; ok {
-			if cat.unitRecords[i].Name == t.NameFrom && cat.unitRecords[i].Description == t.DescriptionFrom {
-				cat.unitRecords[i].Name = t.Name
-				cat.unitRecords[i].Description = t.Description
-				matchedUnit++
-			} else {
-				//when mod applied,different translation from loaded units print for translate work
-				fmt.Println("unitKey:", cat.unitRecords[i].UnitName, ",unitName:", cat.unitRecords[i].Name, ",unitDescription:", cat.unitRecords[i].Description)
-				cat.unitRecords[i].Name = t.Name
-				cat.unitRecords[i].Description = t.Description
-				mismatchedUnit++
-			}
-		} else {
-			//when mod applied,different translation from loaded units print for translate work
-			fmt.Println("unitKey:", cat.unitRecords[i].UnitName, ",unitName:", cat.unitRecords[i].Name, ",unitDescription:", cat.unitRecords[i].Description)
-			newUnit++
-		}
-	}
-	fmt.Println(fmt.Sprintf("单位翻译中严格匹配的单位数：%d,未严格匹配数：%d,新增单位数：%d", matchedUnit, mismatchedUnit, newUnit))
-}
-
-// fillNativeBriefs 从 gameFS 的 camps/briefs 读取所有英文原版简报，
-// 填进 lp.Briefs 作为底座。已存在的 key 不覆盖（语言目录后写会覆盖）。
-// fillNativeBriefs 从 gameFS 的 camps/briefs 读取所有英文原版简报，
-// 填进 lp.Briefs 作为底座。已存在的 key 不覆盖（语言目录后写会覆盖）。
-func (p *TranslationPack) fillNativeBriefs(lang string, lp *LanguagePack) {
+// fillNativeBriefs copies the authored briefings from camps/briefs into the
+// pack as a base layer; an existing key is never overwritten, so locale files
+// loaded later win.
+func (p *TranslationPack) fillNativeBriefs(lp *LanguagePack) {
 	if p.gameFS == nil || lp == nil {
 		return
 	}
@@ -746,7 +754,6 @@ func (p *TranslationPack) fillNativeBriefs(lang string, lp *LanguagePack) {
 	if err != nil {
 		return
 	}
-	count := 0
 	for _, e := range entries {
 		if e.IsDir || !strings.HasSuffix(strings.ToLower(e.Path), ".txt") {
 			continue
@@ -763,10 +770,6 @@ func (p *TranslationPack) fillNativeBriefs(lang string, lp *LanguagePack) {
 			continue
 		}
 		lp.Briefs[key] = BriefTranslation{Name: key, Text: data}
-		count++
-	}
-	if count > 0 {
-		fmt.Printf("[Translation]   - [%s] 从游戏本体加载英文简报 %d 项\n", lang, count)
 	}
 }
 
@@ -774,14 +777,16 @@ func (p *TranslationPack) loadWeapons(lang, modName string) {
 	path := filepath.Join(lang, "loose", "translation/mods", modName, "weapons.tdf")
 	data, err := p.transFS.ReadFileLimit(path, 4<<20)
 	if err != nil {
+		p.noteMissing("weapons", path, modName, err)
 		return
 	}
 	doc, err := formats.ParseTDF(data)
 	if err != nil || doc.Root == nil {
+		p.notef("weapons %s: parse: %v", path, err)
 		return
 	}
-	lp := p.pack(lang)
-	count := 0
+
+	lp := p.packLocked(lang)
 	for _, section := range doc.Root.Sections() {
 		weaponKey := CanonicalKey(section.OriginalName)
 		if weaponKey == "" {
@@ -795,65 +800,65 @@ func (p *TranslationPack) loadWeapons(lang, modName string) {
 			Name:     strings.TrimSpace(name),
 			NameFrom: strings.TrimSpace(nameFrom),
 		}
-		count++
-	}
-	if count > 0 {
-		fmt.Printf("[Translation]   - [%s] 载入武器翻译 %d 项 (%s)\n", lang, count, path)
 	}
 }
 
-// GetWeapon 查询武器翻译，带 English 回退
-func (p *TranslationPack) GetWeapon(lang, weaponKey string) (WeaponTranslation, bool) {
-	if p == nil {
-		return WeaponTranslation{}, false
+// loadFeatureTranslations reads features.tdf. Sections are named by the
+// authored description and only carry the translation, for example:
+//
+//	[Exp ConsKbot Wreck]
+//	{
+//	    translation=实验建造机甲残骸;
+//	}
+//
+// The map is keyed by CanonicalKey so GetFeature matches the catalog string;
+// features that share an authored description collapse into one entry, which
+// is the intended behaviour (the retail file does the same).
+func (p *TranslationPack) loadFeatureTranslations(lang, modName string) {
+	path := filepath.Join(lang, "loose", "translation/mods", modName, "features.tdf")
+	data, err := p.transFS.ReadFileLimit(path, 4<<20)
+	if err != nil {
+		p.noteMissing("features", path, modName, err)
+		return
 	}
-	key := CanonicalKey(weaponKey)
-
-	// 1. 优先查指定语言
-	lp, ok := p.Packs[strings.ToLower(strings.TrimSpace(lang))]
-	if ok {
-		if t, found := lp.Weapons[key]; found {
-			return t, true
-		}
+	doc, err := formats.ParseTDF(data)
+	if err != nil || doc.Root == nil {
+		p.notef("features %s: parse: %v", path, err)
+		return
 	}
 
-	// 2. 如果没找到，且不是 english，回退到 english
-	if !strings.EqualFold(lang, "english") {
-		if enLp, ok := p.Packs["english"]; ok {
-			if t, found := enLp.Weapons[key]; found {
-				return t, true
-			}
-		}
-	}
-
-	return WeaponTranslation{}, false
-}
-
-func ApplyWeaponText(cat *Catalog) {
-	var matched, mismatched, missing int
-	for i, entry := range cat.Weapons {
-		key := entry.DefinitionHeader.CanonicalKey // 段名，不是 Name
-		t, ok := GlobalTranslations.Packs[i18n.Language()].Weapons[key]
-		if !ok {
-			missing++
-			fmt.Println("weaponKey:", key, ",weaponName:", cat.Weapons[i].Name, ",nameFrom:", t.NameFrom)
+	lp := p.packLocked(lang)
+	for _, section := range doc.Root.Sections() {
+		authored := strings.TrimSpace(section.OriginalName)
+		text, ok := section.StringValue("translation", "")
+		text = strings.TrimSpace(text)
+		if authored == "" || !ok || text == "" {
 			continue
 		}
-		if cat.Weapons[i].Name != t.NameFrom {
-			fmt.Println("weaponKey:", key, ",weaponName:", cat.Weapons[i].Name, ",nameFrom:", t.NameFrom)
-			mismatched++
-		} else {
-			matched++
+
+		// Code keeps the authored description so a later re-translation can
+		// trace the entry back to what it was written for.
+		lp.Features[CanonicalKey(authored)] = FeatureTranslation{
+			Code: authored,
+			Text: text,
 		}
-		cat.Weapons[i].Name = t.Name
 	}
-	fmt.Printf("武器翻译：严格匹配 %d, 未严格匹配 %d, 无翻译 %d\n", matched, mismatched, missing)
 }
 
-// captureEnglishBase 把一份刚编译完的英文 catalog 登记为 english 语言的原文底座。
-// 切换回英文时 Apply* 靠它把 Name/Description 还原，重复编译以最后一次为准。
+// captureEnglishBase registers a freshly compiled English catalog as the
+// english pack's authored base. It runs once per compile, never per frame, and
+// takes the write lock because draw paths may already be reading.
+//
+// It must be called after LoadAll: LoadAll replaces the pack map wholesale, so
+// a base captured before it would be discarded.
 func captureEnglishBase(c *Catalog) {
-	en := GlobalTranslations.pack("english")
+	if c == nil {
+		return
+	}
+	p := GlobalTranslations
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	en := p.packLocked("english")
 
 	for _, r := range c.unitRecords {
 		key := CanonicalKey(r.UnitName)
@@ -880,6 +885,172 @@ func captureEnglishBase(c *Catalog) {
 		if key == "" {
 			continue
 		}
-		en.Features[key] = UITranslation{Code: desc, Text: desc}
+		// Code keeps the authored description; Text is the same string here
+		// because this is the English base, not a translation.
+		en.Features[key] = FeatureTranslation{Code: desc, Text: desc}
 	}
+}
+
+// LocaleDir is the loose locale root this pack was mounted from.
+func (p *TranslationPack) LocaleDir() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.looseDir
+}
+
+// DumpPendingTranslations writes the translation work list beside the language
+// tree it belongs to: <locales>/<lang>/pending.tsv. It overwrites on every
+// compile, so the file always describes the catalog that was just built.
+//
+// The list reads the pack directly rather than through GetUnit/GetWeapon/
+// GetFeature: those fall back to the english base, which captureEnglishBase
+// fills with the whole catalog, so every lookup would report a hit.
+func DumpPendingTranslations(cat *Catalog) (path string, missing, stale int, err error) {
+	if cat == nil {
+		return "", 0, 0, fmt.Errorf("i18n: pending list needs a catalog")
+	}
+
+	lang := normalizeLang(i18n.Language())
+	if lang == i18n.English {
+		// A CJK catalog is applied only after its glyph atlases finish loading,
+		// which is after catalog compile, so i18n.Language() is still english
+		// here. Fall back to the first loaded non-English pack: that is the
+		// language the player actually selected, and the one the list is for.
+		for _, l := range GlobalTranslations.Languages() {
+			if l != i18n.English {
+				lang = l
+				break
+			}
+		}
+	}
+
+	root := GlobalTranslations.LocaleDir()
+	if root == "" {
+		return "", 0, 0, fmt.Errorf("i18n: locale directory is not mounted")
+	}
+	if lang == "" {
+		return "", 0, 0, fmt.Errorf("i18n: no language selected")
+	}
+
+	// The list belongs to the mod tree it describes, so it lands beside the
+	// units.tdf and weapons.tdf it is diffed against. Retail has no mod id and
+	// reads the base tree, which is stored under "ota".
+	mod := normalizeLang(GlobalTranslations.modeName)
+	if mod == "" || mod == "none" {
+		mod = "ota"
+	}
+
+	dir := filepath.Join(root, lang, "loose", "translation", "mods", mod)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", 0, 0, err
+	}
+	path = filepath.Join(dir, "pending.tsv")
+
+	path = filepath.Join(dir, "pending.tsv")
+
+	f, err := os.Create(path)
+	if err != nil {
+		return path, 0, 0, err
+	}
+	defer f.Close()
+
+	lp, _ := GlobalTranslations.GetPack(lang)
+	bw := bufio.NewWriter(f)
+	row := func(kind, key, name, desc, status string) {
+		fmt.Fprintf(bw, "%s\t%s\t%s\t%s\t%s\n",
+			quoteField(kind), quoteField(key), quoteField(name), quoteField(desc), quoteField(status))
+	}
+
+	row("kind", "key", "name", "description", "status")
+
+	// Units. The section key is the internal unit id, the same string GetUnit
+	// receives at draw time.
+	for _, r := range cat.unitRecords {
+		if r == nil {
+			continue
+		}
+		key := CanonicalKey(r.UnitName)
+		if key == "" {
+			continue
+		}
+		var e UnitTranslation
+		found := false
+		if lp != nil {
+			e, found = lp.Units[key]
+		}
+		switch {
+		case !found || strings.TrimSpace(e.Name) == "":
+			missing++
+			row("unit", r.UnitName, r.Name, r.Description, "missing")
+		case strings.TrimSpace(e.NameFrom) != strings.TrimSpace(r.Name),
+			strings.TrimSpace(e.DescriptionFrom) != strings.TrimSpace(r.Description):
+			stale++
+			row("unit", r.UnitName, r.Name, r.Description, "stale")
+		}
+	}
+
+	// Weapons. The key is the definition section name, not the display name.
+	for i := range cat.Weapons {
+		w := cat.Weapons[i]
+		key := w.DefinitionHeader.CanonicalKey
+		if key == "" {
+			continue
+		}
+		var e WeaponTranslation
+		found := false
+		if lp != nil {
+			e, found = lp.Weapons[CanonicalKey(key)]
+		}
+		switch {
+		case !found || strings.TrimSpace(e.Name) == "":
+			missing++
+			row("weapon", key, w.Name, "", "missing")
+		case strings.TrimSpace(e.NameFrom) != strings.TrimSpace(w.Name):
+			stale++
+			row("weapon", key, w.Name, "", "stale")
+		}
+	}
+
+	// Features are keyed by the authored description and carry no from field,
+	// so only absence counts here.
+	descs := make([]string, 0, len(cat.Features))
+	for _, fd := range cat.Features {
+		if fd == nil {
+			continue
+		}
+		if desc := strings.TrimSpace(fd.Description); desc != "" {
+			descs = append(descs, desc)
+		}
+	}
+	sort.Strings(descs)
+	for _, desc := range descs {
+		key := CanonicalKey(desc)
+		if key == "" {
+			continue
+		}
+		if lp != nil {
+			if _, ok := lp.Features[key]; ok {
+				continue
+			}
+		}
+		missing++
+		row("feature", desc, "", desc, "missing")
+	}
+
+	if err := bw.Flush(); err != nil {
+		return path, missing, stale, err
+	}
+	return path, missing, stale, f.Close()
+}
+
+// quoteField keeps one value inside one quoted column: tabs, carriage returns
+// and newlines flatten to spaces, an embedded double quote is doubled, and the
+// whole field is wrapped in quotes so column boundaries stay readable even
+// when the text contains spaces.
+func quoteField(s string) string {
+	s = strings.ReplaceAll(s, "\t", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, `"`, `""`)
+	return `"` + s + `"`
 }

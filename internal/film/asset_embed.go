@@ -1,78 +1,120 @@
-//go:build !js
-
 package film
 
 import (
 	"embed"
+	"errors"
 	"fmt"
-	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 )
 
 //go:embed assets/*.png assets/*.json assets/OFL.txt assets/README.md
 var fontAssets embed.FS
 
 func init() {
-	// An embedded build always has the Chinese atlases at hand, so asking for
-	// them is all it takes.
+	// An embedded build always has the CJK atlases at hand, so asking for them
+	// is all it takes.
 	startCJKFetch = func() { cjkReady.Store(true) }
 }
 
-// 記錄當前正在加載的目標語言代碼
-var loadingLangCode string
+// loadingLangCode is the language being loaded, which can differ from
+// i18n.Language() until the atlas finishes.
+var loadingLangCode atomic.Value
 
-// EnableCJKForLanguage 由外部調用，明確指定要加載哪個語言的字體
+// EnableCJKForLanguage loads the atlases of the language being switched to.
 func EnableCJKForLanguage(code string) {
-	loadingLangCode = code
-	EnableCJK() // 呼叫原本的加載邏輯
+	loadingLangCode.Store(code)
+	EnableCJK()
 }
 
-// selectLocalesFolder 優先讀取正在加載的目標語言，解決異步切換的時間差
-func selectLocalesFolder() string {
-	targetCode := loadingLangCode
-	if targetCode == "" {
-		targetCode = i18n.Language()
+func targetLang() string {
+	if code, ok := loadingLangCode.Load().(string); ok && code != "" {
+		return code
 	}
-	fmt.Printf("[film] 查詢字體 Folder: 目標 code='%s'\n", targetCode)
+	return i18n.Language()
+}
 
-	for _, l := range i18n.Languages {
-		if l.Code == targetCode {
-			fmt.Printf("[film] 找到語言 %s, Folder='%s'\n", l.Code, l.Folder)
-			return l.Folder
+var (
+	filmMu        sync.Mutex
+	filmNotes     []string
+	assetExternal = map[string]bool{}
+	assetEmbedded = map[string]bool{}
+	assetMissing  = map[string]string{}
+)
+
+func note(format string, args ...any) {
+	line := fmt.Sprintf("nanolathe: film: "+format, args...)
+	filmMu.Lock()
+	filmNotes = append(filmNotes, line)
+	filmMu.Unlock()
+}
+
+// Notes returns the lines the startup report prints. File-level counts are
+// summarised here so a normal start costs one line, not one per asset.
+func Notes() []string {
+	filmMu.Lock()
+	defer filmMu.Unlock()
+
+	out := append([]string(nil), filmNotes...)
+	out = append(out, fmt.Sprintf("nanolathe: film: assets external=%d embedded=%d missing=%d",
+		len(assetExternal), len(assetEmbedded), len(assetMissing)))
+	if len(assetMissing) > 0 {
+		names := make([]string, 0, len(assetMissing))
+		for name := range assetMissing {
+			names = append(names, name)
 		}
+		sort.Strings(names)
+		if len(names) > 8 {
+			names = names[:8]
+		}
+		out = append(out, "nanolathe: film: missing: "+strings.Join(names, ", "))
 	}
-	fmt.Printf("[film] 警告：在 Languages 列表中找不到 code='%s'\n", targetCode)
-	return ""
+	return out
 }
 
-// readAsset 外部優先，內部兜底
+func recordExternal(name string) {
+	filmMu.Lock()
+	assetExternal[name] = true
+	filmMu.Unlock()
+}
+
+func recordEmbedded(name string) {
+	filmMu.Lock()
+	assetEmbedded[name] = true
+	filmMu.Unlock()
+}
+
+func recordMissing(name string, err error) {
+	filmMu.Lock()
+	assetMissing[name] = err.Error()
+	filmMu.Unlock()
+}
+
+// readAsset prefers the locale folder and falls back to the embedded copy per
+// file, so a folder that ships only some faces still works.
 func readAsset(name string) ([]byte, error) {
-	folder := selectLocalesFolder()
-	var data []byte
-	var err error
-
-	if folder == "" {
-		// 沒有外部資料夾，讀取內置字體
-		data, err = fontAssets.ReadFile("assets/" + name)
-		if err == nil {
-			fmt.Printf("[film] 載入內置字體 (embedded): %s\n", name)
-		}
-	} else {
-		// 有外部資料夾，優先讀取外部字體
-		extPath := filepath.Join(folder, name)
-		data, err = os.ReadFile(extPath)
-		if err == nil {
-			fmt.Printf("[film] 載入外部字體 (external): %s\n", extPath)
-		} else {
-			// 外部讀取失敗，回退到內置
-			fmt.Printf("[film] 外部字體讀取失敗 (%v)，回退載入內置字體: %s\n", err, name)
-			data, err = fontAssets.ReadFile("assets/" + name)
+	if folder := i18n.Folder(targetLang()); folder != "" {
+		if data, err := os.ReadFile(filepath.Join(folder, name)); err == nil {
+			recordExternal(name)
+			return data, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			// A permission or decode-hostile file is worth reporting; a plain
+			// absence is the expected case for a partial folder.
+			recordMissing(name, err)
 		}
 	}
 
+	data, err := fontAssets.ReadFile("assets/" + name)
 	if err != nil {
+		recordMissing(name, err)
 		return nil, fmt.Errorf("film: asset %q not found: %w", name, err)
 	}
+	recordEmbedded(name)
 	return data, nil
 }

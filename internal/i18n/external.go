@@ -3,7 +3,6 @@ package i18n
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -47,8 +46,16 @@ func DirExists(path string) (bool, error) {
 	return info.IsDir(), nil
 }
 
-// ScanExternalLocales 掃描外部語言資料夾，並更新/追加到 Languages 列表
+// ScanExternalLocales scans the locales root and updates Languages: an
+// external folder overrides the embedded entry of the same code, and a code
+// with no embedded entry becomes a new language. The embedded data stays as
+// the per-file fallback, so a folder without every file is still usable.
+// ScanExternalLocales scans the locales root and updates Languages: a folder
+// of the same code overrides the embedded entry, an unknown code becomes a new
+// language. cjk is a build capability, so external metadata never sets it.
 func ScanExternalLocales() error {
+	scanNotes = nil
+
 	localesDir, ok := CreateLocalesDir()
 	if !ok {
 		return nil
@@ -56,8 +63,11 @@ func ScanExternalLocales() error {
 
 	entries, err := os.ReadDir(localesDir)
 	if err != nil {
+		note("locales=%q: read dir: %v", localesDir, err)
 		return nil
 	}
+
+	var overridden, added, skipped []string
 
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -66,44 +76,49 @@ func ScanExternalLocales() error {
 		code := entry.Name()
 		folderPath := filepath.Join(localesDir, code)
 
-		// 必須有同名 JSON 翻譯文件
 		if _, err := os.Stat(filepath.Join(folderPath, code+".json")); os.IsNotExist(err) {
+			skipped = append(skipped, code)
 			continue
 		}
 
-		// 默認值
 		langName := code
+		englishName := code
 		isCJK := LanguageNeedCJK(code)
+		var metaCJK *bool
 
-		// 讀取 language.json 描述檔
-		englishName := code // 預設用 code
-
-		metaPath := filepath.Join(folderPath, "language.json")
-		if data, err := os.ReadFile(metaPath); err == nil {
+		if data, err := os.ReadFile(filepath.Join(folderPath, "language.json")); err == nil {
 			var meta struct {
 				Name        string `json:"name"`
 				EnglishName string `json:"englishName"`
 				CJK         *bool  `json:"cjk"`
 			}
-			if err := json.Unmarshal(data, &meta); err == nil {
+			if err := json.Unmarshal(data, &meta); err != nil {
+				note("%s: language.json: %v", code, err)
+			} else {
 				if meta.Name != "" {
 					langName = meta.Name
 				}
 				if meta.EnglishName != "" {
 					englishName = meta.EnglishName
 				}
-				if meta.CJK != nil {
-					isCJK = *meta.CJK
-				}
+				metaCJK = meta.CJK
 			}
 		}
 
-		// 查找是否已存在
 		idx := -1
 		for i, l := range Languages {
 			if l.Code == code {
 				idx = i
 				break
+			}
+		}
+
+		if idx == -1 && metaCJK != nil && *metaCJK {
+			// A new language may declare CJK only with the atlases it needs.
+			if hasCJKAssets(folderPath) {
+				isCJK = true
+			} else {
+				note("%s: cjk=true ignored: no *-cjk assets", code)
 			}
 		}
 
@@ -120,20 +135,29 @@ func ScanExternalLocales() error {
 		}
 
 		if idx == -1 {
-			// 全新語言：完全採用外部定義
 			Languages = append(Languages, scaned)
-			fmt.Printf("[i18n] 發現新外部語言: %s (%s)\n", langName, code)
-		} else {
-			// 已存在的內建語言
-			if code == "chinese" {
-				// 只有簡中允許被外部覆蓋路徑（替換字體和翻譯）
-				Languages[idx].Folder = folderPath
-				fmt.Printf("[i18n] 覆蓋內置語言的路徑: %s\n", code)
-			} else {
-				// 英文、烏克蘭等純字符語言，完全忽略外部同名資料夾
-				fmt.Printf("[i18n] 忽略外部同名資料夾 (禁止覆蓋): %s\n", code)
-			}
+			added = append(added, code)
+			continue
+		}
+
+		if metaCJK != nil && *metaCJK != Languages[idx].IsCJK {
+			note("%s: cjk ignored: build says %t", code, Languages[idx].IsCJK)
+		}
+		Languages[idx].Folder = folderPath
+		overridden = append(overridden, code)
+	}
+
+	note("locales=%q overridden=%v added=%v skipped=%v", localesDir, overridden, added, skipped)
+	return nil
+}
+
+// hasCJKAssets reports whether the folder carries any of the atlas files a CJK
+// language draws with; without them the declaration would fail at first draw.
+func hasCJKAssets(folderPath string) bool {
+	for _, name := range []string{"display-cjk.json", "body-cjk.json", "tiny-cjk.json", "normal-cjk.json", "small-cjk.json"} {
+		if _, err := os.Stat(filepath.Join(folderPath, name)); err == nil {
+			return true
 		}
 	}
-	return nil
+	return false
 }

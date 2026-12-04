@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -431,6 +432,11 @@ func CompileWithOptions(fs vfs.FSOps, opts Options) (*Catalog, error) {
 	// independent of map iteration, identical across two runs (I1) [02 §5] C12.
 	c.Hash = catalogHash(c)
 	captureEnglishBase(c)
+	if path, m, s, err := DumpPendingTranslations(c); err != nil {
+		fmt.Fprintf(os.Stderr, "nanolathe: i18n: pending list: %v\n", err)
+	} else {
+		fmt.Fprintf(os.Stderr, "nanolathe: i18n: pending missing=%d stale=%d file=%s\n", m, s, path)
+	}
 	return c, nil
 }
 

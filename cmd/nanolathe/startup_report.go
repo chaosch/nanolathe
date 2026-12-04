@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/hex"
 	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"io"
 	"os"
 	"path/filepath"
@@ -173,6 +174,7 @@ func writeWindowStartupReport(w io.Writer, shell *gameShell, elapsed time.Durati
 		writeContentStartupReport(w, shell.cs, shell.cs.loadDuration)
 	}
 	writeFrontendStartupReport(w, shell)
+	writeI18nStartupReport(w)
 	entry := "menus"
 	if shell.opts.Map != "" {
 		entry = "map " + fmt.Sprintf("%q", shell.opts.Map)
@@ -194,4 +196,18 @@ func writeWindowStartupReport(w io.Writer, shell *gameShell, elapsed time.Durati
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	fmt.Fprintf(w, "nanolathe: window ready: entry=%s load=%s go-heap-bytes=%d\n", entry, elapsed.Round(time.Millisecond), mem.HeapAlloc)
+}
+
+func writeI18nStartupReport(w io.Writer) {
+	for _, lang := range content.GlobalTranslations.Languages() {
+		lp, ok := content.GlobalTranslations.GetPack(lang)
+		if !ok || lp == nil {
+			continue
+		}
+		fmt.Fprintf(w, "nanolathe: i18n pack: lang=%s units=%d weapons=%d features=%d missions=%d campaigns=%d briefs=%d\n",
+			lang, len(lp.Units), len(lp.Weapons), len(lp.Features), len(lp.Missions), len(lp.Campaigns), len(lp.Briefs))
+	}
+	for _, note := range content.GlobalTranslations.Diagnostics() {
+		fmt.Fprintf(w, "nanolathe: i18n: %s\n", note)
+	}
 }

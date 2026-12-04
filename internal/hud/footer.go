@@ -231,10 +231,11 @@ func featureLine(out *Footer, cat *content.Catalog, key string, overlay bool) {
 	if def.NoDisplayInfo && !overlay {
 		return
 	}
-	text := def.Description
+	text := FeatureText(def.Description)
 	if overlay {
-		text = FeatureText(def.Description)
+		text = def.CanonicalKey
 	}
+
 	// An indestructible feature shows the name alone. Otherwise the line is
 	// "%s %s%s" whose second and third arguments are themselves " M:%d" when
 	// the authored metal is nonzero (empty otherwise) and " E:%d" when the

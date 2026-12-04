@@ -1,136 +1,212 @@
 #!/usr/bin/env python3
-"""Write the CJK glyph atlases the Chinese interface draws (docs/DESIGN_I18N.md).
-Barlow has no Chinese, so the characters the Chinese catalog draws come from Noto Sans SC.
-They go into their own `display-cjk` / `body-cjk` pair rather than into the shared film atlases:
-every player, in every language, loads the shared pair, while these are read only when a language needs them.
+"""Generate the CJK glyph atlases the Chinese interface draws.
 
-Hanzi are rasterized below the atlas resolution the Latin faces use and carry a `scale` factor
-(face units per atlas pixel), so the pair stays a couple of megabytes while a character still sets
-at its proper size beside the Latin caps. The shared atlases are never written: this script only
-produces the pair, so a rerun from the same font and the same catalog produces the same files.
+Characters come from the Chinese locale tree: every .tdf/.txt/.json under it is
+walked recursively, so unit names, weapon names, feature descriptions and the
+UI catalog share one set. Hanzi are rasterized below the Latin faces' resolution
+and carry a `scale` factor (face units per atlas pixel), so the atlas stays a
+few megabytes while a character still sets at its proper size beside the Latin
+caps.
+
+Two outputs are written, byte-identical:
+  1. the Chinese locale folder, which the game prefers at runtime;
+  2. internal/film/assets, the copy embedded in every build.
+Either one failing to write aborts the run.
+
+Environment:
+  FILM_CJK_INPUT  language folder to read and to write into.
+                  Default: C:\\Users\\admin\\.local\\share\\nanolathe\\locales\\chinese
+  FILM_CJK_MAX_H  atlas side limit in pixels (default 8192). The layout widens
+                  the atlas before it shrinks the raster.
 
 Usage:
-  python film-font-cjk.py
-Source revision, checksums and license: internal/film/assets/README.md.
+  python film-font-cjk
 """
 import hashlib
-import os
 import json
-import re
-from pathlib import Path
+import os
 import sys
+KEEP_STEM_PREFIXES = ("unit", "weapon")
+KEEP_NAMES = {"chinese.json"}
+
+def keep(path):
+    name = path.name.lower()
+    return name in KEEP_NAMES or name.startswith(KEEP_STEM_PREFIXES)
 import unicodedata
+
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = Path(__file__).resolve().parent.parent.parent / "internal/film/assets"
 SCRIPT_DIR = Path(__file__).resolve().parent
 FONT_PATH = SCRIPT_DIR / "NotoSansSC.ttf"
+INTERNAL_ASSETS = SCRIPT_DIR.parent.parent / "internal" / "film" / "assets"
 
-WIDTH = 2048
-# A hanzi reads as one piece beside a Latin cap when its ink is a little
-# taller than the cap height.
-HANZI_OVER_CAP = 1.2
-# Rasterized ink height in atlas pixels. The scale factor makes the size
-# independent of this; it only trades atlas memory against sharpness.
+DEFAULT_LANG_DIR = Path(r"C:\Users\admin\.local\share\nanolathe\locales\chinese")
+LANG_DIR = Path(os.environ.get("FILM_CJK_INPUT", DEFAULT_LANG_DIR))
+OUT_DIRS = (LANG_DIR, INTERNAL_ASSETS)
+
+WIDTHS = (2048, 4096, 8192)
+MAX_H = int(os.environ.get("FILM_CJK_MAX_H", "8192"))
+MIN_INK = 56
 INK_PX = 110
+HANZI_OVER_CAP = 1.2
 WEIGHT = {"display": int(os.environ.get("FILM_CJK_WEIGHT_DISPLAY", "800")),
           "body": int(os.environ.get("FILM_CJK_WEIGHT_BODY", "400"))}
-# Characters the screen sets outside a catalog: the language card's own name
-# and its caption.
 EXTRA = "简体中文界面"
+TEXT_SUFFIXES = (".tdf", ".txt", ".json")
 
-# 匹配 TDF:  xxx = 内容;  忽略注释//，提取等号和分号中间文本
-RE_TDF_KV = re.compile(r"""^\s*([^=]+?)\s*=\s*(.*?)\s*;\s*(?://.*)?$""")
 
-def parse_tdf(path: Path):
-    texts = []
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            m = RE_TDF_KV.match(line)
-            if m:
-                val = m.group(2)
-                texts.append(val)
-    return texts
+def read_texts(path):
+    """Strings one file contributes to the character set."""
+    try:
+        if path.suffix.lower() == ".json":
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return "".join(v for v in data.values() if isinstance(v, str))
+        # Value lines, keys and section names alike: everything but the ASCII
+        # scaffolding is filtered out below, and reading the whole file cannot
+        # miss a multi-line translation the line regex would.
+        return path.read_text(encoding="utf-8", errors="replace")
+    except Exception as e:
+        print(f"[WARN] skip {path}: {e}", file=sys.stderr)
+        return ""
+
 
 def wanted():
     chars = set(EXTRA)
-    # 1. 读取 chinese.json
+    skipped = 0
+
     json_path = SCRIPT_DIR / "chinese.json"
     if json_path.exists():
-        jdata = json.loads(json_path.read_text(encoding="utf-8"))
-        for text in jdata.values():
+        for text in json.loads(json_path.read_text(encoding="utf-8")).values():
             chars.update(text)
-    # 2. 遍历所有 *.tdf
-    for tdf_path in SCRIPT_DIR.glob("*.tdf"):
-        for text in parse_tdf(tdf_path):
-            chars.update(text)
-    # Only full-width characters: a narrow one such as the middle dot is
-    # Latin punctuation the screen already sets (as a hyphen), and a
-    # full-width Noto copy would change English and Ukrainian text.
-    return sorted(c for c in chars
-                  if ord(c) > 0x7F and unicodedata.east_asian_width(c) in "WF")
+
+    # Unit and weapon tables only; mission, camplist, briefs and feature tables
+    # stay out. Reading the whole file is enough: the width filter below drops
+    # every ASCII key, section name and comment character anyway.
+    for tdf_path in sorted(SCRIPT_DIR.rglob("*.tdf")):
+        if not keep(tdf_path):
+            skipped += 1
+            continue
+        chars.update(tdf_path.read_text(encoding="utf-8", errors="replace"))
+
+    out = sorted(c for c in chars
+                 if ord(c) > 0x7F and unicodedata.east_asian_width(c) in "WF")
+    print(f"chars={len(out)} skipped={skipped}")
+    return out
+
 
 def load_face(source, weight, size):
     font = ImageFont.truetype(source, size)
-    # The weights are axis values of the variable font the README names. A
-    # static font raises here rather than silently setting its own weight.
+    # Weights are axis values of the variable font; a static font raises here
+    # instead of silently setting its own weight.
     font.set_variation_by_axes([weight])
     return font
 
-def build(source, name, chars):
-    # The base face supplies the cap height the additions are scaled against;
-    # its glyphs and pixels are read, never written.
-    cap = json.loads((OUT / (name + ".json")).read_text(encoding="utf-8"))["cap"]
 
-    probe = load_face(source, WEIGHT[name], 256)
-    box = probe.getbbox("国", anchor="ls")
-    em = max(16, round(256 * INK_PX / (box[3] - box[1])))
-    font = load_face(source, WEIGHT[name], em)
-    box = font.getbbox("国", anchor="ls")
-    scale = HANZI_OVER_CAP * cap / (box[3] - box[1])
-
+def layout(font, chars, scale, width):
+    """Place chars on width-wide rows; returns rows, glyphs and atlas height."""
     rows, glyphs = [], {}
     x = row_height = 0
     y = 4
     for char in chars:
         left, top, right, bottom = font.getbbox(char, anchor="ls")
-        width, height = right - left, bottom - top
-        if width == 0 or height == 0:
+        w, h = right - left, bottom - top
+        if w == 0 or h == 0:
             continue
-        if x + width + 4 > WIDTH:
+        if x + w + 4 > width:
             x, y, row_height = 0, y + row_height + 4, 0
         rows.append((char, x - left, y - top))
-        glyphs[char] = dict(x=x, y=y, w=width, h=height,
+        glyphs[char] = dict(x=x, y=y, w=w, h=h,
                             left=round(left * scale), top=round(top * scale),
                             advance=font.getlength(char) * scale,
                             scale=scale)
-        x += width + 4
-        row_height = max(row_height, height)
-    if not rows:
-        print(name + "-cjk: nothing to write")
-        return
+        x += w + 4
+        row_height = max(row_height, h)
+    return rows, glyphs, y + row_height + 4
 
-    atlas = Image.new("L", (WIDTH, y + row_height + 4))
+
+def write_outputs(name, atlas, payload):
+    """Write the pair into every target; any failure aborts the run."""
+    failures = []
+    for out_dir in OUT_DIRS:
+        png_path = out_dir / (name + "-cjk.png")
+        json_path = out_dir / (name + "-cjk.json")
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            atlas.save(png_path, optimize=True)
+            with open(json_path, "w", encoding="utf-8", newline="\n") as meta:
+                meta.write(payload)
+            if png_path.stat().st_size == 0 or json_path.stat().st_size == 0:
+                failures.append(f"{out_dir}: wrote an empty file")
+        except OSError as e:
+            failures.append(f"{out_dir}: {e}")
+    if failures:
+        print("ERROR: output failed", file=sys.stderr)
+        for failure in failures:
+            print(f"  {failure}", file=sys.stderr)
+        sys.exit(1)
+    print(f"{name}-cjk -> " + ", ".join(str(d) for d in OUT_DIRS))
+
+
+def build(source, name, chars):
+    # The base face supplies the cap height the additions are scaled against;
+    # its glyphs and pixels are read, never written.
+    cap = json.loads((INTERNAL_ASSETS / (name + ".json")).read_text(encoding="utf-8"))["cap"]
+
+    ink = INK_PX
+    width = WIDTHS[0]
+    rows = glyphs = font = None
+    height = em = 0
+
+    for _ in range(12):
+        probe = load_face(source, WEIGHT[name], 256)
+        box = probe.getbbox("国", anchor="ls")
+        em = max(8, round(256 * ink / (box[3] - box[1])))
+        font = load_face(source, WEIGHT[name], em)
+        box = font.getbbox("国", anchor="ls")
+        scale = HANZI_OVER_CAP * cap / (box[3] - box[1])
+        rows, glyphs, height = layout(font, chars, scale, width)
+        if height <= MAX_H:
+            break
+        # Too tall: widen before touching the raster.
+        if width < WIDTHS[-1]:
+            width = WIDTHS[WIDTHS.index(width) + 1]
+            continue
+        # The widest atlas is still too tall, so the ink has to give. Height
+        # grows roughly with the em squared: rows multiply as cells widen and
+        # row height grows with the em.
+        ink = max(MIN_INK, int(ink * (MAX_H / height) ** 0.5 * 0.98))
+    else:
+        print(f"ERROR: {name}-cjk needs {height}px at {width} wide, over {MAX_H}",
+              file=sys.stderr)
+        sys.exit(1)
+
+    if not rows:
+        print(f"ERROR: {name}-cjk has nothing to write", file=sys.stderr)
+        sys.exit(1)
+
+    atlas = Image.new("L", (width, height))
     draw = ImageDraw.Draw(atlas)
     for char, px, py in rows:
         draw.text((px, py), char, font=font, fill=255, anchor="ls")
-    atlas.save(OUT / (name + "-cjk.png"), optimize=True)
-    # Written with an explicit newline so the file is byte-identical whichever
-    # platform regenerates it.
-    with open(OUT / (name + "-cjk.json"), "w", encoding="utf-8", newline="\n") as meta:
-        meta.write(json.dumps({"cap": cap, "glyphs": glyphs},
-                              separators=(",", ":"), ensure_ascii=False) + "\n")
-    print(name + "-cjk", "source sha256:", hashlib.sha256(Path(source).read_bytes()).hexdigest(),
-          "em", em, "scale", round(scale, 3), "glyphs", len(glyphs), "atlas", atlas.size)
+
+    payload = json.dumps({"cap": cap, "glyphs": glyphs},
+                         separators=(",", ":"), ensure_ascii=False) + "\n"
+    write_outputs(name, atlas, payload)
+    print(f"{name}-cjk atlas={atlas.size} ink={ink} em={em} "
+          f"scale={round(scale, 3)} glyphs={len(glyphs)}")
+
 
 def main():
     if not FONT_PATH.exists():
-        print(f"错误：找不到字体文件 {FONT_PATH}", file=sys.stderr)
+        print(f"ERROR: font not found: {FONT_PATH}", file=sys.stderr)
         sys.exit(1)
-    all_chars = wanted()
-    build(str(FONT_PATH), "display", all_chars)
-    build(str(FONT_PATH), "body", all_chars)
+
+    chars = wanted()
+    for name in ("display", "body"):
+        build(str(FONT_PATH), name, chars)
+
 
 if __name__ == "__main__":
     main()

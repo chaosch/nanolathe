@@ -193,35 +193,39 @@ func fill(translation string, parts []string) string {
 	})
 }
 
+// load reads a language's catalog: the locale folder first, the embedded copy
+// as the per-file fallback. A malformed external file degrades to embedded
+// rather than making the language unusable.
 func load(code string) (*catalog, error) {
 	dir := selectLocalesFolder(code)
-	var data []byte
-	var err error
 
-	if dir == "" {
-		// 讀取內置翻譯
-		data, err = locales.ReadFile("locales/" + code + ".json")
-		fmt.Printf("[i18n] 載入內置翻譯 (embedded): %s.json\n", code)
-	} else {
-		// 優先讀取外部翻譯
+	source := "embedded"
+	data, err := locales.ReadFile("locales/" + code + ".json")
+	if dir != "" {
 		filename := filepath.Join(dir, code+".json")
-		data, err = os.ReadFile(filename)
-		if err == nil {
-			fmt.Printf("[i18n] 載入外部翻譯 (external): %s\n", filename)
-		} else {
-			// 外部讀取失敗，回退到內置
-			fmt.Printf("[i18n] 外部翻譯讀取失敗 (%v)，回退載入內置翻譯: %s.json\n", err, code)
+		if ext, readErr := os.ReadFile(filename); readErr == nil {
+			data, err, source = ext, nil, "external"
+		}
+	}
+
+	var entries map[string]string
+	if err == nil {
+		if perr := json.Unmarshal(data, &entries); perr != nil {
+			note("lang=%s catalog=%s: %v", code, source, perr)
+			entries, err, source = nil, nil, "embedded"
 			data, err = locales.ReadFile("locales/" + code + ".json")
+			if err == nil {
+				if perr := json.Unmarshal(data, &entries); perr != nil {
+					return nil, fmt.Errorf("nanolathe: language %q catalog: logical path i18n/locales/%s.json, providers searched [embedded], expected a JSON object of strings: %w", code, code, perr)
+				}
+			}
 		}
 	}
 
 	if err != nil {
 		return nil, fmt.Errorf("nanolathe: language %q: logical path i18n/locales/%s.json, providers searched [embedded], expected a translation catalog", code, code)
 	}
-	var entries map[string]string
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil, fmt.Errorf("nanolathe: language %q catalog: %v: logical path i18n/locales/%s.json, providers searched [embedded], expected a JSON object of strings", code, err, code)
-	}
+	note("lang=%s catalog=%s", code, source)
 	return build(code, entries), nil
 }
 
@@ -285,14 +289,35 @@ func I18nLanguageNeedCJK() bool {
 	return LanguageNeedCJK(Language())
 }
 
+// selectLocalesFolder returns the locale folder serving code, or "" when the
+// embedded files are all there is.
 func selectLocalesFolder(code string) string {
-	fmt.Printf("[i18n] 查詢語言 Folder: 目標 code='%s'\n", code)
-	for _, l := range Languages {
-		if l.Code == code {
-			fmt.Printf("[i18n] 找到語言 %s, Folder='%s'\n", l.Code, l.Folder)
-			return l.Folder
+	for i := range Languages {
+		if Languages[i].Code == code {
+			return Languages[i].Folder
 		}
 	}
-	fmt.Printf("[i18n] 警告：在 Languages 列表中找不到 code='%s'\n", code)
+	return ""
+}
+
+// scanNotes carries what the locale scan and catalog load observed. The
+// startup report prints them; nothing here prints by itself.
+var scanNotes []string
+
+func note(format string, args ...any) {
+	scanNotes = append(scanNotes, fmt.Sprintf("nanolathe: i18n: "+format, args...))
+}
+
+// Notes returns the lines written since the last reset.
+func Notes() []string { return scanNotes }
+
+// Folder returns the locale folder overriding code, or "" when the embedded
+// assets are all that language has.
+func Folder(code string) string {
+	for i := range Languages {
+		if Languages[i].Code == code {
+			return Languages[i].Folder
+		}
+	}
 	return ""
 }
