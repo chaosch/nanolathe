@@ -245,7 +245,6 @@ func (g *AtlasGlyph) Frame1() *formats.GAFFrame {
 	if g == nil || g.W <= 0 || g.H <= 0 || len(g.Levels) == 0 {
 		return nil
 	}
-	fmt.Printf("Frame cache miss: g=%p w=%d h=%d\n", g, g.W, g.H)
 	if g.cachedFrame == nil {
 		if g.cachedFrame == nil {
 		}

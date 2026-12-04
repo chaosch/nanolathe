@@ -65,12 +65,6 @@ func loadAtlasFace(name string) *AtlasFace {
 		panic(err)
 	}
 
-	// The atlas is uploaded whole, so a hostile or broken file must not reach
-	// the GPU: cap both the side and the total area.
-	const (
-		maxSide   = 8192
-		maxPixels = 4096 * 4096
-	)
 	if gpuAtlasFaces[name] {
 		face.GpuTex = ebiten.NewImageFromImage(atlas)
 		if face.GpuTex == nil {

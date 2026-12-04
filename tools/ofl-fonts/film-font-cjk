@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Generate the CJK glyph atlases the Chinese interface draws.
 
-Characters come from the Chinese locale tree: every .tdf/.txt/.json under it is
-walked recursively, so unit names, weapon names, feature descriptions and the
-UI catalog share one set. Hanzi are rasterized below the Latin faces' resolution
-and carry a `scale` factor (face units per atlas pixel), so the atlas stays a
-few megabytes while a character still sets at its proper size beside the Latin
-caps.
+Characters come from the Chinese locale folder: unit and weapon tables plus the
+UI catalog, read recursively, so the atlas covers exactly what the interface
+prints. Mission briefs, campaign lists and feature tables stay out.
+
+Hanzi are rasterized below the Latin faces' resolution and carry a `scale`
+factor (face units per atlas pixel), so the atlas stays a few megabytes while a
+character still sets at its proper size beside the Latin caps. Every glyph is
+drawn on a shared baseline, so the renderer blits the whole cell and never
+recomputes one.
 
 Two outputs are written, byte-identical:
   1. the Chinese locale folder, which the game prefers at runtime;
@@ -14,26 +17,23 @@ Two outputs are written, byte-identical:
 Either one failing to write aborts the run.
 
 Environment:
-  FILM_CJK_INPUT  language folder to read and to write into.
-                  Default: C:\\Users\\admin\\.local\\share\\nanolathe\\locales\\chinese
-  FILM_CJK_MAX_H  atlas side limit in pixels (default 8192). The layout widens
-                  the atlas before it shrinks the raster.
+  FILM_CJK_INPUT     language folder to read and to write into.
+                     Default: <locales root>/chinese, where the locales root is
+                     $XDG_DATA_HOME/nanolathe/locales, else
+                     ~/.local/share/nanolathe/locales -- the same place the game
+                     looks, on every platform.
+  FILM_CJK_MAX_H     atlas side limit in pixels (default 8192). The layout widens
+                     the atlas before it gives up.
+  FILM_CJK_WEIGHT_DISPLAY  weight axis for the display face (default 800).
+  FILM_CJK_WEIGHT_BODY     weight axis for the body face (default 400).
 
 Usage:
   python film-font-cjk
 """
-import hashlib
 import json
 import os
 import sys
-KEEP_STEM_PREFIXES = ("unit", "weapon")
-KEEP_NAMES = {"chinese.json"}
-
-def keep(path):
-    name = path.name.lower()
-    return name in KEEP_NAMES or name.startswith(KEEP_STEM_PREFIXES)
 import unicodedata
-
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -42,53 +42,64 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 FONT_PATH = SCRIPT_DIR / "NotoSansSC.ttf"
 INTERNAL_ASSETS = SCRIPT_DIR.parent.parent / "internal" / "film" / "assets"
 
-DEFAULT_LANG_DIR = Path(r"C:\Users\admin\.local\share\nanolathe\locales\chinese")
-LANG_DIR = Path(os.environ.get("FILM_CJK_INPUT", DEFAULT_LANG_DIR))
+def default_locales_dir():
+    """Locales root; the XDG layout is used on every platform, like the settings file."""
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if not xdg:
+        xdg = Path.home() / ".local" / "share"
+    return Path(xdg) / "nanolathe" / "locales"
+
+LANG_DIR = Path(os.environ.get("FILM_CJK_INPUT", default_locales_dir() / "chinese"))
 OUT_DIRS = (LANG_DIR, INTERNAL_ASSETS)
 
 WIDTHS = (2048, 4096, 8192)
 MAX_H = int(os.environ.get("FILM_CJK_MAX_H", "8192"))
-MIN_INK = 56
-INK_PX = 110
-HANZI_OVER_CAP = 1.2
+
+# Raster ink height in atlas pixels, one per face. Match the largest size the
+# face is drawn at: body text tops out near 17px, display headings reach 45px at
+# 4K. A taller raster only costs memory; a shorter one is upscaled on screen.
+INK_PX = {"display": 56, "body": 24}
+
+# Variable-font weight axis per face: headings heavier than body text.
 WEIGHT = {"display": int(os.environ.get("FILM_CJK_WEIGHT_DISPLAY", "800")),
           "body": int(os.environ.get("FILM_CJK_WEIGHT_BODY", "400"))}
-EXTRA = "简体中文界面"
-TEXT_SUFFIXES = (".tdf", ".txt", ".json")
+
+# Hanzi may sit this much taller than the Latin cap height, so a line of
+# mixed text keeps one visual size.
+HANZI_OVER_CAP = 1.2
 
 
-def read_texts(path):
-    """Strings one file contributes to the character set."""
-    try:
-        if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return "".join(v for v in data.values() if isinstance(v, str))
-        # Value lines, keys and section names alike: everything but the ASCII
-        # scaffolding is filtered out below, and reading the whole file cannot
-        # miss a multi-line translation the line regex would.
-        return path.read_text(encoding="utf-8", errors="replace")
-    except Exception as e:
-        print(f"[WARN] skip {path}: {e}", file=sys.stderr)
-        return ""
+# Only these files feed the character set: unit and weapon tables, plus the UI
+# catalog. Everything else in the folder is ignored.
+KEEP_STEM_PREFIXES = ("unit", "weapon")
+KEEP_NAMES = {"chinese.json"}
+TEXT_SUFFIXES = (".tdf", ".txt")
+
+
+def keep(path):
+    """True when this file contributes to the character set."""
+    return path.name.lower() in KEEP_NAMES or path.name.lower().startswith(KEEP_STEM_PREFIXES)
 
 
 def wanted():
-    chars = set(EXTRA)
+    """Characters the interface can print, kept in Unicode order."""
+    chars = set("简体中文界面")
     skipped = 0
 
-    json_path = SCRIPT_DIR / "chinese.json"
-    if json_path.exists():
-        for text in json.loads(json_path.read_text(encoding="utf-8")).values():
-            chars.update(text)
+    catalog = LANG_DIR / "chinese.json"
+    if catalog.exists():
+        for text in json.loads(catalog.read_text(encoding="utf-8")).values():
+            if isinstance(text, str):
+                chars.update(text)
 
-    # Unit and weapon tables only; mission, camplist, briefs and feature tables
-    # stay out. Reading the whole file is enough: the width filter below drops
-    # every ASCII key, section name and comment character anyway.
-    for tdf_path in sorted(SCRIPT_DIR.rglob("*.tdf")):
-        if not keep(tdf_path):
-            skipped += 1
-            continue
-        chars.update(tdf_path.read_text(encoding="utf-8", errors="replace"))
+    # Reading the whole file is enough: the width filter below drops every
+    # ASCII key, section name and comment character anyway.
+    for suffix in TEXT_SUFFIXES:
+        for path in sorted(LANG_DIR.rglob("*" + suffix)):
+            if not keep(path):
+                skipped += 1
+                continue
+            chars.update(path.read_text(encoding="utf-8", errors="replace"))
 
     out = sorted(c for c in chars
                  if ord(c) > 0x7F and unicodedata.east_asian_width(c) in "WF")
@@ -152,14 +163,15 @@ def write_outputs(name, atlas, payload):
 def build(source, name, chars):
     # The base face supplies the cap height the additions are scaled against;
     # its glyphs and pixels are read, never written.
-    cap = json.loads((INTERNAL_ASSETS / (name + ".json")).read_text(encoding="utf-8"))["cap"]
+    base = json.loads((INTERNAL_ASSETS / (name + ".json")).read_text(encoding="utf-8"))
+    cap = base["cap"]
 
-    ink = INK_PX
+    ink = INK_PX[name]
     width = WIDTHS[0]
     rows = glyphs = font = None
-    height = em = 0
+    height = em = scale = 0
 
-    for _ in range(12):
+    for _ in range(len(WIDTHS)):
         probe = load_face(source, WEIGHT[name], 256)
         box = probe.getbbox("国", anchor="ls")
         em = max(8, round(256 * ink / (box[3] - box[1])))
@@ -169,18 +181,15 @@ def build(source, name, chars):
         rows, glyphs, height = layout(font, chars, scale, width)
         if height <= MAX_H:
             break
-        # Too tall: widen before touching the raster.
-        if width < WIDTHS[-1]:
-            width = WIDTHS[WIDTHS.index(width) + 1]
-            continue
-        # The widest atlas is still too tall, so the ink has to give. Height
-        # grows roughly with the em squared: rows multiply as cells widen and
-        # row height grows with the em.
-        ink = max(MIN_INK, int(ink * (MAX_H / height) ** 0.5 * 0.98))
-    else:
-        print(f"ERROR: {name}-cjk needs {height}px at {width} wide, over {MAX_H}",
+        # Too tall: widen the atlas. The raster never shrinks, because an
+        # upscaled glyph blurs on screen.
+        print(f"[INFO] {name}-cjk needs {height}px at {width} wide, widening",
               file=sys.stderr)
-        sys.exit(1)
+        if width == WIDTHS[-1]:
+            print(f"ERROR: {name}-cjk needs {height}px at {width} wide, over {MAX_H}",
+                  file=sys.stderr)
+            sys.exit(1)
+        width = WIDTHS[WIDTHS.index(width) + 1]
 
     if not rows:
         print(f"ERROR: {name}-cjk has nothing to write", file=sys.stderr)
@@ -201,6 +210,9 @@ def build(source, name, chars):
 def main():
     if not FONT_PATH.exists():
         print(f"ERROR: font not found: {FONT_PATH}", file=sys.stderr)
+        sys.exit(1)
+    if not LANG_DIR.is_dir():
+        print(f"ERROR: input folder not found: {LANG_DIR}", file=sys.stderr)
         sys.exit(1)
 
     chars = wanted()

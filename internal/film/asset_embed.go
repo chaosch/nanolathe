@@ -41,11 +41,9 @@ func targetLang() string {
 }
 
 var (
-	filmMu        sync.Mutex
-	filmNotes     []string
-	assetExternal = map[string]bool{}
-	assetEmbedded = map[string]bool{}
-	assetMissing  = map[string]string{}
+	filmMu       sync.Mutex
+	filmNotes    []string
+	assetMissing = map[string]string{}
 )
 
 func note(format string, args ...any) {
@@ -55,39 +53,24 @@ func note(format string, args ...any) {
 	filmMu.Unlock()
 }
 
-// Notes returns the lines the startup report prints. File-level counts are
-// summarised here so a normal start costs one line, not one per asset.
+// Notes returns the lines the startup report prints. The per-asset counts are
+// no use here: the faces load lazily on the first draw, so a report written at
+// window ready has not read a single file yet. Only a missing asset, which is
+// an actual problem, gets a line.
 func Notes() []string {
 	filmMu.Lock()
 	defer filmMu.Unlock()
 
 	out := append([]string(nil), filmNotes...)
-	out = append(out, fmt.Sprintf("nanolathe: film: assets external=%d embedded=%d missing=%d",
-		len(assetExternal), len(assetEmbedded), len(assetMissing)))
 	if len(assetMissing) > 0 {
 		names := make([]string, 0, len(assetMissing))
 		for name := range assetMissing {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		if len(names) > 8 {
-			names = names[:8]
-		}
 		out = append(out, "nanolathe: film: missing: "+strings.Join(names, ", "))
 	}
 	return out
-}
-
-func recordExternal(name string) {
-	filmMu.Lock()
-	assetExternal[name] = true
-	filmMu.Unlock()
-}
-
-func recordEmbedded(name string) {
-	filmMu.Lock()
-	assetEmbedded[name] = true
-	filmMu.Unlock()
 }
 
 func recordMissing(name string, err error) {
@@ -100,11 +83,12 @@ func recordMissing(name string, err error) {
 // file, so a folder that ships only some faces still works.
 func readAsset(name string) ([]byte, error) {
 	if folder := i18n.Folder(targetLang()); folder != "" {
-		if data, err := os.ReadFile(filepath.Join(folder, name)); err == nil {
-			recordExternal(name)
+		data, err := os.ReadFile(filepath.Join(folder, name))
+		if err == nil {
 			return data, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			// A permission or decode-hostile file is worth reporting; a plain
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			// A permission problem or a broken file is worth reporting; a plain
 			// absence is the expected case for a partial folder.
 			recordMissing(name, err)
 		}
@@ -115,6 +99,5 @@ func readAsset(name string) ([]byte, error) {
 		recordMissing(name, err)
 		return nil, fmt.Errorf("film: asset %q not found: %w", name, err)
 	}
-	recordEmbedded(name)
 	return data, nil
 }

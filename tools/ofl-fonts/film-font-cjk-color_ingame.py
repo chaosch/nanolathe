@@ -13,8 +13,6 @@ Either one failing to write aborts the run.
 
 Environment:
   FILM_CJK_INPUT  language folder to read and to write into.
-                  Default: C:\\Users\\admin\\.local\\share\\nanolathe\\locales\\chinese
-
 Usage:
   python film-font-cjk-ingame
 """
@@ -26,14 +24,21 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+def default_locales_dir():
+    """Locales root; the XDG layout is used on every platform, like the settings file."""
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if not xdg:
+        xdg = Path.home() / ".local" / "share"
+    return Path(xdg) / "nanolathe" / "locales"
+
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 INTERNAL_ASSETS = SCRIPT_DIR.parent.parent / "internal" / "film" / "assets"
 
 PIXEL_FONT_12 = SCRIPT_DIR / "ZLabsPixel_12px_M_CN.ttf"
 PIXEL_FONT_16 = SCRIPT_DIR / "ChangBanDianSong-16-SC.ttf"
 
-DEFAULT_LANG_DIR = Path(r"C:\Users\admin\.local\share\nanolathe\locales\chinese")
-LANG_DIR = Path(os.environ.get("FILM_CJK_INPUT", DEFAULT_LANG_DIR))
+LANG_DIR = Path(os.environ.get("FILM_CJK_INPUT", default_locales_dir() / "chinese"))
 OUT_DIRS = (LANG_DIR, INTERNAL_ASSETS)
 
 INPUT_SUFFIXES = (".tdf", ".txt", ".json")

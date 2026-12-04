@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
+	"github.com/nanolathe-gg/nanolathe/internal/film"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"io"
 	"os"
 	"path/filepath"
@@ -199,6 +201,9 @@ func writeWindowStartupReport(w io.Writer, shell *gameShell, elapsed time.Durati
 }
 
 func writeI18nStartupReport(w io.Writer) {
+	for _, line := range i18n.Notes() {
+		fmt.Fprintf(w, "%s\n", line)
+	}
 	for _, lang := range content.GlobalTranslations.Languages() {
 		lp, ok := content.GlobalTranslations.GetPack(lang)
 		if !ok || lp == nil {
@@ -209,5 +214,8 @@ func writeI18nStartupReport(w io.Writer) {
 	}
 	for _, note := range content.GlobalTranslations.Diagnostics() {
 		fmt.Fprintf(w, "nanolathe: i18n: %s\n", note)
+	}
+	for _, line := range film.Notes() {
+		fmt.Fprintf(w, "%s\n", line)
 	}
 }
