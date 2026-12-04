@@ -7,6 +7,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"image"
 	"image/png"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -65,7 +66,7 @@ func loadAtlasFace(name string) *AtlasFace {
 		panic(err)
 	}
 
-	if gpuAtlasFaces[name] {
+	if gpuAtlasFaces[strings.TrimSuffix(name, "-cjk")] {
 		face.GpuTex = ebiten.NewImageFromImage(atlas)
 		if face.GpuTex == nil {
 			println("nanolathe: film: atlas", name, "texture rejected")
