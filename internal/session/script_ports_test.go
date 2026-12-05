@@ -55,7 +55,7 @@ func TestCommunityScriptPorts(t *testing.T) {
 	}{
 		{32, 0, 700},
 		{69, 0, 1},
-		{70, 0, 30},
+		{70, 0, int32(s.Units.HighestUsedHandle())},
 		{71, 0, int32(uint16(reading.Handle))},
 		{72, int32(target.Handle), 1},
 		{73, int32(target.Handle), 50},

@@ -1580,6 +1580,17 @@ func (w *World) UnitLimit() int {
 	return w.pool.UnitLimit()
 }
 
+// HighestUsedHandle returns the highest slot the pool ever allocated, or 0
+// before the first allocation. It is the ceiling script port 70 publishes: a
+// monotone high-water mark that covers every handle that can go live again
+// while dropping the empty tail beyond it.
+func (w *World) HighestUsedHandle() int {
+	if w == nil || w.pool == nil {
+		return 0
+	}
+	return w.pool.HighestUsedHandle()
+}
+
 // SliceForPlayer returns the inclusive bounds for the player's slice [P0-16 §3.1].
 func (w *World) SliceForPlayer(player int) (int, int, bool) {
 	if w == nil || w.pool == nil {

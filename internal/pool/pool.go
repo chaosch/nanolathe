@@ -128,10 +128,15 @@ type Units struct {
 	// fifty units. Alloc and Free are the only writers of alive/defID, and each
 	// sets or clears both together, so the maintained count is exactly the
 	// scan's answer.
-	used   int
-	limit  int                          // per-player unit limit [05 R-SHARE-01 §7]
-	slices [10]struct{ start, end int } // inclusive per-player bounds [P0-16 §3.1]
-	sliced bool
+	used int
+	// highWater is the highest slot ever allocated, monotone: freeing a slot
+	// never lowers it, because retail scripts use the published ceiling only
+	// as the upper bound of a per-handle scan and a shrinking bound could
+	// strand a live handle that a later allocation reuses above it.
+	highWater int
+	limit     int                          // per-player unit limit [05 R-SHARE-01 §7]
+	slices    [10]struct{ start, end int } // inclusive per-player bounds [P0-16 §3.1]
+	sliced    bool
 }
 
 // NewUnitsSliced creates a sliced retail pool for a session per-player unit
@@ -319,6 +324,9 @@ func (p *Units) AllocForPlayerWithDef(player int, defID uint16, limitEnabled boo
 			p.alive[i] = true
 			p.defID[i] = defID
 			p.used++
+			if i > p.highWater {
+				p.highWater = i
+			}
 			return Handle(i), true
 		}
 	}
@@ -355,6 +363,9 @@ func (p *Units) AllocForcedWithDef(player int, defID uint16, forced Handle, limi
 	p.alive[idx] = true
 	p.defID[idx] = defID
 	p.used++
+	if idx > p.highWater {
+		p.highWater = idx
+	}
 	return forced, true
 }
 
@@ -418,6 +429,19 @@ func (p *Units) Used() int {
 		return 0
 	}
 	return p.used
+}
+
+// HighestUsedHandle returns the highest slot ever allocated, or 0 when the
+// pool has never allocated. Retail publishes a handle ceiling through script
+// port 70, and the shipped scripts only scan up to it, so this monotone
+// high-water mark lets the ceiling shrink with the battle instead of staying
+// at the configured limit while still covering every handle that can go live
+// again.
+func (p *Units) HighestUsedHandle() int {
+	if p == nil {
+		return 0
+	}
+	return p.highWater
 }
 
 // TotalRecords returns the total record count including slot 0 [P0-16 §3.1].

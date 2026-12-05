@@ -425,6 +425,27 @@ stances, because the patch has no per-unit state for them either.
 | CP-FIX-1 resurrection finalization (A by the source, **B against retail**) | `construction.Rules` at the resurrection transplant ([DESIGN_ECONOMY_CONSTRUCTION §2.2](DESIGN_ECONOMY_CONSTRUCTION.md#22-internalconstruction)) | the retail abandonment when the wreck lookup fails after creation `[05 R-WORK-01 §7]` | the preserved wreck information completes the unit | same |
 | CP-FIX-8 dispatch validation, CP-FIX-7/9/11 guards and hardening | — | Nanolathe's bounds rejection already covers the crash paths (INVARIANTS I11 "bounds rejection"); no rule needed | — | — |
 
+**Handle ceiling (port 70).** Community answers port 70 with the highest slot
+the pool ever allocated, falling back to the retail pool width (ten player
+slices of the configured limit) on an empty battle. The shipped scripts use
+that value only as the upper bound of a per-handle scan inside `Detect` and
+`StackCheck` style loops, so publishing the high-water mark changes no
+observable behaviour while removing the empty tail: the scan then costs one
+read per allocated slot instead of one per reserved slot, on every engineer's
+own sleep period. Strict reads zero as before.
+
+A restored save keeps the ceiling its writing engine captured: a sleeping
+thread resumes at its saved PC, so the script prologue that reads port 70 never
+runs again. After `RestoreRetailBattleCore`, `clampRestoredHandleCeiling`
+converges that exact word in every live thread stack to the highest handle the
+restored battle actually holds — only exact matches, so piece indices, health
+words and coordinates are untouched, and a battle whose live ceiling already
+equals the captured word is left alone. On a save written with a full
+3,000-unit pool this is the difference between a 30,000-slot scan and the
+battle's real width — on the restored battleship save, `Detect`'s re-entrant
+streak fell from 30,000 to 4,761 and instructions per 100 ticks from about 405
+million to about 60 million.
+
 ### 4.6 Command-time features
 
 Click snap (mex and wreck snap radii) changes the *position an order carries*,

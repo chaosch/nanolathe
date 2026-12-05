@@ -42,7 +42,7 @@ func (CommunityScriptPorts) ReadScriptPort(s *Session, reading *units.Unit, port
 	case 69:
 		return 1
 	case 70:
-		return sessionUnitLimit(s) * 10
+		return scriptHandleCeiling(s)
 	case 71:
 		return int32(uint16(reading.Handle))
 	case 72:
@@ -110,6 +110,27 @@ func (s *Session) scriptPortRules() ScriptPortRules {
 		return StrictScriptPorts{}
 	}
 	return s.Rules.ScriptPorts
+}
+
+// scriptHandleCeiling is port 70's answer: the highest handle a script has to
+// consider. Retail publishes the whole addressable pool (ten player slices of
+// the configured unit limit), and the shipped scripts use it only as the upper
+// bound of a per-handle scan inside Detect/StackCheck style scripts. Walking
+// every reserved slot costs O(10*limit) reads per scan even when the battle
+// holds a few hundred units, and that scan repeats on the script's own sleep
+// period for every engineer on the map. Publishing the highest slot ever
+// allocated keeps every live handle below the bound while dropping the empty
+// tail, so the observable script behaviour is unchanged and the scan shrinks
+// with the battle instead of with the configured limit.
+func scriptHandleCeiling(s *Session) int32 {
+	fallback := sessionUnitLimit(s) * 10
+	if s == nil || s.Units == nil {
+		return fallback
+	}
+	if h := s.Units.HighestUsedHandle(); h > 0 {
+		return int32(h)
+	}
+	return fallback
 }
 
 var adoptedScriptPorts = [...]cob.Port{32, 69, 70, 71, 72, 73, 74, 75}
