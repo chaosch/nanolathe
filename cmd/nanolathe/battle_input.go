@@ -797,7 +797,17 @@ func (b *battleSession) dispatchCtrlLetters(kbd *input.KeyboardState) {
 		// selection, while Shift preserves it [07 R-CAM-01 §2].
 		mask, _ := b.categoryMask("CTRL_" + string(letter.name))
 		b.commitSelection(b.ownSelectableHandles(func(v frame.UnitView) bool {
-			return b.inCategory(v, mask)
+			if !b.inCategory(v, mask) {
+				return false
+			}
+			// Ctrl+R narrows the authored membership: the category also carries
+			// builders, surface and water hulls such as submarines, and records
+			// whose sensor does not reach past their own vision. Those are not
+			// the sensor platforms this select exists for, and a fleet of them
+			// would only fill the view with rings. Structures and airborne
+			// platforms stay [07 R-CAM-01 §2]. Every other letter keeps the
+			// plain membership.
+			return letter.name != 'R' || b.sensorEmitter(v)
 		}), shift)
 		if letter.name == 'C' {
 			b.followCommander()

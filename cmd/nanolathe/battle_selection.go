@@ -454,3 +454,38 @@ func (b *battleSession) categoryMask(name string) (content.CategoryMask, bool) {
 func (b *battleSession) inCategory(v frame.UnitView, mask content.CategoryMask) bool {
 	return v.DefID != 0 && mask.Contains(uint32(v.DefID))
 }
+
+// sensorEmitter reports whether a unit's compiled record makes it a sensor
+// platform for the Ctrl+R select, rather than a unit that merely carries a
+// short pickup or a hull the player fields in numbers. Membership stays
+// definition data and never a hand-written list [02 §5][R-P0-03], and it takes
+// four authored facts in intersection:
+//
+//   - one of the four sensor radii is positive — a signed 16-bit store, so a
+//     negative or zero reach never qualifies;
+//   - the record does not set `builder`, whose incidental radar is not an
+//     emitter;
+//   - the reach is at least the record's own `sightdistance`, which separates
+//     an installation from a short pickup: several authored structures sense
+//     worse on radar than they see, and those must not join either;
+//   - the record is an emplacement or is airborne — `bmcode` 0
+//     (`BuildingClassStatus`'s own flag) or `canfly`. A flying radar platform
+//     is a sensor the player wants selected; a submarine or a surface hull is a
+//     fighting unit fielded in numbers, and selecting a fleet of them under
+//     Shift fills the view with rings that answer no question the player asked.
+func (b *battleSession) sensorEmitter(v frame.UnitView) bool {
+	if b == nil || b.cat == nil {
+		return false
+	}
+	d, ok := b.cat.Unit(v.DefName)
+	if !ok || d == nil || d.Builder || (d.BMCode != 0 && !d.CanFly) {
+		return false
+	}
+	reach := d.RadarDistance
+	for _, r := range [...]int32{d.SonarDistance, d.RadarDistanceJam, d.SonarDistanceJam} {
+		if r > reach {
+			reach = r
+		}
+	}
+	return reach > 0 && reach >= d.SightDistance
+}

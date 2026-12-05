@@ -237,6 +237,30 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 	}
 
 	var out []QueuePrimitive
+	if opt.Range != nil {
+		// Every selected unit's own sensor radii, drawn whatever state the unit
+		// is in. A unit selected on its own — a radar structure with no
+		// published order queue at all, a sensor unit mid-move, a jammer that
+		// is busy — reaches no range node in the walker below, which is why
+		// this pass reads the selection and nothing else: no shift rewrite, no
+		// order queue, no mover or stationary test, no `+showranges` preference
+		// and no cloak state. The radii are compiled definition values resolved
+		// through the same immutable callback the walker uses, and the shared
+		// ring helper supplies the projection, terrain chords, colours and
+		// labels [07 R-CAM-01 §2].
+		for _, u := range f.Units {
+			if _, ok := units[u.Slot]; !ok || !selected[u.Slot] {
+				continue
+			}
+			set, ok := opt.Range(u)
+			if !ok {
+				continue
+			}
+			center := QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}
+			base := QueuePrimitive{Unit: u.Slot, Selected: true, Center: opt.Project(u.X, u.Y, u.Z)}
+			out = appendSensorRings(out, base, center, set, opt)
+		}
+	}
 	if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
 		// Walk the committed slice for stable output, including idle towers
 		// with no published queue. Only the normal privileged sources qualify.
@@ -388,7 +412,10 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				rangeDrawn = true
 				if set, ok := resolveRanges(); ok {
 					base := QueuePrimitive{Unit: q.Unit, Index: order.Index, OrderKind: order.Kind, Mask: orderMask, Selected: isSelected, Center: opt.Project(u.X, u.Y, u.Z)}
-					out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt)
+					// A selected unit's sensor radii came from the selection pass
+					// at its own centre; only unselected privileged sources still
+					// get them from this walk [07 R-P0-11 §3].
+					out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt, isSelected && opt.Range != nil)
 				}
 			}
 		}
@@ -414,7 +441,13 @@ const (
 	AttackRunRingColor = uint8(14) //yellow
 )
 
-func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, cloaked bool, set RangeSet, opt QueueOverlayOptions) []QueuePrimitive {
+// appendUnitRanges draws one unit's authored radii for the order walker.
+// skipSensors drops the four sensor radii because the selection pass above
+// already drew them for every selected unit — same centre, same radius, same
+// helper — so leaving them here would double the ink and stamp every sensor
+// label twice. The remaining radii, their label ordinals included, keep the
+// order walker's established geometry [07 R-P0-11 §3].
+func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, cloaked bool, set RangeSet, opt QueueOverlayOptions, skipSensors bool) []QueuePrimitive {
 	if !opt.ShowRanges {
 		if set.MinCloak != 0 && cloaked {
 			out = appendRangeRing(out, base, center, set.MinCloak, compactCloakColor, "", 0, opt)
@@ -443,20 +476,30 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 		radius int32
 		label  string
 		color  uint8
+		// sensor marks the four radii the selection pass owns for a selected
+		// unit, so the order walker yields them instead of drawing a second
+		// copy.
+		sensor bool
 	}{
-		{set.MinCloak, "min cloak", compactCloakColor},
+		{set.MinCloak, "min cloak", compactCloakColor, false},
 		//{set.Sight, "sight", SightRingColor},
-		{set.Radar, "radar", RadarRingColor},
-		{set.Sonar, "sonar", SonarRingColor},
-		{set.RadarJam, "radar jam", RadarJamRingColor},
-		{set.SonarJam, "sonar jam", SonarJamRingColor},
-		{set.BuildDistance, "build", BuildRingColor},
+		{set.Radar, "radar", RadarRingColor, true},
+		{set.Sonar, "sonar", SonarRingColor, true},
+		{set.RadarJam, "radar jam", RadarJamRingColor, true},
+		{set.SonarJam, "sonar jam", SonarJamRingColor, true},
+		{set.BuildDistance, "build", BuildRingColor, false},
 		//{set.Maneuver, "maneuver", ManeuverRingColor},
-		{set.KamikazeDistance, "kamikaze", KamikazeRingColor},
+		{set.KamikazeDistance, "kamikaze", KamikazeRingColor, false},
 		//{set.AttackRunLength, "attack runlength", AttackRunRingColor},
 	}
 	for _, item := range unitRadii {
 		if item.radius == 0 {
+			continue
+		}
+		if skipSensors && item.sensor {
+			// Consume the ordinal so the radii that remain keep their authored
+			// label placement.
+			ordinal++
 			continue
 		}
 		out = appendRangeRing(out, base, center, item.radius, item.color, item.label, ordinal, opt)

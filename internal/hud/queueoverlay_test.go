@@ -870,7 +870,7 @@ func TestPlacementWeaponRangeMatchesDetailedQueueRange(t *testing.T) {
 				return 0
 			},
 		}
-		want := appendUnitRanges(nil, QueuePrimitive{}, center, false, RangeSet{Weapons: weapons}, opt)
+		want := appendUnitRanges(nil, QueuePrimitive{}, center, false, RangeSet{Weapons: weapons}, opt, false)
 		got := WeaponRangeOverlay(center, weapons, opt)
 		if len(got) == 0 || !reflect.DeepEqual(got, want) {
 			t.Fatalf("tick %d: placement changed detailed range geometry or ink", tick)
@@ -883,6 +883,125 @@ func TestPlacementWeaponRangeMatchesDetailedQueueRange(t *testing.T) {
 		}
 		if labels != 3 {
 			t.Fatal("equal radii lost their authored slot labels")
+		}
+	}
+}
+
+// A selected sensor unit draws its own radii whatever its state, with no order
+// queue to walk and without the ShowRanges preference (user-requested
+// departure, DESIGN_INTERFACE_HUD_INPUT §3.9 "Selected-unit sensor rings").
+func TestSelectedSensorRingsIgnoreQueueAndEligibility(t *testing.T) {
+	project := queueTestProject
+	ground := func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 }
+	opt := QueueOverlayOptions{ShiftHeld: true, Project: project, GroundHeight: ground,
+		Range: func(u frame.UnitView) (RangeSet, bool) {
+			return RangeSet{Radar: 64, Sonar: 48, HasMover: u.Slot == 2}, true
+		}}
+	labels := func(f *frame.Frame) []string {
+		var got []string
+		for _, op := range QueueOverlay(f, opt) {
+			if op.Kind == QueuePrimitiveLabel {
+				got = append(got, op.Text)
+			}
+		}
+		return got
+	}
+	circles := func(f *frame.Frame) int {
+		n := 0
+		for _, op := range QueueOverlay(f, opt) {
+			if op.Kind == QueuePrimitiveCircle {
+				n++
+			}
+		}
+		return n
+	}
+	cases := []struct {
+		name string
+		unit frame.UnitView
+		want []string
+	}{
+		// A dedicated radar structure publishes no queue at all.
+		{"structure", frame.UnitView{Slot: 1, Owner: 0, Health: 100, DefName: "radar"}, []string{"radar", "sonar"}},
+		// An aircraft in flight has no queue either; its altitude must not suppress
+		// the ring.
+		{"airborne", frame.UnitView{Slot: 2, Owner: 0, Health: 100, DefName: "scout", Y: 64 << 16}, []string{"radar", "sonar"}},
+	}
+	for _, c := range cases {
+		f := &frame.Frame{Units: []frame.UnitView{c.unit}}
+		f.Selection.Handles = []pool.Handle{c.unit.Slot}
+		if got := labels(f); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%s: labels %v, want %v", c.name, got, c.want)
+		}
+		if circles(f) == 0 {
+			t.Fatalf("%s: no ring chords", c.name)
+		}
+		// Deselection and release both stay silent, and the preference is irrelevant.
+		f.Selection.Handles = nil
+		if got := labels(f); len(got) != 0 {
+			t.Fatalf("%s: unselected unit drew %v", c.name, got)
+		}
+		f.Selection.Handles = []pool.Handle{c.unit.Slot}
+		opt.ShowRanges = false
+		if got := labels(f); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%s: ShowRanges flipped the rings: %v", c.name, got)
+		}
+		opt.ShowRanges = true
+	}
+	// A foreign unit is never drawn even when the local selection names it.
+	f := &frame.Frame{Units: []frame.UnitView{{Slot: 3, Owner: 1, Health: 100, DefName: "radar"}}}
+	f.Selection.Handles = []pool.Handle{3}
+	if got := labels(f); len(got) != 0 {
+		t.Fatalf("foreign unit drew %v", got)
+	}
+	// Shift release returns nothing at all.
+	f.Selection.Handles = []pool.Handle{3}
+	opt.ShiftHeld = false
+	if ops := QueueOverlay(f, opt); len(ops) != 0 {
+		t.Fatalf("release drew %d primitives", len(ops))
+	}
+}
+
+// A selected unit that also reaches the order walker's range node must not draw
+// its sensor radii twice: the selection pass owns them for selected units, and
+// the walker keeps only the radii it alone provides (user-reported double
+// commander radar and sonar, DESIGN_INTERFACE_HUD_INPUT §3.9).
+func TestSelectedUnitSensorRingsAreNotDoubled(t *testing.T) {
+	ground := func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 }
+	opt := QueueOverlayOptions{ShiftHeld: true, ShowRanges: true, Project: queueTestProject, GroundHeight: ground,
+		Range: func(frame.UnitView) (RangeSet, bool) {
+			return RangeSet{Radar: 64, Sonar: 48, BuildDistance: 24}, true
+		}}
+	count := func(f *frame.Frame, label string) int {
+		n := 0
+		for _, op := range QueueOverlay(f, opt) {
+			if op.Kind == QueuePrimitiveLabel && op.Text == label {
+				n++
+			}
+		}
+		return n
+	}
+	// "Standby" carries the range draw-mask bit alone, so the walker reaches
+	// appendUnitRanges for this unit exactly as it did for the commander.
+	f := &frame.Frame{
+		Units:       []frame.UnitView{{Slot: 1, Owner: 0, Health: 100, DefName: "commander"}},
+		OrderQueues: []frame.OrderQueueView{{Unit: 1, Primary: []frame.OrderView{{Unit: 1, Kind: "Standby"}}}},
+	}
+	f.Selection.Handles = []pool.Handle{1}
+	for _, label := range []string{"radar", "sonar"} {
+		if got := count(f, label); got != 1 {
+			t.Fatalf("selected unit drew %q %d times, want 1", label, got)
+		}
+	}
+	// The walker's own radii are still there for the same selected unit.
+	if got := count(f, "build"); got != 1 {
+		t.Fatalf("selected unit lost its walker build ring: %d", got)
+	}
+	// An unselected privileged source still gets its sensor rings from the walk.
+	f.Selection.Handles = nil
+	opt.HoveredUnit = 1
+	for _, label := range []string{"radar", "sonar"} {
+		if got := count(f, label); got != 1 {
+			t.Fatalf("hovered unit drew %q %d times, want 1", label, got)
 		}
 	}
 }

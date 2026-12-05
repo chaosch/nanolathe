@@ -3249,7 +3249,7 @@ as local chat. The implemented handlers are:
 | `AntiAlias`, `Shading`, `Shadow` | toggle the independent live display bit and persist immediately |
 | `Gamma n` | apply the command factor to the shared output palette and persist the signed integer; startup and slider callbacks use their distinct factor conversion |
 | `Clock` | toggle and persist the stand-alone battle-clock bit; draw the committed unsigned tick in the late HUD layer |
-| `ShowRanges` | toggle detailed terrain-following range rings and labels inside the existing Shift-held overlay; Modern saves the preference and adds stationary weapon rings independent of orders; Classic retains its process-only descriptor walk; initially off unless the content profile opts in; placement shares its weapon-ring renderer (DESIGN_GPU_RENDERER §20); no simulation writes |
+| `ShowRanges` | toggle detailed terrain-following range rings and labels inside the existing Shift-held overlay; Modern saves the preference and adds stationary weapon rings independent of orders; Classic retains its process-only descriptor walk; initially off unless the content profile opts in; placement shares its weapon-ring renderer (DESIGN_GPU_RENDERER §20); a selected unit's own sensor radii draw whenever Shift is held, whatever its orders, mover or cloak state and independently of this preference ("Selected-unit sensor rings" in §3.9); no simulation writes |
 | `FPS` | toggle the process-local modern battle FPS counter (DESIGN_GPU_RENDERER §13.5); initially off, retained across battles, with no settings or simulation writes |
 | `Dither` | toggle the live current-fog pattern selector and persist `0` or `1` immediately |
 | `TShadow`, `FShadow` | toggle vehicle or feature shadows independently; persist on the next settings write |
@@ -3600,6 +3600,45 @@ unchanged triple. Not implemented: `MakePoster` (argument grammar Unknown),
 the network-only share/compression/`NetStats` commands, `SFX`, `Drop` (its
 flag's consumer is not documented), and the mask-4 developer commands such as
 `Kill`, `IWin` and `ILose` whose deeper effects the census does not specify.
+
+### Selected-unit sensor rings
+
+**Established implementation policy (user-requested departure, not retail
+behavior).** Whenever Shift is held, every selected unit draws its radar,
+radar-jam, sonar and sonar-jam radii through the shared terrain-following ring
+helper. The pass reads the selection and the compiled definition radii only: no
+order queue, no mover or stationary test, no cloak state, no construction state
+and no `+showranges` preference is consulted. That is what makes a radar or sonar
+structure selected on its own show its range: such a structure reaches no range
+node in the order walker, which walks queues, and it publishes none. A flying
+sensor unit takes the same chord walk — only its centre height differs, so its
+ring is lifted to its altitude rather than lying on the terrain below.
+
+These four radii have exactly one source per unit. A selected unit's order
+walker keeps drawing cloak, build, kamikaze, attack-run and weapon radii, but it
+skips the four sensor radii, which the selection pass already emitted at the
+unit's own centre; without that split a selected unit that owns a range-bit
+order drew its radar and sonar twice, ring over ring and label over label. The
+skipped entries still consume their label ordinal, so every remaining ring and
+label stays where the walker used to place it.
+
+### Ctrl+R sensor select narrowing
+
+**Established implementation policy (user-requested departure, not retail
+behavior).** The `CTRL_R` category select is narrowed on this host: of the
+authored membership it keeps only records that declare one of the four sensor
+radii, that do not set `builder`, whose sensor reach is at least their own
+`sightdistance`, and that are either an emplacement (`bmcode` 0, the
+`BuildingClassStatus` flag) or airborne (`canfly`). An incidental short pickup
+does not join; neither does an authored structure whose radar senses no farther
+than its own sight, nor a submarine or surface hull carrying a long radar —
+those are fighting units fielded in numbers, and selecting a fleet of them
+under Shift fills the view with rings that answer no question the player asked.
+A flying radar platform does join, because reading its own sensor reach is what
+the player asked for. Membership stays catalog and definition data, with no
+hand-written unit list (`[02 §5][R-P0-03]`), and Shift still keeps the previous
+selection (`[07 R-CAM-01 §2]`). Presentation-only: nothing here writes
+simulation state or settings (`[I6]`).
 
 ### 3.10 Modern resource double-click construction
 
