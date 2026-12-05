@@ -167,6 +167,36 @@ func TestHumanDamageModeCommandsRespectCampaignGate(t *testing.T) {
 	}
 }
 
+// `+ShootAll` is route-mask-1, not a mask-2 cheat: check 2's option bit
+// dispatches in every session kind, campaign included, and its only effect is
+// the flip [06 §3.2 "The option bit of check 2"][07 R-CAM-01 §6]. Two lines
+// return the bit to clear, exactly like retail's pure toggle.
+func TestHumanShootAllDispatchesInCampaignAndSkirmish(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mission *mission.Mission
+	}{
+		{"campaign", &mission.Mission{Type: mission.TypeCampaign}},
+		{"skirmish", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			combatService := &combat.Service{}
+			s := &Session{Combat: combatService, Mission: tc.mission}
+			s.applyHumanCommand(HumanCommand{Kind: HumanShootAll}, 1)
+			// The bit was clear, so reading it back must report it set: a
+			// toggle that reported clear means the command applied nothing.
+			if combatService.ToggleShootAll() {
+				t.Fatalf("%s did not flip the +ShootAll bit", tc.name)
+			}
+			s.applyHumanCommand(HumanCommand{Kind: HumanShootAll}, 2)
+			s.applyHumanCommand(HumanCommand{Kind: HumanShootAll}, 3)
+			if !combatService.ToggleShootAll() {
+				t.Fatalf("%s: two +ShootAll lines did not return the bit to clear", tc.name)
+			}
+		})
+	}
+}
+
 func TestHumanCommandSequenceAndDueTickAreSessionOwned(t *testing.T) {
 	cat := &content.Catalog{Units: map[string]*content.UnitDef{}}
 	def := &content.UnitDef{DefinitionHeader: content.DefinitionHeader{CanonicalKey: "scout"}, UnitName: "scout", MaxDamage: 10}

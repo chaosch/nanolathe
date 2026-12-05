@@ -436,6 +436,17 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 		if b.sess != nil && battleSessionKind(b) == 2 {
 			_ = b.enqueueLocalBattleCommand(session.HumanCommand{Kind: session.HumanHalfShot})
 		}
+	case "shootall":
+		// `+ShootAll`: check 2's option bit [06 §3.2 "The option bit of check
+		// 2"]. Unlike the entries around it this one is not a cheat: retail
+		// dispatches it as route-mask-1, in every session kind and campaign
+		// included, with no cheat gate, so this case carries no kind test.
+		// It toggles and writes nothing else — no message, no setting, no
+		// save. The line stays out of retailCheatCommands, so it is neither
+		// marked "cheats used" nor echoed as the mask-2 chat line.
+		if b.sess != nil {
+			_ = b.enqueueLocalBattleCommand(session.HumanCommand{Kind: session.HumanShootAll})
+		}
 	case "radar":
 		if b.sess != nil && battleSessionKind(b) == 2 {
 			if b.survivalBest != nil {

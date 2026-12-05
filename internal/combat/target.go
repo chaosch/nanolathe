@@ -400,10 +400,12 @@ type Acquisition struct {
 	// until someone types the command [06 §3.2 "The option bit of check 2"]
 	// [07 R-CAM-01 §6].
 	//
-	// Service.ShootAll is the only producer and nothing sets it yet: nanolathe
-	// has no `+shootall` typed command. The field is the seam that command
-	// would write, and it is what makes check 2 testable as the contract states
-	// it rather than as two thirds of itself.
+	// The service's battle-local bit (pool.go, Service.ToggleShootAll) is the
+	// only producer: the typed `+shootall` command flips it, and
+	// slotAcquisition copies it here for every search. ModernRules.SelectTarget
+	// never reads check 2, so the bit changes Strict and Community targeting
+	// only (DESIGN_WEAPONS_PROJECTILES, "Modern threat targeting and incoming
+	// fire").
 	ShootAll bool
 
 	// Paralyzer marks the slot's weapon as a paralyzer, which is the only thing
@@ -603,9 +605,10 @@ func (a *Acquisition) rejectsStunned(c Candidate) bool {
 // All three disjuncts are settled. The definition flag is `shootme`
 // ([04 R-SPEC-01 §5]); the controller term is the owning player row's control
 // byte reading exactly 2 ([05 R-SHARE-01 §1]); the option bit is the session
-// mode-flags word's bit 10, whose only writer is the `+ShootAll` chat command
-// and which is clear in every stock session
-// ([06 §3.2 "The option bit of check 2"][07 R-CAM-01 §6]).
+// mode-flags word's bit 10, whose only writer is the `+ShootAll` chat command —
+// in this build the typed `+shootall` line, whose flip reaches Acquisition
+// through Service.ToggleShootAll and slotAcquisition — and which starts clear
+// in every session ([06 §3.2 "The option bit of check 2"][07 R-CAM-01 §6]).
 //
 // The stock consequence is a human-side restriction: the 91 stock definitions
 // that omit `shootme` are the non-combat buildings, so a human player's units

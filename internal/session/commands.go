@@ -24,7 +24,9 @@ type HumanCommandKind uint8
 const HumanGameplay HumanCommandKind = 255
 
 // HumanDeveloperSpawn is the retail developer default handler, separate from
-// the Modern exact-name command and the reserved online kinds 35..45.
+// the Modern exact-name command and the reserved online kinds 35..44 (45 is
+// ShootAll: reserved online, but this build dispatches it locally as
+// HumanShootAll below).
 const HumanDeveloperSpawn HumanCommandKind = 46
 
 // HumanEconomyActivity is an issuer-owned temporary activity control.
@@ -118,6 +120,17 @@ const (
 	// (SharedVictory).
 	HumanSharedVictory HumanCommandKind = 44
 )
+
+// HumanShootAll is `+ShootAll`, check 2's option bit of [06 §3.2] and the
+// interface command of [07 R-CAM-01 §6]. It keeps the number the seat table
+// already reserves for retail's ShootAll (SeatShootAll, 45, no payload), and
+// stays a local typed command: the payload is nothing but the flip, so no
+// field crosses the queue. Retail has one writer of the bit — this command,
+// pure-toggle, no message, no settings write, no save — and one reader, the
+// acquisition admission; it is a route-mask-1 command, so it dispatches in
+// every session kind and campaign carries no cheat gate
+// [06 §3.2 "The option bit of check 2"].
+const HumanShootAll HumanCommandKind = 45
 
 // HumanShareOptionCommand is one share toggle: the option's value after the
 // press, which retail's command flips [05 R-SHARE-01 §3].
@@ -1610,6 +1623,15 @@ func (s *Session) applyBoundPlayerCommand(b *boundCommand, tick uint32) bool {
 		} else {
 			s.Combat.ToggleHalfShot()
 		}
+	case HumanShootAll:
+		// Check 2's option bit, the local half of `+ShootAll`. It has no
+		// campaign arm: retail dispatches it as route-mask-1 in every session
+		// kind [06 §3.2 "The option bit of check 2"][07 R-CAM-01 §6]. Nothing
+		// else is written — no message, no setting, no save.
+		if s.Combat == nil {
+			return true
+		}
+		s.Combat.ToggleShootAll()
 	case HumanMeteor:
 		if s.Mission != nil && s.Mission.Type == mission.TypeCampaign {
 			return true

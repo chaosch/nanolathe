@@ -592,3 +592,27 @@ func TestRetailTalkCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// `+ShootAll` is check 2's option bit [06 §3.2 "The option bit of check 2"].
+// Retail dispatches it as a route-mask-1 command in every session kind and
+// campaign carries no cheat gate, so the campaign arm must enqueue it where
+// `+DoubleShot` above is refused [07 R-CAM-01 §6].
+func TestShootAllCommandIsMaskOneAndReachesCampaign(t *testing.T) {
+	t.Setenv(settings.EnvPath, filepath.Join(t.TempDir(), "settings.json"))
+	for _, tc := range []struct {
+		name    string
+		mission *mission.Mission
+	}{
+		{"campaign", &mission.Mission{Type: mission.TypeCampaign}},
+		{"skirmish", nil},
+	} {
+		b := &battleSession{sess: &session.Session{Mission: tc.mission, Econ: &economy.Service{}}}
+		if b.dispatchLocalCommand("+ShootAll") {
+			t.Fatalf("%s: ShootAll was reported as a mask-2 cheat", tc.name)
+		}
+		pending := b.sess.PendingHumanCommands()
+		if len(pending) != 1 || pending[0].Kind != session.HumanShootAll {
+			t.Fatalf("%s: ShootAll pending = %+v, want one mask-1 command", tc.name, pending)
+		}
+	}
+}

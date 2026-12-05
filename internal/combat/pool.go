@@ -273,6 +273,11 @@ type Service struct {
 	compactScratch  []int16
 	doubleShot      bool
 	halfShot        bool
+	// shootAll is check 2's option bit: the `+ShootAll` toggle of [06 §3.2]
+	// and [07 R-CAM-01 §6]. It is battle-local, starts clear and is never
+	// saved, because retail keeps the bit in the zero-filled session
+	// mode-flags word that no loader, settings writer or save restore touches.
+	shootAll bool
 	// shotQuery is the fire pipeline's reusable ShotQuery. It exists so a fire
 	// attempt allocates nothing: the spawner puts the query to an interface,
 	// which would otherwise force one heap query per shot. It is transient
@@ -451,6 +456,20 @@ func (s *Service) ToggleHalfShot() bool {
 	}
 	s.halfShot = !s.halfShot
 	return s.halfShot
+}
+
+// ToggleShootAll flips check 2's option bit, the battle-local `+ShootAll`
+// toggle. Set, the bit makes the check vacuous for every player, so a human's
+// units also acquire candidates whose definition omits `shootme` — the stock
+// non-combat buildings; clear, a human's units ignore that economy untouched
+// [06 §3.2 "The option bit of check 2"][04 R-SPEC-01 §5]. A fresh combat
+// service starts with the bit clear, and no save writes it back.
+func (s *Service) ToggleShootAll() bool {
+	if s == nil {
+		return false
+	}
+	s.shootAll = !s.shootAll
+	return s.shootAll
 }
 
 // weaponLookupFor returns the catalog's per-identifier weapon lookup

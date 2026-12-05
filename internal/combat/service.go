@@ -941,6 +941,9 @@ func (s *Service) acquireTargetForSlotRange(u *units.Unit, slot *units.Slot, idx
 	// slotAcquisition does not set them and the reaction offer's §3.1-only
 	// admission is unaffected [06 R-WPN-04 §2 part 3].
 	acq.ShooterControlByte = s.PlayerControlByteFor(u.Owner)
+	// Check 2's third disjunct, the `+ShootAll` option bit, arrives already
+	// copied by slotAcquisition from the service's battle-local gate
+	// [06 §3.2 "The option bit of check 2"].
 	// Check 4 of the picked-candidate order [06 §3.2]: "for the SIGHT-DISTANCE
 	// CALLER ONLY, the candidate's definition index must be clear of the
 	// `nochasecategory` mask". That caller is the opportunity scan of
@@ -955,13 +958,6 @@ func (s *Service) acquireTargetForSlotRange(u *units.Unit, slot *units.Slot, idx
 		acq.NoChaseMask = u.Def.NoChaseCategoryMask
 	}
 	acq.SightScan = rangeLimit >= 0
-	// acq.ShootAll stays false: it is the session mode-flags word's bit 10,
-	// whose only retail writer is the `+ShootAll` chat command, and the word is
-	// zero-filled with no loader, settings writer or save restore touching that
-	// bit — so a stock session runs with it clear
-	// [06 §3.2 "The option bit of check 2"][07 R-CAM-01 §6]. Nanolathe has no
-	// `+shootall` typed command; when one is added it writes a session flag
-	// that arrives here.
 	fromSecondary := false
 	if len(candidates) == 0 && acq.HasUpgrade {
 		candidates = s.secondaryCandidates(u, w, seaLevel, vis, econ, catalog, acq.FilterRange)
@@ -1138,6 +1134,18 @@ func slotAcquisition(s *Service, u *units.Unit, slot *units.Slot, idx int, w *un
 		// with no weapon is not one.
 		Paralyzer: isParalyzer,
 		RNG:       simRNG,
+	}
+	// Check 2's third disjunct is the session mode-flags word's bit 10, whose
+	// only retail writer is the `+ShootAll` chat command and whose only reader
+	// is this admission [06 §3.2 "The option bit of check 2"][07 R-CAM-01 §6].
+	// Nanolathe keeps that bit as the battle-local gate below, flipped by the
+	// typed `+shootall` command through session.applyHumanCommand. It starts
+	// clear, is never loaded from a save or settings file, and is not written
+	// to one, which is retail's initialisation: the word is zero-filled with
+	// no loader, settings writer or save restore touching bit 10. The §3.1
+	// physical gate that SlotAcquisitionAdmits reads never consults the bit.
+	if s != nil {
+		acq.ShootAll = s.shootAll
 	}
 	if vis == nil {
 		// Hostile acquisition is visibility-gated. Keep the predicate installed

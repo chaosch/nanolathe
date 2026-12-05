@@ -3596,7 +3596,6 @@ turns current-sight tracking **on** (unseen ground greys), and from `True` or
 `Circular` it turns tracking off. The research command table records no posted text for either, so none is shown.
 Neither rewrites the setup record; their settings write-all re-serializes the
 unchanged triple. Not implemented: `MakePoster` (argument grammar Unknown),
-`ShootAll` (needs a session-owned seam into `combat.Acquisition.ShootAll`),
 the network-only share/compression/`NetStats` commands, `SFX`, `Drop` (its
 flag's consumer is not documented), and the mask-4 developer commands such as
 `Kill`, `IWin` and `ILose` whose deeper effects the census does not specify.
@@ -3639,6 +3638,27 @@ the player asked for. Membership stays catalog and definition data, with no
 hand-written unit list (`[02 §5][R-P0-03]`), and Shift still keeps the previous
 selection (`[07 R-CAM-01 §2]`). Presentation-only: nothing here writes
 simulation state or settings (`[I6]`).
+
+**`+ShootAll`.** Retail's one mask-1 command that changes combat rather than
+presentation: the only writer of check 2's option bit, a pure toggle with no
+message, no settings write and no save, dispatched in every session kind
+including campaign `[06 §3.2 "The option bit of check 2"]` `[07 R-CAM-01 §6]`.
+The dispatcher enqueues `session.HumanShootAll`, which takes the number the
+seat table reserves for retail's ShootAll (45) and stays local; phase 1 applies
+it as `combat.Service.ToggleShootAll`, and `slotAcquisition` copies that
+battle-local gate into `Acquisition.ShootAll`. Set, a human player's units also
+acquire candidates whose definition omits `shootme` — the enemy's non-combat
+buildings, the 91 stock definitions of `[06 §3.2]` — and a second line restores
+the stock restriction. No other state is touched: the line is not marked
+"cheats used", is not echoed as chat, and is not persisted, so a fresh battle
+starts clear. Modern is unchanged because its `SelectTarget` never reads check
+2 (DESIGN_WEAPONS_PROJECTILES, "Modern threat targeting and incoming fire");
+online play keeps the existing `+command` refusal. A recorded battle stops
+recording on this line: the replay stream carries no payload for seat kind 45
+yet, and the recorder refuses a command its replay form cannot express exactly.
+`TestHumanShootAllDispatchesInCampaignAndSkirmish`,
+`TestShootAllCommandIsMaskOneAndReachesCampaign` and
+`TestShootAllToggleFeedsSlotAcquisition` lock the dispatch and the wiring.
 
 ### 3.10 Modern resource double-click construction
 
