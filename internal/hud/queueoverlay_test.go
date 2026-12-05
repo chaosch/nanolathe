@@ -996,12 +996,159 @@ func TestSelectedUnitSensorRingsAreNotDoubled(t *testing.T) {
 	if got := count(f, "build"); got != 1 {
 		t.Fatalf("selected unit lost its walker build ring: %d", got)
 	}
-	// An unselected privileged source still gets its sensor rings from the walk.
+	// An unselected hovered unit takes them from the pass above instead, once.
 	f.Selection.Handles = nil
 	opt.HoveredUnit = 1
 	for _, label := range []string{"radar", "sonar"} {
 		if got := count(f, label); got != 1 {
 			t.Fatalf("hovered unit drew %q %d times, want 1", label, got)
 		}
+	}
+}
+
+// Hover is the second presentation source of a sensor ring: a radar or sonar
+// structure under the cursor draws its radii while Shift is held, with no
+// selection at all and no published order queue (user-reported missing hover
+// rings; DESIGN_INTERFACE_HUD_INPUT §3.9 "Hovered-unit sensor rings").
+func TestHoveredSensorRingsDrawWithoutSelection(t *testing.T) {
+	ground := func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 }
+	opt := QueueOverlayOptions{ShiftHeld: true, Project: queueTestProject, GroundHeight: ground,
+		Range: func(frame.UnitView) (RangeSet, bool) {
+			return RangeSet{Radar: 64, Sonar: 48}, true
+		}}
+	draw := func(f *frame.Frame) []string {
+		var got []string
+		for _, op := range QueueOverlay(f, opt) {
+			if op.Kind == QueuePrimitiveLabel {
+				got = append(got, op.Text)
+			}
+		}
+		return got
+	}
+	f := &frame.Frame{Units: []frame.UnitView{{Slot: 1, Owner: 0, Health: 100, DefName: "radar"}}}
+	opt.HoveredUnit = 1
+	if got := draw(f); !reflect.DeepEqual(got, []string{"radar", "sonar"}) {
+		t.Fatalf("hovered structure labels %v, want radar then sonar", got)
+	}
+	// The `+showranges` preference is irrelevant to the hovered pass, exactly
+	// as it is for the selected one.
+	opt.ShowRanges = true
+	if got := draw(f); !reflect.DeepEqual(got, []string{"radar", "sonar"}) {
+		t.Fatalf("ShowRanges flipped hovered rings: %v", got)
+	}
+	// Only a local unit is drawn: a foreign hover and an unknown handle stay
+	// silent, and Shift release returns nothing at all.
+	foreign := &frame.Frame{Units: []frame.UnitView{{Slot: 1, Owner: 1, Health: 100, DefName: "radar"}}}
+	if got := draw(foreign); len(got) != 0 {
+		t.Fatalf("foreign hover drew %v", got)
+	}
+	opt.HoveredUnit = 9
+	if got := draw(f); len(got) != 0 {
+		t.Fatalf("unknown hover drew %v", got)
+	}
+	opt.HoveredUnit = 1
+	opt.ShiftHeld = false
+	if ops := QueueOverlay(f, opt); len(ops) != 0 {
+		t.Fatalf("release drew %d primitives", len(ops))
+	}
+}
+
+// A privileged source that is neither selected nor under the pointer draws no
+// sensor radii. The follow camera's tracked unit and the open command page are
+// order-queue sources, not a request for a range; before this split a tracked
+// commander painted its radar and sonar rings whenever Shift was held with
+// nothing selected (user-reported bug, DESIGN_INTERFACE_HUD_INPUT §3.9).
+func TestTrackedSourceDrawsNoSensorRings(t *testing.T) {
+	ground := func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 }
+	opt := QueueOverlayOptions{ShiftHeld: true, ShowRanges: true, Project: queueTestProject, GroundHeight: ground,
+		Range: func(frame.UnitView) (RangeSet, bool) {
+			return RangeSet{Radar: 64, Sonar: 48, BuildDistance: 24}, true
+		}}
+	count := func(f *frame.Frame, label string) int {
+		n := 0
+		for _, op := range QueueOverlay(f, opt) {
+			if op.Kind == QueuePrimitiveLabel && op.Text == label {
+				n++
+			}
+		}
+		return n
+	}
+	f := &frame.Frame{
+		Units:       []frame.UnitView{{Slot: 1, Owner: 0, Health: 100, DefName: "commander"}},
+		OrderQueues: []frame.OrderQueueView{{Unit: 1, Primary: []frame.OrderView{{Unit: 1, Kind: "Standby"}}}},
+	}
+	for _, source := range []struct {
+		name  string
+		apply func()
+		undo  func()
+	}{
+		{"tracked", func() { opt.TrackedUnit = 1 }, func() { opt.TrackedUnit = 0 }},
+		{"command page", func() { opt.PageUnit = 1 }, func() { opt.PageUnit = 0 }},
+	} {
+		source.apply()
+		for _, label := range []string{"radar", "sonar"} {
+			if got := count(f, label); got != 0 {
+				t.Fatalf("%s source drew %q %d times with nothing selected", source.name, label, got)
+			}
+		}
+		// The walker's own radii are unaffected: only the sensors moved.
+		if got := count(f, "build"); got != 1 {
+			t.Fatalf("%s source lost its walker build ring: %d", source.name, got)
+		}
+		source.undo()
+	}
+	// The pointer's unit is the one source that still draws them unselected.
+	opt.HoveredUnit = 1
+	for _, label := range []string{"radar", "sonar"} {
+		if got := count(f, label); got != 1 {
+			t.Fatalf("hovered unit drew %q %d times, want 1", label, got)
+		}
+	}
+}
+
+// A sensor radius narrower than the unit's own sight radius is never drawn,
+// whichever way the unit was picked; the sight disc already covers it
+// (user-requested rule, DESIGN_INTERFACE_HUD_INPUT §3.9).
+func TestSensorRingsNarrowerThanSightAreDropped(t *testing.T) {
+	ground := func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 }
+	opt := QueueOverlayOptions{ShiftHeld: true, Project: queueTestProject, GroundHeight: ground}
+	labels := func(f *frame.Frame) []string {
+		var got []string
+		for _, op := range QueueOverlay(f, opt) {
+			if op.Kind == QueuePrimitiveLabel {
+				got = append(got, op.Text)
+			}
+		}
+		return got
+	}
+	// Selection and hover are the two sources that reach the sensor pass; the
+	// rule has to hold for both.
+	f := &frame.Frame{Units: []frame.UnitView{{Slot: 1, Owner: 0, Health: 100, DefName: "radar"}}}
+	for _, source := range []struct {
+		name  string
+		apply func()
+		undo  func()
+	}{
+		{"selected", func() { f.Selection.Handles = []pool.Handle{1} }, func() { f.Selection.Handles = nil }},
+		{"hovered", func() { opt.HoveredUnit = 1 }, func() { opt.HoveredUnit = 0 }},
+	} {
+		source.apply()
+		opt.Range = func(frame.UnitView) (RangeSet, bool) {
+			return RangeSet{Sight: 60, Radar: 40, RadarJam: 70, Sonar: 60, SonarJam: 30}, true
+		}
+		// radar 40 and sonar jam 30 fall inside the 60 sight disc; sonar 60
+		// touches it and radar jam 70 reaches past it, so those two stay in
+		// their authored order.
+		if got := labels(f); !reflect.DeepEqual(got, []string{"radar jam", "sonar"}) {
+			t.Fatalf("%s unit labels %v, want radar jam then sonar", source.name, got)
+		}
+		// An unreported sight radius must not hide the rings.
+		opt.Range = func(frame.UnitView) (RangeSet, bool) {
+			return RangeSet{Radar: 40, RadarJam: 70, Sonar: 60, SonarJam: 30}, true
+		}
+		if got := labels(f); !reflect.DeepEqual(got, []string{"radar", "radar jam", "sonar", "sonar jam"}) {
+			t.Fatalf("%s unit with unknown sight labels %v", source.name, got)
+		}
+		source.undo()
 	}
 }

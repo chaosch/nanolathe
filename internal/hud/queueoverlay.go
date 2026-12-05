@@ -238,18 +238,23 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 
 	var out []QueuePrimitive
 	if opt.Range != nil {
-		// Every selected unit's own sensor radii, drawn whatever state the unit
-		// is in. A unit selected on its own — a radar structure with no
-		// published order queue at all, a sensor unit mid-move, a jammer that
-		// is busy — reaches no range node in the walker below, which is why
-		// this pass reads the selection and nothing else: no shift rewrite, no
-		// order queue, no mover or stationary test, no `+showranges` preference
-		// and no cloak state. The radii are compiled definition values resolved
-		// through the same immutable callback the walker uses, and the shared
-		// ring helper supplies the projection, terrain chords, colours and
-		// labels [07 R-CAM-01 §2].
+		// Every selected unit's own sensor radii, and the hovered unit's, drawn
+		// whatever state the unit is in. A unit reached alone — a radar structure
+		// with no published order queue at all, a sensor unit mid-move, a jammer
+		// that is busy — hits no range node in the walker below, which is why this
+		// pass reads the selection and the hovered id and nothing else: no shift
+		// rewrite, no order queue, no mover or stationary test, no `+showranges`
+		// preference and no cloak state. Hover is the same presentation source the
+		// walker already treats as privileged, and Shift stays the caller's gate
+		// [07 R-CAM-01 §2][R-P0-11 §3]. The radii are compiled definition values
+		// resolved through the same immutable callback the walker uses, and the
+		// shared ring helper supplies the projection, terrain chords, colours and
+		// labels.
 		for _, u := range f.Units {
-			if _, ok := units[u.Slot]; !ok || !selected[u.Slot] {
+			if _, ok := units[u.Slot]; !ok {
+				continue
+			}
+			if !selected[u.Slot] && u.Slot != opt.HoveredUnit {
 				continue
 			}
 			set, ok := opt.Range(u)
@@ -257,7 +262,7 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				continue
 			}
 			center := QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}
-			base := QueuePrimitive{Unit: u.Slot, Selected: true, Center: opt.Project(u.X, u.Y, u.Z)}
+			base := QueuePrimitive{Unit: u.Slot, Selected: selected[u.Slot], Center: opt.Project(u.X, u.Y, u.Z)}
 			out = appendSensorRings(out, base, center, set, opt)
 		}
 	}
@@ -412,10 +417,15 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				rangeDrawn = true
 				if set, ok := resolveRanges(); ok {
 					base := QueuePrimitive{Unit: q.Unit, Index: order.Index, OrderKind: order.Kind, Mask: orderMask, Selected: isSelected, Center: opt.Project(u.X, u.Y, u.Z)}
-					// A selected unit's sensor radii came from the selection pass
-					// at its own centre; only unselected privileged sources still
-					// get them from this walk [07 R-P0-11 §3].
-					out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt, isSelected && opt.Range != nil)
+					// Sensor radii have exactly one source: the pass above, which
+					// reads the selection and the pointer's unit. This walk never
+					// draws them, whatever privileged source reached it — a
+					// tracked camera or an open command page is not a request for
+					// a sensor range, and drawing one there put a commander's
+					// radar and sonar rings on screen with nothing selected
+					// (user-reported; §3.9). The remaining radii keep their places
+					// and label ordinals [07 R-P0-11 §3].
+					out = appendUnitRanges(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, u.Cloaked, set, opt, true)
 				}
 			}
 		}
@@ -913,6 +923,10 @@ func circle15(center QueuePoint, radius int32) [][2]QueuePoint {
 	return out
 }
 
+// appendSensorRings draws the four sensor radii that a selected or hovered unit
+// owns. A radius narrower than that unit's own sight radius is dropped: the
+// sight disc already covers it, so the ring would only add ink
+// (user-requested rule, applied to every unit however it was picked).
 func appendSensorRings(out []QueuePrimitive, base QueuePrimitive, center QueueWorldPoint, set RangeSet, opt QueueOverlayOptions) []QueuePrimitive {
 	rings := [...]struct {
 		radius int32
@@ -927,7 +941,12 @@ func appendSensorRings(out []QueuePrimitive, base QueuePrimitive, center QueueWo
 		//{set.Sight, "sight", SightRingColor, 7},
 	}
 	for _, r := range rings {
-		if r.radius <= 0 {
+		// A sensor radius narrower than the unit's own sight radius adds no
+		// information: the sight disc already covers everything that ring would
+		// enclose, so it is dropped for every unit whatever picked it
+		// (user-requested rule). An unreported sight radius leaves the radii
+		// alone instead of hiding them.
+		if r.radius <= 0 || (set.Sight > 0 && r.radius <= set.Sight) {
 			continue
 		}
 		out = appendRangeRing(out, base, center, r.radius, r.color, r.label, r.ord, opt)

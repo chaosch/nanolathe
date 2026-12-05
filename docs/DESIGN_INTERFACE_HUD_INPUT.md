@@ -3249,7 +3249,7 @@ as local chat. The implemented handlers are:
 | `AntiAlias`, `Shading`, `Shadow` | toggle the independent live display bit and persist immediately |
 | `Gamma n` | apply the command factor to the shared output palette and persist the signed integer; startup and slider callbacks use their distinct factor conversion |
 | `Clock` | toggle and persist the stand-alone battle-clock bit; draw the committed unsigned tick in the late HUD layer |
-| `ShowRanges` | toggle detailed terrain-following range rings and labels inside the existing Shift-held overlay; Modern saves the preference and adds stationary weapon rings independent of orders; Classic retains its process-only descriptor walk; initially off unless the content profile opts in; placement shares its weapon-ring renderer (DESIGN_GPU_RENDERER §20); a selected unit's own sensor radii draw whenever Shift is held, whatever its orders, mover or cloak state and independently of this preference ("Selected-unit sensor rings" in §3.9); no simulation writes |
+| `ShowRanges` | toggle detailed terrain-following range rings and labels inside the existing Shift-held overlay; Modern saves the preference and adds stationary weapon rings independent of orders; Classic retains its process-only descriptor walk; initially off unless the content profile opts in; placement shares its weapon-ring renderer (DESIGN_GPU_RENDERER §20); a selected unit's own sensor radii draw whenever Shift is held, whatever its orders, mover or cloak state and independently of this preference, and the hovered unit's draw on the same terms ("Selected- and hovered-unit sensor rings" in §3.9); no simulation writes |
 | `FPS` | toggle the process-local modern battle FPS counter (DESIGN_GPU_RENDERER §13.5); initially off, retained across battles, with no settings or simulation writes |
 | `Dither` | toggle the live current-fog pattern selector and persist `0` or `1` immediately |
 | `TShadow`, `FShadow` | toggle vehicle or feature shadows independently; persist on the next settings write |
@@ -3600,26 +3600,48 @@ the network-only share/compression/`NetStats` commands, `SFX`, `Drop` (its
 flag's consumer is not documented), and the mask-4 developer commands such as
 `Kill`, `IWin` and `ILose` whose deeper effects the census does not specify.
 
-### Selected-unit sensor rings
+### Selected- and hovered-unit sensor rings
 
 **Established implementation policy (user-requested departure, not retail
 behavior).** Whenever Shift is held, every selected unit draws its radar,
 radar-jam, sonar and sonar-jam radii through the shared terrain-following ring
-helper. The pass reads the selection and the compiled definition radii only: no
+helper, and so does the unit under the cursor, selected or not. The pass reads
+the selection, the hovered unit id and the compiled definition radii only: no
 order queue, no mover or stationary test, no cloak state, no construction state
 and no `+showranges` preference is consulted. That is what makes a radar or sonar
-structure selected on its own show its range: such a structure reaches no range
-node in the order walker, which walks queues, and it publishes none. A flying
+structure selected on its own — or merely hovered — show its range: such a
+structure reaches no range node in the order walker, which walks queues, and it
+publishes none. Hover is the same presentation source the walker already treats
+as privileged (`R-P0-11 §3`), so hovering the enemy's radar shows nothing while
+the local owner's does. A flying
 sensor unit takes the same chord walk — only its centre height differs, so its
 ring is lifted to its altitude rather than lying on the terrain below.
 
-These four radii have exactly one source per unit. A selected unit's order
-walker keeps drawing cloak, build, kamikaze, attack-run and weapon radii, but it
-skips the four sensor radii, which the selection pass already emitted at the
-unit's own centre; without that split a selected unit that owns a range-bit
-order drew its radar and sonar twice, ring over ring and label over label. The
-skipped entries still consume their label ordinal, so every remaining ring and
-label stays where the walker used to place it.
+These four radii have exactly one source per unit: the pass above. The order
+walker never emits them — not for a selected unit, not for the hovered one, and
+not for the other privileged sources. It keeps drawing cloak, build, kamikaze,
+attack-run and weapon radii, and the skipped sensor entries still consume their
+label ordinal, so every remaining ring and label stays where the walker used to
+place it. Without that split a unit that owns a range-bit order drew its radar
+and sonar twice, ring over ring and label over label.
+
+The walker's other privileged sources — the follow camera's tracked unit and
+the unit whose command page is open — deliberately draw no sensor radii. They
+are order-queue sources, not a request for a range: a camera latched on the
+commander by the follow hotkey used to paint that commander's radar and sonar
+rings whenever Shift was held with nothing selected (user-reported bug).
+Hovering stays the presentation source it has always been: the hovered word is
+the same one the footer reads, so a pointer moved onto the chrome keeps the last
+unit's ring drawn, as it keeps the footer's description.
+
+**Established implementation policy (user-requested departure).** A sensor
+radius narrower than the emitting unit's own sight radius is not drawn, for
+every unit and whichever source picked it: the sight disc already encloses
+everything that ring would mark, so the ring would only add ink. A radius equal
+to sight still draws — it reaches the disc's edge rather than sitting inside
+it — and an unreported sight radius (zero) leaves all four radii alone instead
+of hiding them. The rule lives in the one function that emits the four radii,
+so selection and hover cannot drift apart.
 
 ### Ctrl+R sensor select narrowing
 
