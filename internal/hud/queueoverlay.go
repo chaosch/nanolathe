@@ -237,7 +237,7 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 	}
 
 	var out []QueuePrimitive
-	if opt.ShowRanges && opt.Range != nil {
+	if opt.ShowRanges && opt.StationaryWeaponRanges && opt.Range != nil {
 		// Walk the committed slice for stable output, including idle towers
 		// with no published queue. Only the normal privileged sources qualify.
 		for _, u := range f.Units {
@@ -252,20 +252,13 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				continue
 			}
 			set, ok := opt.Range(u)
-			if !ok {
+			if !ok || set.HasMover {
 				continue
 			}
 			base := QueuePrimitive{Unit: u.Slot, Selected: selected[u.Slot], Center: opt.Project(u.X, u.Y, u.Z)}
-			center := QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}
-			// 传感器环不看移动性：地面、飞行、移动中、飞行中都画。
-			out = appendSensorRings(out, base, center, set, opt)
-			if set.HasMover {
-				// 移动单位的武器环仍只从下方队列路径的 range 位出，免得重复。
-				continue
-			}
 			for slot, weapon := range set.Weapons {
 				if weapon.Enabled && weapon.Range != 0 {
-					out = appendWeaponRange(out, base, center, weapon.Range, slot, weapon.Name, opt)
+					out = appendWeaponRange(out, base, QueueWorldPoint{X: u.X, Y: u.Y, Z: u.Z}, weapon.Range, slot, weapon.Name, opt)
 				}
 			}
 		}
@@ -452,13 +445,13 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 		color  uint8
 	}{
 		{set.MinCloak, "min cloak", compactCloakColor},
-		{set.Sight, "sight", SightRingColor},
+		//{set.Sight, "sight", SightRingColor},
 		{set.Radar, "radar", RadarRingColor},
 		{set.Sonar, "sonar", SonarRingColor},
 		{set.RadarJam, "radar jam", RadarJamRingColor},
 		{set.SonarJam, "sonar jam", SonarJamRingColor},
 		{set.BuildDistance, "build", BuildRingColor},
-		{set.Maneuver, "maneuver", ManeuverRingColor},
+		//{set.Maneuver, "maneuver", ManeuverRingColor},
 		{set.KamikazeDistance, "kamikaze", KamikazeRingColor},
 		//{set.AttackRunLength, "attack runlength", AttackRunRingColor},
 	}

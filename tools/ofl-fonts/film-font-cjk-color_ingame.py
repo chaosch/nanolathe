@@ -1,29 +1,16 @@
 #!/usr/bin/env python3
-"""Bake the in-game CJK glyph atlases (tiny, small, normal).
-
-Characters come from the Chinese locale tree: every .tdf/.txt/.json under it is
-walked recursively, so unit names, weapon names, feature text and the UI catalog
-end up in one set. Each glyph is rasterized already baseline-aligned inside its
-cell; the renderer pastes the whole frame and never computes a baseline.
-
-Two outputs are written, byte-identical:
-  1. the Chinese locale folder, which the game prefers at runtime;
-  2. internal/film/assets, the copy embedded in every build.
-Either one failing to write aborts the run.
-
-Environment:
-  FILM_CJK_INPUT  language folder to read and to write into.
-Usage:
-  python film-font-cjk-ingame
-"""
-import json
+import hashlib
 import math
 import os
+import json
 import sys
+import unicodedata
 from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
 
-from PIL import Image, ImageDraw, ImageFont
-
+# ==========================================
+# 1. 强制写死的配置 (输入输出)
+# ==========================================
 def default_locales_dir():
     """Locales root; the XDG layout is used on every platform, like the settings file."""
     xdg = os.environ.get("XDG_DATA_HOME")
@@ -44,205 +31,315 @@ OUT_DIRS = (LANG_DIR, INTERNAL_ASSETS)
 INPUT_SUFFIXES = (".tdf", ".txt", ".json")
 SKIP_STEM_SUFFIX = "-cjk"          # our own outputs, never feed them back
 
+LANGUAGE = "chinese"
 WIDTH = 2048
 TARGET_COLOR = (195, 195, 155)
 OUTLINE_COLOR = (0, 0, 0)
-SHADOW_STRENGTH = 160
-SHADOW_START = 0.3
+
+WEN_QUAN12=r"WenQuanYi.Bitmap.Song.12px.ttf"
+WEN_QUAN13=r"WenQuanYi.Bitmap.Song.13px.ttf"
+WEN_QUAN14=r"WenQuanYi.Bitmap.Song.14px.ttf"
+WEN_QUAN15=r"WenQuanYi.Bitmap.Song.14px.ttf"
+WEN_QUAN16=r"WenQuanYi.Bitmap.Song.16px.ttf"
+
+OLD_FACE = {}
+NEW_FACE = {
+    "tiny":   {"em": 12, "weight": 800, "scale": 1, "fontFile": PIXEL_FONT_12, "variable": False, "mode": "mask",   "border": 0, "color": None},
+    "small":  {"em": 12, "weight": 800, "scale": 1, "fontFile": PIXEL_FONT_12, "variable": False, "mode": "brush", "border": 1, "color": TARGET_COLOR},
+    "normal": {"em": 16, "weight": 800, "scale": 1, "fontFile": PIXEL_FONT_16, "variable": False, "mode": "render",  "border": 1, "color": TARGET_COLOR},
+}
+ALL_FACE = {}
+ALL_FACE.update(OLD_FACE)
+ALL_FACE.update(NEW_FACE)
 
 EXTRA = "简体中文界面ABCDEFGHIJKLMNOPQRSTUVWXYabcdefghijklmnopqrstuvwxyz0123456789"
 
-# mode: "mask" = pure white coverage, "brush" = flat colour, "render" = shaded
-FACES = {
-    "tiny":   {"em": 12, "font": PIXEL_FONT_12, "mode": "mask",   "border": 0, "color": None},
-    "small":  {"em": 12, "font": PIXEL_FONT_12, "mode": "brush",  "border": 1, "color": TARGET_COLOR},
-    "normal": {"em": 16, "font": PIXEL_FONT_16, "mode": "render", "border": 1, "color": TARGET_COLOR},
-}
+PALETTE = [
+    (251, 251, 215), (229, 223, 189), (195, 195, 155), (171, 171, 131),
+    (147, 147, 111), (119, 119, 87), (99, 99, 67), (83, 83, 51),
+    (67, 67, 35), (51, 51, 23), (35, 35, 15), (27, 27, 7),
+    (23, 23, 7), (19, 19, 0), (15, 15, 0), (11, 11, 0)
+]
 
-
-def read_texts(path):
-    """Everything one file contributes to the character set."""
-    try:
-        if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return "".join(v for v in data.values() if isinstance(v, str))
-        return path.read_text(encoding="utf-8", errors="replace")
-    except Exception as e:
-        print(f"[WARN] skip {path}: {e}", file=sys.stderr)
-        return ""
-
+# ==========================================
+# 全局调节参数
+# ==========================================
+DARKEN = 1
+SHADOW_STRENGTH = 160
+SHADOW_START = 0.3
+BASELINE_RAISE = 1
 
 def wanted():
-    if not LANG_DIR.is_dir():
-        print(f"ERROR: language folder not found: {LANG_DIR}", file=sys.stderr)
-        print("Set FILM_CJK_INPUT to the folder that holds chinese.json.", file=sys.stderr)
-        sys.exit(1)
-
     chars = set(EXTRA)
     for code in range(0x20, 0x7F):
         chars.add(chr(code))
 
-    files = 0
-    for path in sorted(LANG_DIR.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in INPUT_SUFFIXES:
-            continue
-        if path.stem.endswith(SKIP_STEM_SUFFIX):
-            continue
-        chars.update(read_texts(path))
-        files += 1
-
-    # Replacement characters from undecodable bytes would become tofu boxes.
-    out = sorted(c for c in chars if ord(c) >= 0x20 and c not in "{}" and c != "\ufffd")
-    print(f"input={LANG_DIR} files={files} chars={len(out)}")
-    return out
+    file_list = []
+    if LANG_DIR.is_dir():
+        # rglob walks the whole tree: the locale folder keeps subfolders, and
+        # iterdir used to read the top level only, which shrank the character set.
+        for fp in sorted(LANG_DIR.rglob("*")):
+            if not fp.is_file() or fp.suffix.lower() not in INPUT_SUFFIXES:
+                continue
+            if fp.stem.endswith(SKIP_STEM_SUFFIX):
+                continue
+            file_list.append(fp)
 
 
-def load_face(path, size):
-    return ImageFont.truetype(str(path), size)
+    if not file_list:
+        print(f"[WARN] No {INPUT_SUFFIXES} sources in {LANG_DIR}; ASCII only")
+    else:
+        for fp in file_list:
+            print(f"[READ] {fp.name}")
+            try:
+                if fp.suffix.lower() == ".json":
+                    data = json.loads(fp.read_text(encoding="utf-8"))
+                    for text in data.values():
+                        chars.update(text)
+                else:
+                    raw = fp.read_text(encoding="utf-8")
+                    chars.update(raw)
+            except Exception as e:
+                print(f"[ERROR] Failed to read {fp.name}: {e}")
+    return sorted(c for c in chars if ord(c) >= 0x20 and c not in "{}")
 
+def load_face(source, weight, size, variable=False):
+    font = ImageFont.truetype(source, size)
+    if not variable:
+        return font
+    try:
+        axes = font.get_variation_axes()
+        if not axes:
+            print(f"[WARN] {os.path.basename(source)} 标记为 variable 但未发现设计轴，忽略 weight={weight}")
+            return font
+        axis_tags = [a.get("tag") for a in axes]
+        if "wght" in axis_tags:
+            values = []
+            for a in axes:
+                if a.get("tag") == "wght":
+                    values.append(weight)
+                else:
+                    values.append(a.get("default", a.get("min", 0)))
+            font.set_variation_by_axes(values)
+        else:
+            print(f"[WARN] {os.path.basename(source)} 无可用的 wght 轴，忽略 weight={weight}")
+    except Exception as e:
+        print(f"[WARN] 设置可变轴失败 {os.path.basename(source)}: {e}")
+    return font
 
-def render_mask(char, font, w, h):
-    """Pure white coverage, thresholded so the edge stays hard."""
-    base = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(base).text((0, 0), char, font=font, fill=255, anchor="lt")
+def render_mask_glyph(char, font, w, h):
+    cell_w = w
+    cell_h = h
+    base = Image.new('L', (cell_w, cell_h), 0)
+    d = ImageDraw.Draw(base)
+    d.text((0, 0), char, font=font, fill=255, anchor="lt")
     base = base.point(lambda p: 255 if p > 128 else 0)
-    res = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    px_res, px_base = res.load(), base.load()
-    for y in range(h):
-        for x in range(w):
+    res = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
+    px_res = res.load()
+    px_base = base.load()
+    for y in range(cell_h):
+        for x in range(cell_w):
             if px_base[x, y] == 255:
                 px_res[x, y] = (255, 255, 255, 255)
     return res
 
-
-def render_cell(char, font, w, h, border, mode, color, target_x, target_y):
-    """Draw one glyph into its cell with the black outline baked in."""
-    base = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(base).text((target_x, target_y), char, font=font, fill=255, anchor="lt")
+def render_styled_glyph1(char, font, w, h, border, mode, color):
+    pad = max(1, border) if border > 0 else 2
+    cell_w = w + pad * 2
+    cell_h = h + pad * 2
+    base = Image.new('L', (cell_w, cell_h), 0)
+    d = ImageDraw.Draw(base)
+    d.text((pad, pad), char, font=font, fill=255, anchor="lt")
     base = base.point(lambda p: 255 if p > 128 else 0)
-
-    res = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    res = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
     if border > 0:
-        # Four-way hard pixel outline: diagonals would weld strokes together.
-        outline = Image.new("L", (w, h), 0)
-        px_out, px_base = outline.load(), base.load()
-        dirs = ((-1, 0), (1, 0), (0, -1), (0, 1))
-        for y in range(h):
-            for x in range(w):
-                if px_base[x, y] != 255:
-                    continue
-                for dx, dy in dirs:
-                    nx, ny = x + dx, y + dy
-                    if 0 <= nx < w and 0 <= ny < h:
-                        px_out[nx, ny] = 255
-        edge = Image.new("RGBA", (w, h), (*OUTLINE_COLOR, 255))
-        res.paste(edge, (0, 0), outline)
-
-    if mode == "render":
-        # Brightest at the cell centre, falling off towards the top and bottom.
-        grad = Image.new("L", (w, h), 0)
-        px_grad = grad.load()
-        center_y, max_dist_y = h / 2.0, h / 2.0 or 1
-        for y in range(h):
-            norm = abs(y - center_y) / max_dist_y
-            ratio = 0.0 if norm <= SHADOW_START else (norm - SHADOW_START) / (1.0 - SHADOW_START)
-            px_grad_row = max(0, min(255, 255 - int(ratio * SHADOW_STRENGTH)))
-            for x in range(w):
-                px_grad[x, y] = px_grad_row
-        base_color = color or TARGET_COLOR
-        layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        px_layer, px_base = layer.load(), base.load()
-        for y in range(h):
-            for x in range(w):
-                if px_base[x, y] != 255:
-                    continue
-                k = px_grad[x, y] / 255.0
-                px_layer[x, y] = (int(base_color[0] * k), int(base_color[1] * k), int(base_color[2] * k), 255)
-        res.alpha_composite(layer)
+        outline = Image.new('L', (cell_w, cell_h), 0)
+        px_out = outline.load()
+        px_base = base.load()
+        dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if px_base[x, y] == 255:
+                    for dx, dy in dirs:
+                        nx = x + dx
+                        ny = y + dy
+                        if 0 <= nx < cell_w and 0 <= ny < cell_h:
+                            px_out[nx, ny] = 255
+        edge_layer = Image.new('RGBA', (cell_w, cell_h), (*OUTLINE_COLOR, 255))
+        res.paste(edge_layer, (0, 0), outline)
+    if mode == "brush":
+        color_layer = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
+        px_color = color_layer.load()
+        px_base = base.load()
+        use_color = color if color else (255, 255, 255)
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if px_base[x, y] == 255:
+                    px_color[x, y] = (*use_color, 255)
+        res.alpha_composite(color_layer)
         return res
-
-    use_color = color if (mode == "brush" and color) else (255, 255, 255)
-    if mode == "mask":
-        use_color = (255, 255, 255)
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    px_layer, px_base = layer.load(), base.load()
-    for y in range(h):
-        for x in range(w):
-            if px_base[x, y] == 255:
-                px_layer[x, y] = (*use_color, 255)
-    res.alpha_composite(layer)
+    if mode == "render":
+        grad = Image.new('L', (cell_w, cell_h), 0)
+        center_y = cell_h / 2.0
+        max_dist_y = cell_h / 2.0
+        if max_dist_y == 0: max_dist_y = 1
+        px_grad = grad.load()
+        for y in range(cell_h):
+            dist = abs(y - center_y)
+            norm_dist = dist / max_dist_y
+            if norm_dist <= SHADOW_START:
+                shadow_ratio = 0.0
+            else:
+                shadow_ratio = (norm_dist - SHADOW_START) / (1.0 - SHADOW_START)
+            val = 255 - int(shadow_ratio * SHADOW_STRENGTH)
+            val = max(0, min(255, val))
+            for x in range(cell_w):
+                px_grad[x, y] = val
+        blur = 1.2 if w <= 14 else 0.6
+        grad = grad.filter(ImageFilter.GaussianBlur(1.2))
+        base_color = color if color else PALETTE[0]
+        color_layer = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
+        px_color = color_layer.load()
+        px_grad = grad.load()
+        px_base = base.load()
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if px_base[x, y] == 255:
+                    brightness = px_grad[x, y] / 255.0
+                    r = int(base_color[0] * brightness)
+                    g = int(base_color[1] * brightness)
+                    b = int(base_color[2] * brightness)
+                    px_color[x, y] = (r, g, b, 255)
+        res.alpha_composite(color_layer)
+        return res
     return res
 
+def render_styled_glyph(char, font, w, h, border, mode, color):
+    pad = max(1, border) if border > 0 else 2
+    cell_w = w + pad * 2
+    cell_h = h + pad * 2
+    base = Image.new('L', (cell_w, cell_h), 0)
+    d = ImageDraw.Draw(base)
+    d.text((pad, pad), char, font=font, fill=255, anchor="lt")
+    base = base.point(lambda p: 255 if p > 128 else 0)
+    res = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
+    if border > 0:
+        outline = Image.new('L', (cell_w, cell_h), 0)
+        px_out = outline.load()
+        px_base = base.load()
+        dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if px_base[x, y] == 255:
+                    for dx, dy in dirs:
+                        nx = x + dx
+                        ny = y + dy
+                        if 0 <= nx < cell_w and 0 <= ny < cell_h:
+                            px_out[nx, ny] = 255
+        edge_layer = Image.new('RGBA', (cell_w, cell_h), (*OUTLINE_COLOR, 255))
+        res.paste(edge_layer, (0, 0), outline)
+    if mode == "brush":
+        color_layer = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
+        px_color = color_layer.load()
+        px_base = base.load()
+        use_color = color if color else (255, 255, 255)
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if px_base[x, y] == 255:
+                    px_color[x, y] = (*use_color, 255)
+        res.alpha_composite(color_layer)
+        return res
+    if mode == "render":
+        grad = Image.new('L', (cell_w, cell_h), 0)
+        center_y = cell_h / 2.0
+        max_dist_y = cell_h / 2.0
+        if max_dist_y == 0: max_dist_y = 1
+        px_grad = grad.load()
+        for y in range(cell_h):
+            dist = abs(y - center_y)
+            norm_dist = dist / max_dist_y
+            if norm_dist <= SHADOW_START:
+                shadow_ratio = 0.0
+            else:
+                shadow_ratio = (norm_dist - SHADOW_START) / (1.0 - SHADOW_START)
+            val = 255 - int(shadow_ratio * SHADOW_STRENGTH)
+            val = max(0, min(255, val))
+            for x in range(cell_w):
+                px_grad[x, y] = val
+        blur = 1.2 if w <= 14 else 0.6
+        grad = grad.filter(ImageFilter.GaussianBlur(blur))
+        base_color = color if color else PALETTE[0]
+        color_layer = Image.new('RGBA', (cell_w, cell_h), (0, 0, 0, 0))
+        px_color = color_layer.load()
+        px_grad = grad.load()
+        px_base = base.load()
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if px_base[x, y] == 255:
+                    brightness = px_grad[x, y] / 255.0
+                    r = int(base_color[0] * brightness)
+                    g = int(base_color[1] * brightness)
+                    b = int(base_color[2] * brightness)
+                    px_color[x, y] = (r, g, b, 255)
+        res.alpha_composite(color_layer)
+        return res
+    return res
 
-def write_outputs(name, atlas, payload):
-    """Write the pair into every target; any failure aborts the run."""
-    failures = []
-    for out_dir in OUT_DIRS:
-        png_path = out_dir / f"{name}-cjk.png"
-        json_path = out_dir / f"{name}-cjk.json"
-        try:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            atlas.save(png_path, optimize=True)
-            with open(json_path, "w", encoding="utf-8", newline="\n") as meta:
-                meta.write(payload)
-            if png_path.stat().st_size == 0 or json_path.stat().st_size == 0:
-                failures.append(f"{out_dir}: wrote an empty file")
-        except OSError as e:
-            failures.append(f"{out_dir}: {e}")
-    if failures:
-        print("ERROR: output failed", file=sys.stderr)
-        for failure in failures:
-            print(f"  {failure}", file=sys.stderr)
-        sys.exit(1)
+def build(chars, name, target_em, weight, scale, fontFile, variable, mode, border, color):
+    CAP = 180
+    real_em = target_em if target_em >= 6 else 6
+    font = load_face(fontFile, weight, real_em, variable)
 
-
-def build(chars, name, em, font_path, mode, border, color):
-    cap = 180
-    if not font_path.exists():
-        print(f"ERROR: font not found: {font_path}", file=sys.stderr)
-        sys.exit(1)
-
-    font = load_face(font_path, max(6, em))
-
-    # Baseline-anchored boxes: negative top is above the baseline, positive
-    # bottom below it. Every glyph is measured against the same baseline, so
-    # the cell keeps one baseline row for hanzi, caps, x-height and descenders.
-    boxes = {}
+    glyph_bbox_info = {}
     for char in chars:
         try:
-            l, t, r, b = font.getbbox(char, anchor="ls")
+            bbox = font.getbbox(char, anchor="ls")
+            l, t, r, b = bbox
+            if r - l <= 0 and char != " ":
+                continue
+            glyph_bbox_info[char] = (l, t, r, b)
         except Exception:
             continue
-        if r - l <= 0 and char != " ":
-            continue
-        boxes[char] = (l, t, r, b)
 
-    max_ascent = max(abs(t) for _, t, _, _ in boxes.values())
-    max_descent = max(abs(b) for _, _, _, b in boxes.values())
+    max_ascent = 0
+    max_descent = 0
+    for char, (l, t, r, b) in glyph_bbox_info.items():
+        max_ascent = max(max_ascent, abs(t))
+        max_descent = max(max_descent, abs(b))
+
     cell_height = int(math.ceil(max_ascent + max_descent))
     cell_baseline = int(math.ceil(max_ascent))
-    pad = 0 if mode == "mask" else max(2, border)
+
+    if mode == "mask":
+        pad = 0
+    else:
+        pad = max(2, border)
 
     rows, glyphs = [], {}
     x, y = 0, 0
     row_height = cell_height + pad * 2
-    spacing = 2
+    SPACING = 2
 
     for char in chars:
-        if char not in boxes:
+        if char not in glyph_bbox_info:
             continue
-        left, top, right, bottom = boxes[char]
+        left, top, right, bottom = glyph_bbox_info[char]
 
+        # 真实像素宽度
         ink_width = right - left
         if ink_width <= 0:
             ink_width = int(math.ceil(font.getlength(char)))
 
+        # ========== 这里改掉：不再硬编码small的6/12，全部按墨迹宽度 ==========
         width = int(math.ceil(ink_width)) + pad
+        advance = width
         height = cell_height + pad * 2
 
-        if x + width + spacing > WIDTH:
-            x, y = 0, y + row_height + spacing
+        if x + width + SPACING > WIDTH:
+            x = 0
+            y += row_height + SPACING
 
+        # 绘制坐标：不再做small专属居中，统一原有计算
         target_x = -left + pad
         target_y = cell_baseline - abs(top) + pad
 
@@ -250,34 +347,126 @@ def build(chars, name, em, font_path, mode, border, color):
             x=x, y=y, w=width, h=height,
             left=0,
             top=0,
-            advance=width,
-            scale=1,
+            advance=advance,
+            scale=scale
         )
-        rows.append((char, x, y, width, height, target_x, target_y))
-        x += width + spacing
 
-    atlas_height = y + row_height + spacing
-    atlas = Image.new("RGBA", (WIDTH, atlas_height), (0, 0, 0, 0))
+        rows.append((char, x, y, width, height, target_x, target_y))
+        x += width + SPACING
+
+    # 3. 绘制 PNG
+    atlas_h = y + row_height + SPACING
+    atlas = Image.new("RGBA", (WIDTH, atlas_h), (0, 0, 0, 0))
 
     for char, px, py, w, h, target_x, target_y in rows:
+        char_img = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+
         if mode == "mask":
-            atlas.paste(render_mask(char, font, w, h), (px, py))
+            draw = ImageDraw.Draw(char_img)
+            draw.text((target_x, target_y), char, font=font, fill=(255, 255, 255, 255), anchor="lt")
+            px_res = char_img.load()
+            for j in range(h):
+                for i in range(w):
+                    if px_res[i, j][3] > 128:
+                        px_res[i, j] = (255, 255, 255, 255)
+                    else:
+                        px_res[i, j] = (0, 0, 0, 0)
+            atlas.paste(char_img, (px, py), char_img)
         else:
-            atlas.paste(render_cell(char, font, w, h, border, mode, color, target_x, target_y), (px, py))
+            # small 模式
+            base = Image.new('L', (w, h), 0)
+            d = ImageDraw.Draw(base)
+            d.text((target_x, target_y), char, font=font, fill=255, anchor="lt")
+            base = base.point(lambda p: 255 if p > 128 else 0)
+            res = Image.new('RGBA', (w, h), (0, 0, 0, 0))
 
-    payload = json.dumps({"cap": cap, "glyphs": glyphs},
-                         separators=(",", ":"), ensure_ascii=False) + "\n"
-    write_outputs(name, atlas, payload)
-    print(f"{name}-cjk atlas={atlas.size} cell={cell_height + pad * 2} "
-          f"baseline={cell_baseline + pad} glyphs={len(glyphs)}")
+            if border > 0:
+                outline = Image.new('L', (w, h), 0)
+                px_out = outline.load()
+                px_base = base.load()
+                dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                for yy in range(h):
+                    for xx in range(w):
+                        if px_base[xx, yy] == 255:
+                            for dx, dy in dirs:
+                                nx = xx + dx
+                                ny = yy + dy
+                                if 0 <= nx < w and 0 <= ny < h:
+                                    px_out[nx, ny] = 255
+                edge_layer = Image.new('RGBA', (w, h), (*OUTLINE_COLOR, 255))
+                res.paste(edge_layer, (0, 0), outline)
 
+            if mode == "render":
+                grad = Image.new('L', (w, h), 0)
+                center_y = h / 2.0
+                max_dist_y = h / 2.0
+                if max_dist_y == 0: max_dist_y = 1
+                px_grad = grad.load()
+                for yy in range(h):
+                    dist = abs(yy - center_y)
+                    norm_dist = dist / max_dist_y
+                    if norm_dist <= SHADOW_START:
+                        shadow_ratio = 0.0
+                    else:
+                        shadow_ratio = (norm_dist - SHADOW_START) / (1.0 - SHADOW_START)
+                    val = 255 - int(shadow_ratio * SHADOW_STRENGTH)
+                    val = max(0, min(255, val))
+                    for xx in range(w):
+                        px_grad[xx, yy] = val
+                blur = 1.2 if w <= 14 else 0.6
+                grad = grad.filter(ImageFilter.GaussianBlur(blur))
+                base_color = color if color else PALETTE[0]
+                color_layer = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+                px_color = color_layer.load()
+                px_grad = grad.load()
+                px_base = base.load()
+                for yy in range(h):
+                    for xx in range(w):
+                        if px_base[xx, yy] == 255:
+                            brightness = px_grad[xx, yy] / 255.0
+                            r = int(base_color[0] * brightness)
+                            g = int(base_color[1] * brightness)
+                            b = int(base_color[2] * brightness)
+                            px_color[xx, yy] = (r, g, b, 255)
+                res.alpha_composite(color_layer)
+            elif mode == "brush":
+                use_color = color if color else (255, 255, 255)
+                color_layer = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+                px_color = color_layer.load()
+                px_base = base.load()
+                for yy in range(h):
+                    for xx in range(w):
+                        if px_base[xx, yy] == 255:
+                            px_color[xx, yy] = (*use_color, 255)
+                res.alpha_composite(color_layer)
 
-def main():
-    chars = wanted()
-    for name, cfg in FACES.items():
-        build(chars, name, cfg["em"], cfg["font"], cfg["mode"], cfg["border"], cfg["color"])
-    print("output -> " + ", ".join(str(d) for d in OUT_DIRS))
+            atlas.paste(res, (px, py), res)
+
+    for out_dir in OUT_DIRS:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_png = out_dir / f"{name}-cjk.png"
+        out_json = out_dir / f"{name}-cjk.json"
+        atlas.save(out_png, optimize=True)
+        with open(out_json, "w", encoding="utf-8", newline="\n") as meta:
+            meta.write(json.dumps(
+                {"cap": CAP, "glyphs": glyphs},
+                separators=(",", ":"), ensure_ascii=False
+            ) + "\n")
+        print(f"[WRITE] {out_png}")
+
+    print(f"{name}-cjk: real_em={real_em}, cell_h={cell_height + pad*2} (with pad={pad})")
 
 
 if __name__ == "__main__":
-    main()
+    if not LANG_DIR.is_dir():
+        sys.exit(f"[ERROR] locale folder not found: {LANG_DIR} (set FILM_CJK_INPUT to override)")
+    for out_dir in OUT_DIRS:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    chars = wanted()
+    print(f"Found {len(chars)} unique characters to render.")
+    for face_name, cfg in ALL_FACE.items():
+        build(
+            chars, face_name, cfg["em"], cfg["weight"], cfg["scale"],
+            cfg["fontFile"], cfg.get("variable", False), cfg["mode"], cfg["border"], cfg["color"]
+        )
+    print("Done!")

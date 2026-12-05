@@ -1686,18 +1686,3 @@ func (b *battleSession) overBattleViewport(x, y int32) bool {
 	return x > left && x < b.cam.ViewW &&
 		y >= top && y < b.cam.ViewH-bottom
 }
-
-func (b *battleSession) selectSensorUnits(additive bool) {
-	if b == nil || b.cat == nil {
-		return
-	}
-	b.commitSelection(b.ownSelectableHandles(func(v frame.UnitView) bool {
-		d, ok := b.cat.Unit(v.DefName)
-		if !ok || d == nil {
-			return false
-		}
-		return d.RadarDistance != 0 || d.RadarDistanceJam != 0 ||
-			d.SonarDistance != 0 || d.SonarDistanceJam != 0
-	}), additive)
-	b.disarmPlacement()
-}
