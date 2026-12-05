@@ -940,11 +940,11 @@ func appendSensorRings(out []QueuePrimitive, base QueuePrimitive, center QueueWo
 		//{set.Sight, "sight", SightRingColor, 7},
 	}
 	for _, r := range rings {
-		// A sensor radius narrower than the unit's own sight radius adds no
-		// information: the sight disc already covers everything that ring would
-		// enclose, so it is dropped for every unit whatever picked it
-		// (user-requested rule). An unreported sight radius leaves the radii
-		// alone instead of hiding them.
+		// A sensor radius no wider than the unit's own sight radius adds no
+		// information: everything that ring would enclose is already visible,
+		// so it is dropped for every unit whatever picked it, equal radii
+		// included (user-requested rule). An unreported sight radius leaves the
+		// radii alone instead of hiding them.
 		if r.radius <= 0 || (set.Sight > 0 && r.radius <= set.Sight) {
 			continue
 		}

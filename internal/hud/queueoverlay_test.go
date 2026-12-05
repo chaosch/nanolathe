@@ -1150,11 +1150,11 @@ func TestSensorRingsNarrowerThanSightAreDropped(t *testing.T) {
 		opt.Range = func(frame.UnitView) (RangeSet, bool) {
 			return RangeSet{Sight: 60, Radar: 40, RadarJam: 70, Sonar: 60, SonarJam: 30}, true
 		}
-		// radar 40 and sonar jam 30 fall inside the 60 sight disc; sonar 60
-		// touches it and radar jam 70 reaches past it, so those two stay in
-		// their authored order.
-		if got := labels(f); !reflect.DeepEqual(got, []string{"radar jam", "sonar"}) {
-			t.Fatalf("%s unit labels %v, want radar jam then sonar", source.name, got)
+		// radar 40 and sonar jam 30 fall inside the 60 sight radius, and sonar
+		// 60 is equal to it: all three are already visible and draw nothing.
+		// Only radar jam 70 reaches past the sight radius and stays.
+		if got := labels(f); !reflect.DeepEqual(got, []string{"radar jam"}) {
+			t.Fatalf("%s unit labels %v, want radar jam alone", source.name, got)
 		}
 		// An unreported sight radius must not hide the rings.
 		opt.Range = func(frame.UnitView) (RangeSet, bool) {
