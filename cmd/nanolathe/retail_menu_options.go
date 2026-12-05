@@ -1598,6 +1598,8 @@ func applyVisualOptions(cl *client.Client, d settings.Display) {
 	cl.SetFeatureShadows(d.FeatureShadows != 0)
 	cl.SetShadowOptions(d.Shadows != 0, d.VehicleShadows != 0, d.Shading != 0)
 	cl.SetDitheredFog(d.DitheredFogEnabled())
+	cl.SetFogMemory(d.FogMemory != 0)
+	cl.SetFogMemoryTier(d.FogMemoryWindow)
 	cl.SetGlow(d.Glow != 0)
 	cl.SetGlowStrength(d.GlowStrength)
 }

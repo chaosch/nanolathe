@@ -727,6 +727,7 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 	win := c.worldWindow()
 	camZ := c.cam.Z
 	viewer := cur.ViewingPlayer
+	c.fogNow = cur.Tick
 	// The carrier lists are built over every published unit, not only the
 	// bucketed ones: a child rides its carrier's admission and is presented
 	// with it even when its own row falls outside the window
@@ -741,7 +742,13 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 		// Fog masks their pixels later; testing an unsheared ground anchor
 		// here hides visible hulls at the edge of sight [03 §3.2][03 §3.3].
 		if !unitVisibleForFrame(cur, *u, viewer) {
-			continue
+			if !c.fogMemoryBuilding(*u, viewer, cur.Tick) {
+				continue
+			}
+		} else {
+			// Structures the viewer can see now become fog memory for the
+			// frames after its sight leaves them.
+			c.noteFogSeenBuilding(*u, viewer, cur.Tick)
 		}
 		row := unitBucketRow(u.Z, camZ)
 		if row < 0 || row >= win.bucketRows {

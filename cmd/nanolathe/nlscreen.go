@@ -357,11 +357,13 @@ func (s *nlScreen) finishHide() {
 // snapshot reads the shell's live preferences into a draft.
 func (s *nlScreen) snapshot(g *gameShell) nlDraft {
 	d := nlDraft{
-		gameplay:     g.gameplay.Normalize(),
-		pres:         g.presentation,
-		glow:         g.display.Glow,
-		glowStrength: g.display.GlowStrength,
-		shadows:      g.display.Shadows, vehicleShadows: g.display.VehicleShadows,
+		gameplay:        g.gameplay.Normalize(),
+		pres:            g.presentation,
+		glow:            g.display.Glow,
+		glowStrength:    g.display.GlowStrength,
+		fogMemory:       g.display.FogMemory,
+		fogMemoryWindow: g.display.FogMemoryWindow,
+		shadows:         g.display.Shadows, vehicleShadows: g.display.VehicleShadows,
 		mutators:      g.opts.Mutators,
 		unitLimit:     g.savedUnitLimit,
 		fullscreen:    g.fullscreen,
@@ -602,6 +604,10 @@ func (s *nlScreen) applyDraft(g *gameShell, draft nlDraft, touched map[string]bo
 	g.setPresentation(p)
 	if g.display.Glow != next.glow || g.display.GlowStrength != next.glowStrength {
 		g.display.Glow, g.display.GlowStrength = next.glow, next.glowStrength
+		g.applyRetailVisualOptions(clPtr)
+	}
+	if g.display.FogMemory != next.fogMemory || g.display.FogMemoryWindow != next.fogMemoryWindow {
+		g.display.FogMemory, g.display.FogMemoryWindow = next.fogMemory, next.fogMemoryWindow
 		g.applyRetailVisualOptions(clPtr)
 	}
 	g.switchAlt = next.switchAlt

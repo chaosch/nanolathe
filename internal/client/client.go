@@ -482,6 +482,23 @@ type Client struct {
 	fogLoaded   bool
 	fogLoadErr  error
 	ditheredFog bool // options byte bit6 0x40 DitheredFog [03 §3.3]
+	// fogSeenBuildings is this view's memory of enemy structures it has seen
+	// at least once. The sensor pass clears the simulation's seen bit every
+	// tick (visibility pass 1), so the frame can never answer "was this ever
+	// seen" and the latch has to live here. Presentation-only; it never
+	// writes simulation state [I6].
+	fogSeenBuildings map[fogBuildingKey]uint32
+	// fogNow is the committed tick the last drawn frame carried, so a snapshot
+	// can age the latch without the caller supplying one.
+	fogNow uint32
+	// fogMemory draws remembered structures; the Graphics page and the .ghosts
+	// command write it. Latching continues while it is off, so switching it
+	// back on shows whatever is still inside the window.
+	fogMemory bool
+	// fogMemoryTier indexes the bounded window a ghost stays painted, written
+	// by the Graphics page. The client resolves it through
+	// FogMemoryWindowTicks, so the tick counts live in one table.
+	fogMemoryTier int
 	// antiAlias is options word bit1 0x02 Anti_Alias. It gates the structure
 	// composition supersample and, with it, retail's red/purple building
 	// fringe [R-REN-03A §6][R-REN-03A §7].
@@ -665,6 +682,9 @@ func New(opts Options) (*Client, error) {
 		blastRingStrength:   100,
 		// Every Enhanced effect is on until the player turns it off (§30).
 		effects: drawlist.AllEffects(),
+		// Fog memory of explored structures is on until the player turns it off;
+		// it only draws what the player has already seen.
+		fogMemory: true,
 		// Restore-defaults sets the Shading bit, so shading is on unless the
 		// player turns it off [R-RND-02A]; the bulk shadow key sets its three
 		// bits together [03 §5.3].
@@ -1135,6 +1155,34 @@ func (c *Client) SetModelTextureRegistry(registry *ModelTextureRegistry) {
 // hi==15 draws a checker and hi 1..14 uses patterned Gray GAF drawing; when
 // clear, both use their plain forms. The lo/Black family is always plain.
 func (c *Client) SetDitheredFog(v bool) { c.ditheredFog = v }
+
+// SetFogMemory toggles the remembered-structure ghosts in explored fog.
+// Presentation-only: the latch keeps recording while it is off.
+func (c *Client) SetFogMemory(v bool) {
+	if c != nil {
+		c.fogMemory = v
+	}
+}
+
+// FogMemory reports the remembered-structure ghost switch.
+func (c *Client) FogMemory() bool { return c != nil && c.fogMemory }
+
+// SetFogMemoryTier picks the bounded window a remembered structure stays
+// painted; the tiers are the Graphics page's, resolved by
+// FogMemoryWindowTicks. Presentation-only, like the switch itself.
+func (c *Client) SetFogMemoryTier(tier int) {
+	if c != nil {
+		c.fogMemoryTier = tier
+	}
+}
+
+// FogMemoryTier reports the remembered-structure window tier.
+func (c *Client) FogMemoryTier() int {
+	if c == nil {
+		return 0
+	}
+	return c.fogMemoryTier
+}
 
 // SetAntiAlias selects the Anti_Alias display option, which makes structures
 // compose through the 2x supersample and ALP downscale [R-REN-03A §6].

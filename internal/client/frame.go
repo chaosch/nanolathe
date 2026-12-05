@@ -86,6 +86,128 @@ func unitVisibleForFrame(frame *frame.Frame, u frame.UnitView, viewer uint8) boo
 	return SnapshotVisible(frame, u, viewer)
 }
 
+// fogBuildingKey identifies one enemy structure across frames. pool.Handle is
+// a bare 16-bit slot index with no generation, so the owner and definition ride
+// the key: a recycled slot that now holds a different building must not inherit
+// the earlier one's memory.
+type fogBuildingKey struct {
+	slot  uint16
+	owner uint8
+	defID uint16
+}
+
+// fogMemoryTickRate is the simulation's fixed 30 Hz, the unit the windows are
+// written in. It is repeated here so the presentation layer imports no gameplay
+// package for one number.
+const fogMemoryTickRate uint32 = 30
+
+// fogMemoryWindows are the tiers the Graphics page offers, in ticks: a minute,
+// ten minutes, an hour, and forever (0). The client stores only the tier and
+// resolves the window, so a save never carries a tick count that a rebalance
+// would have to reinterpret.
+var fogMemoryWindows = [...]uint32{
+	60 * fogMemoryTickRate,
+	10 * 60 * fogMemoryTickRate,
+	60 * 60 * fogMemoryTickRate,
+	0,
+}
+
+// FogMemoryWindowTicks resolves a Graphics-page tier to ticks; 0 means the
+// structure stays painted until the battle ends. An out-of-range tier falls
+// back to the first window rather than to forever.
+func FogMemoryWindowTicks(tier int) uint32 {
+	if tier < 0 || tier >= len(fogMemoryWindows) {
+		return fogMemoryWindows[0]
+	}
+	return fogMemoryWindows[tier]
+}
+
+// noteFogSeenBuilding latches an enemy structure the viewer is looking at this
+// frame. The caller invokes it only for units that passed unitVisibleForFrame.
+// The latch is presentation-only because the sensor pass clears SeenBit every
+// tick: nothing in the frame survives the sight leaving.
+func (c *Client) noteFogSeenBuilding(u frame.UnitView, viewer uint8, tick uint32) {
+	if c == nil || !u.IsBuilding || u.Owner == viewer || u.Cloaked || u.DefID == 0 {
+		return
+	}
+	if c.fogSeenBuildings == nil {
+		c.fogSeenBuildings = make(map[fogBuildingKey]uint32, 64)
+	}
+	// A recycled slot can only match when it holds the same definition for the
+	// same owner, so the latch stays flat in practice; the cap is a guard for a
+	// pathologically long battle rather than an eviction policy.
+	if len(c.fogSeenBuildings) > 65536 {
+		c.fogSeenBuildings = make(map[fogBuildingKey]uint32, 64)
+	}
+	c.fogSeenBuildings[fogBuildingKey{uint16(u.Slot), u.Owner, u.DefID}] = tick
+}
+
+// fogMemoryBuilding reports whether an enemy structure the painter would
+// otherwise cull stays on screen as fog memory: it was seen on an earlier
+// frame and the viewer's sight has left it. The fog composite runs after the
+// world strips, so the explored gray covers the structure's pixels and yields
+// the retail ghost look [03 §3.3]. Mobile units are deliberately never
+// remembered: a remembered tank would paint a stale position the player cannot
+// tell from live contact.
+func (c *Client) fogMemoryBuilding(u frame.UnitView, viewer uint8, tick uint32) bool {
+	if c == nil || !c.fogMemory || c.fogSeenBuildings == nil || !u.IsBuilding || u.Owner == viewer || u.Cloaked {
+		return false
+	}
+	seen, ok := c.fogSeenBuildings[fogBuildingKey{uint16(u.Slot), u.Owner, u.DefID}]
+	if !ok {
+		return false
+	}
+	window := FogMemoryWindowTicks(c.fogMemoryTier)
+	if window == 0 {
+		return true
+	}
+	// uint32 subtraction keeps the window correct across a tick wrap.
+	return tick-seen <= window
+}
+
+// FogMemoryEntry is one remembered structure crossing the save boundary: the
+// pool slot, its owner, its definition index and the tick the viewer last saw
+// it. Presentation state only; the simulation never reads it.
+type FogMemoryEntry struct {
+	Slot  uint16
+	Owner uint8
+	DefID uint16
+	Tick  uint32
+}
+
+// FogMemorySnapshot returns the remembered structures still inside their
+// window for the save sidecar. Everything older than the window is dropped
+// here, so a save never carries ghosts the next frame would not draw.
+func (c *Client) FogMemorySnapshot() []FogMemoryEntry {
+	if c == nil || len(c.fogSeenBuildings) == 0 {
+		return nil
+	}
+	out := make([]FogMemoryEntry, 0, len(c.fogSeenBuildings))
+	window := FogMemoryWindowTicks(c.fogMemoryTier)
+	for key, seen := range c.fogSeenBuildings {
+		if window != 0 && c.fogNow-seen > window {
+			continue
+		}
+		out = append(out, FogMemoryEntry{Slot: key.slot, Owner: key.owner, DefID: key.defID, Tick: seen})
+	}
+	return out
+}
+
+// RestoreFogMemory installs a sidecar's remembered structures. Their ticks are
+// absolute and the simulation resumes its own counter, so a load keeps counting
+// the same window the save left open.
+func (c *Client) RestoreFogMemory(entries []FogMemoryEntry) {
+	if c == nil || len(entries) == 0 {
+		return
+	}
+	if c.fogSeenBuildings == nil {
+		c.fogSeenBuildings = make(map[fogBuildingKey]uint32, len(entries))
+	}
+	for _, e := range entries {
+		c.fogSeenBuildings[fogBuildingKey{e.Slot, e.Owner, e.DefID}] = e.Tick
+	}
+}
+
 // Frame draws one frame from the currently committed tick; it never mutates
 // simulation state and never interpolates between publications (I6).
 //

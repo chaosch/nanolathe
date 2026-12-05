@@ -68,6 +68,16 @@ func (g *gameShell) saveSidecar() save.Sidecar {
 	out := session.SaveSidecar(sess)
 	if g.battle != nil {
 		out.SurvivalBest = g.battle.recordSurvivalBest()
+		// Fog memory is the view's own record of enemy structures it has seen;
+		// the simulation never reads it, and a build without it draws no ghost.
+		if g.battle.cl != nil {
+			if entries := g.battle.cl.FogMemorySnapshot(); len(entries) != 0 {
+				out.FogMemory = make([]save.SidecarFogEntry, 0, len(entries))
+				for _, e := range entries {
+					out.FogMemory = append(out.FogMemory, save.SidecarFogEntry{Slot: e.Slot, Owner: e.Owner, DefID: e.DefID, Tick: e.Tick})
+				}
+			}
+		}
 	}
 	out.UnitLimit = g.configuredUnitLimit()
 	if g.cs != nil {

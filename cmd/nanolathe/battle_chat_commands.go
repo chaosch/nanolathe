@@ -86,6 +86,8 @@ func (b *battleSession) saveDirectChatSetting(change func(*settings.Settings)) {
 		s.Display.Shading = boolInt(shading)
 		s.Display.Glow = boolInt(b.cl.Glow())
 		s.Display.DitheredFog = boolInt(b.cl.DitheredFog())
+		s.Display.FogMemory = boolInt(b.cl.FogMemory())
+		s.Display.FogMemoryWindow = b.cl.FogMemoryTier()
 		// The Enhanced effect switches and strengths are live client values in
 		// a direct battle too, so the write-all captures them beside the
 		// display bits (DESIGN_GPU_RENDERER §30). Renderer and FPS stay as
@@ -532,6 +534,21 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 		// retail counterpart (docs/DESIGN_GPU_RENDERER.md §30). They mirror the
 		// options page's rows and persist in the presentation block.
 		b.toggleEffectChatSetting(strings.ToLower(words[0]))
+	case "ghosts":
+		// Fog memory of enemy structures, a Nanolathe command with no retail
+		// counterpart. Persisted like the display bits so the choice survives
+		// the session.
+		if b.cl == nil {
+			return
+		}
+		value := !b.cl.FogMemory()
+		b.cl.SetFogMemory(value)
+		if b.shell != nil {
+			b.shell.display.FogMemory = boolInt(value)
+			b.shell.saveSettings()
+		} else {
+			b.saveDirectChatSetting(func(s *settings.Settings) { s.Display.FogMemory = boolInt(value) })
+		}
 	case "dither":
 		if b.cl == nil {
 			return

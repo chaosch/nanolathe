@@ -234,7 +234,27 @@ type Sidecar struct {
 	// carries what its load needs beyond the other records. Its presence
 	// makes the file schema 6.
 	OnlineReplay *SidecarOnlineReplay `json:"onlineReplay,omitempty"`
+	// FogMemory is the view's own memory of enemy structures it had seen, so a
+	// load keeps the fog ghosts the sight left behind. Like alliedSight it
+	// leaves the schema alone: a build that does not know it loads the same
+	// battle and simply draws no ghost, which is presentation rather than a
+	// misread simulation.
+	FogMemory []SidecarFogEntry `json:"fogMemory,omitempty"`
 }
+
+// SidecarFogEntry is one remembered enemy structure: the pool slot, its owner,
+// its definition index and the tick the viewer last saw it. Presentation state
+// only; the simulation never reads it.
+type SidecarFogEntry struct {
+	Slot  uint16 `json:"slot"`
+	Owner uint8  `json:"owner"`
+	DefID uint16 `json:"def"`
+	Tick  uint32 `json:"tick"`
+}
+
+// fogMemoryMaxEntries bounds the record: a battle remembers enemy structures
+// only, so a longer table is a corrupt or hostile file, not a bigger map.
+const fogMemoryMaxEntries = 4096
 
 // SidecarPath is the sidecar file of the bank at bankPath.
 func SidecarPath(bankPath string) string { return bankPath + SidecarSuffix }
@@ -356,6 +376,9 @@ func ReadSidecar(bankPath string) (Sidecar, bool, error) {
 	}
 	if err := validateSurvivalSidecar(s); err != nil {
 		return Sidecar{}, false, sidecarError(path, err.Error())
+	}
+	if len(s.FogMemory) > fogMemoryMaxEntries {
+		return Sidecar{}, false, sidecarError(path, fmt.Sprintf("fog memory has %d entries, the limit is %d", len(s.FogMemory), fogMemoryMaxEntries))
 	}
 	switch {
 	case s.Schema == SidecarSchema && present.Restrictions != nil:

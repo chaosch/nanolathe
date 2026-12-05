@@ -29,6 +29,8 @@ type nlDraft struct {
 	pres                    settings.Presentation
 	glow                    int
 	glowStrength            int
+	fogMemory               int
+	fogMemoryWindow         int
 	shadows, vehicleShadows int
 	mutators                content.Mutators
 	unitLimit               int
@@ -653,6 +655,37 @@ func (s *nlScreen) graphicsCards() []nlCard {
 			},
 			scene: func(*nlDraft, int) string { return "armor" },
 			demo:  "fullscreen",
+		},
+		{
+			key: "fogmemory", label: "Fog memory", pics: []string{"armrad", "armarad"}, kind: nlStepper,
+			steps: []string{"OFF", "1 min", "10 min", "1 hour", "Forever"},
+			get: func(d *nlDraft) int {
+				if d.fogMemory == 0 {
+					return 0
+				}
+				return d.fogMemoryWindow + 1
+			},
+			set: func(d *nlDraft, v int) {
+				if v == 0 {
+					d.fogMemory = 0
+					return
+				}
+				d.fogMemory, d.fogMemoryWindow = 1, v-1
+			},
+			desc: func(d *nlDraft, v int) string {
+				switch v {
+				case 0:
+					return "Enemy structures vanish from explored fog as soon as your sight leaves them."
+				case 2:
+					return "Ghosts you have seen fade ten minutes after your sight leaves."
+				case 3:
+					return "Ghosts you have seen fade an hour after your sight leaves."
+				case 4:
+					return "Ghosts stay until the battle ends. Still presentation only."
+				}
+				return "Ghosts you have seen fade a minute after your sight leaves."
+			},
+			scene: func(*nlDraft, int) string { return "closeup" },
 		},
 	}
 }

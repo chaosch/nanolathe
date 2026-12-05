@@ -463,6 +463,16 @@ func (g *gameShell) loadRetailSavePath(path string) error {
 	}
 	g.commitBattleCandidate(battle)
 	clPtr.PrepareBattlePresentation()
+	// Fog memory rides the sidecar as presentation state: the load restores the
+	// structures the previous session had seen, and a sidecar without the record
+	// (or one written by an older build) simply starts with no ghosts.
+	if hasSidecar && len(sidecar.FogMemory) != 0 {
+		entries := make([]client.FogMemoryEntry, 0, len(sidecar.FogMemory))
+		for _, e := range sidecar.FogMemory {
+			entries = append(entries, client.FogMemoryEntry{Slot: e.Slot, Owner: e.Owner, DefID: e.DefID, Tick: e.Tick})
+		}
+		clPtr.RestoreFogMemory(entries)
+	}
 	battle.beginBattleArrival(g.opts, clPtr, true)
 	g.postLoadWarnings(selection.warnings)
 	return nil

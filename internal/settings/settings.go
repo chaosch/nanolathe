@@ -88,6 +88,15 @@ const (
 	// DefaultGlow is the Enhanced glow layer switch, a Nanolathe option with no
 	// retail bit: on until the player turns it off (DESIGN_GPU_RENDERER §19).
 	DefaultGlow = 1
+	// DefaultFogMemory keeps fog memory on: the feature only shows structures
+	// the player has already earned by seeing them.
+	DefaultFogMemory = 1
+	// DefaultFogMemoryWindow is the fog memory tier: 0 a minute, 1 ten minutes,
+	// 2 an hour, 3 forever. A minute keeps the ghost close to the short window
+	// the feature started with.
+	DefaultFogMemoryWindow = 0
+	// MaxFogMemoryWindow is the last valid tier, so Normalize has one bound.
+	MaxFogMemoryWindow = 3
 	// DefaultGlowStrength and MaxGlowStrength bound the glow layer's strength,
 	// a percentage of the tuned halo: 100 is the default look, 0 draws no glow
 	// and 200 is the most the preference stores (DESIGN_GPU_RENDERER §19.4).
@@ -1151,23 +1160,36 @@ type Display struct {
 	// Gamma retains the signed command integer; the slider writes 0..20.
 	// Load alone maps 10 to 12 [07 R-FE-01 §11][07 R-CAM-01 §6].
 	Gamma int `json:"gamma"`
+	// FogMemory keeps enemy structures the player has already seen painted in
+	// explored fog after sight leaves them, for a bounded window. A Nanolathe
+	// presentation option with no retail bit: it never changes the simulation,
+	// and what it draws is presentation state only. A file that omits it keeps
+	// the default, because the loader decodes over the defaults.
+	FogMemory int `json:"fogMemory"`
+	// FogMemoryWindow is the fog memory tier rather than a duration, so the
+	// tick table can be retuned without rewriting stored settings. Like
+	// FogMemory it is a Nanolathe presentation option: nothing in the
+	// simulation reads it.
+	FogMemoryWindow int `json:"fogMemoryWindow"`
 }
 
 // DefaultDisplay is the block the startup reader installs when nothing is
 // stored [02 R-KEYS-01 §5].
 func DefaultDisplay() Display {
 	return Display{
-		Width:          DefaultDisplaymodeWidth,
-		Height:         DefaultDisplaymodeHeight,
-		AntiAlias:      DefaultAntiAlias,
-		Shadows:        DefaultShadows,
-		FeatureShadows: DefaultFeatureShadows,
-		VehicleShadows: DefaultVehicleShadows,
-		Shading:        DefaultShading,
-		DitheredFog:    DefaultDitheredFog,
-		Glow:           DefaultGlow,
-		GlowStrength:   DefaultGlowStrength,
-		Gamma:          DefaultGamma,
+		Width:           DefaultDisplaymodeWidth,
+		Height:          DefaultDisplaymodeHeight,
+		AntiAlias:       DefaultAntiAlias,
+		Shadows:         DefaultShadows,
+		FeatureShadows:  DefaultFeatureShadows,
+		VehicleShadows:  DefaultVehicleShadows,
+		Shading:         DefaultShading,
+		DitheredFog:     DefaultDitheredFog,
+		Glow:            DefaultGlow,
+		GlowStrength:    DefaultGlowStrength,
+		Gamma:           DefaultGamma,
+		FogMemory:       DefaultFogMemory,
+		FogMemoryWindow: DefaultFogMemoryWindow,
 	}
 }
 
@@ -1190,6 +1212,10 @@ func (d *Display) Normalize() {
 		}
 	}
 	d.DitheredFog &= 1
+	d.FogMemory &= 1
+	if d.FogMemoryWindow < 0 || d.FogMemoryWindow > MaxFogMemoryWindow {
+		d.FogMemoryWindow = DefaultFogMemoryWindow
+	}
 	if d.Glow < 0 {
 		d.Glow = DefaultGlow
 	}

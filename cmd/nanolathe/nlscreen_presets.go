@@ -41,7 +41,7 @@ func nlGraphicsPaths() []string {
 		"arrival", "placementWeaponRanges", "weaponGlowStrength", "explosionGlowStrength", "nanoGlowStrength", "shadowSoftness"} {
 		out = append(out, "presentation."+k)
 	}
-	return append(out, "display.glow", "display.glowStrength")
+	return append(out, "display.glow", "display.glowStrength", "display.fogMemory", "display.fogMemoryWindow")
 }
 
 // nlControlsPaths are every other mod-scoped setting: keys, mouse, selection
