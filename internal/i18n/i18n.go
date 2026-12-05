@@ -70,6 +70,89 @@ type catalog struct {
 
 var current atomic.Pointer[catalog]
 
+// overlays extends the shipped catalog with rows authored in loose content
+// (the help table). They live outside the catalog because a rebuild on a
+// language switch would otherwise drop them; every rebuild replays the set
+// that belongs to the language being loaded.
+var overlays struct {
+	sync.Mutex
+	entries map[string]map[string]string
+}
+
+// SetOverlays merges runtime rows into a language's catalog. They accumulate
+// across the mod passes the way content rows do, so a later mod adds its rows
+// instead of replacing the earlier ones. The shipped catalog on disk is never
+// touched: these rows live only as long as this load does.
+func SetOverlays(code string, entries map[string]string) {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if code == "" || code == English || len(entries) == 0 {
+		return
+	}
+	overlays.Lock()
+	if overlays.entries == nil {
+		overlays.entries = make(map[string]map[string]string)
+	}
+	merged := overlays.entries[code]
+	if merged == nil {
+		merged = make(map[string]string, len(entries))
+		overlays.entries[code] = merged
+	}
+	for k, v := range entries {
+		merged[k] = v
+	}
+	snap := merged
+	overlays.Unlock()
+
+	// A language already selected must see the rows at once, without waiting
+	// for the next SetLanguage.
+	if c := current.Load(); c != nil && c.language == code {
+		current.Store(extend(c, snap))
+	}
+}
+
+// ClearOverlays drops a language's runtime rows and, when that language is
+// selected, reloads the shipped catalog so the removed rows stop answering.
+func ClearOverlays(code string) {
+	code = strings.ToLower(strings.TrimSpace(code))
+	overlays.Lock()
+	delete(overlays.entries, code)
+	overlays.Unlock()
+
+	if c := current.Load(); c != nil && c.language == code {
+		if rebuilt, err := load(code); err == nil {
+			current.Store(rebuilt)
+		}
+	}
+}
+
+func overlayFor(code string) map[string]string {
+	overlays.Lock()
+	defer overlays.Unlock()
+	return overlays.entries[code]
+}
+
+// extend returns a catalog with the overlay rows added. The given catalog is
+// left untouched: exact is read without a lock, so it is never written in
+// place. Overlay rows are whole sentences, never patterns.
+func extend(c *catalog, entries map[string]string) *catalog {
+	if len(entries) == 0 {
+		return c
+	}
+	extended := &catalog{
+		language: c.language,
+		exact:    make(map[string]string, len(c.exact)+len(entries)),
+		patterns: c.patterns,
+		cache:    make(map[string]string),
+	}
+	for k, v := range c.exact {
+		extended.exact[k] = v
+	}
+	for k, v := range entries {
+		extended.exact[k] = v
+	}
+	return extended
+}
+
 // SetLanguage selects the language T translates into. English, an empty
 // code, or a code with no catalog selects no translation; the error reports
 // a catalog that would not load.
@@ -87,7 +170,7 @@ func SetLanguage(code string) error {
 		current.Store(nil)
 		return err
 	}
-	current.Store(c)
+	current.Store(extend(c, overlayFor(code)))
 	return nil
 }
 

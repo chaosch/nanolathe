@@ -455,12 +455,14 @@ func (p *TranslationPack) loadAllForLang(lang string) {
 	p.loadCampaignsAndMissions(lang, "ota")
 	p.loadWeapons(lang, "ota")
 	p.loadFeatureTranslations(lang, "ota")
+	p.loadHelpTranslations(lang, "ota")
 
 	if p.modeName != "" && p.modeName != "ota" {
 		p.loadUnits(lang, p.modeName)
 		p.loadCampaignsAndMissions(lang, p.modeName)
 		p.loadWeapons(lang, p.modeName)
 		p.loadFeatureTranslations(lang, p.modeName)
+		p.loadHelpTranslations(lang, p.modeName)
 	}
 	lp.Full = true
 }
@@ -814,6 +816,23 @@ func (p *TranslationPack) loadWeapons(lang, modName string) {
 // The map is keyed by CanonicalKey so GetFeature matches the catalog string;
 // features that share an authored description collapse into one entry, which
 // is the intended behaviour (the retail file does the same).
+// loadHelpTranslations hands one mod's loose help table to the i18n package,
+// which owns the in-memory catalog the painter looks captions up in. The rows
+// are merged there only; no catalog file is rewritten, and the key column of
+// the authored table never reaches a lookup because the table this reads is
+// already the translated one (section = source phrase, Translation = wording).
+func (p *TranslationPack) loadHelpTranslations(lang, modName string) {
+	path := filepath.Join(lang, "loose", "translation", "mods", modName, "help.tdf")
+	count, err := i18n.LoadHelpTable(p.transFS, path, lang)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[Translation] %v\n", err)
+		return
+	}
+	if count > 0 {
+		fmt.Printf("[Translation]   - [%s] 载入 Help 翻译 %d 项 (%s)\n", lang, count, path)
+	}
+}
+
 func (p *TranslationPack) loadFeatureTranslations(lang, modName string) {
 	path := filepath.Join(lang, "loose", "translation/mods", modName, "features.tdf")
 	data, err := p.transFS.ReadFileLimit(path, 4<<20)
