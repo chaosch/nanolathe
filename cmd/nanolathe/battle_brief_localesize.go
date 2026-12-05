@@ -143,7 +143,6 @@ func measureCJk(text string) int {
 		if b == 0x0A || b == 0x00 { // 0x0A terminates advance; NUL also terminates [02 §7]
 			break
 		}
-		g := face.Glyphs[string(b)]
 		g, ok := face.Glyphs[string(b)]
 		if !ok {
 			width += 6 // matches the rasterizer's missing-glyph advance
@@ -153,6 +152,16 @@ func measureCJk(text string) int {
 	}
 	return width
 }
+
+func briefCJKFontHeight() uint8 {
+	face := film.TextFaceInGame("tiny")
+	g, ok := face.Glyphs["国"]
+	if !ok {
+		return 12
+	}
+	return uint8(g.H)
+}
+
 func briefingLayLineForCJK(raw string, measure func(string) int, open *bool, budget int) briefingTextLine {
 	var out []byte
 	var runs []briefingTextRun

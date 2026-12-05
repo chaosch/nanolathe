@@ -109,6 +109,9 @@ func (g *gameShell) installBriefingTextRegion() {
 	if i := window.GadgetIndex("TextRegion"); i >= 0 {
 		g.briefingFont = g.windowGadgetFont(g.briefingPanel, window.Gadgets[i])
 		rect := window.PlacedRect(i)
+		if i18n.I18nLanguageNeedCJK() {
+			g.briefingFont.Height = briefCJKFontHeight()
+		}
 		g.briefing.SetTextRegion(g.briefing.text, int(rect.W), int(rect.H), g.briefingTextHeight(), g.briefingTextWidth)
 	}
 }
@@ -675,6 +678,9 @@ func (g *gameShell) drawBriefingLine(c *client.Client, text string, x, y int, co
 	}
 	if g != nil && g.briefingFont != nil {
 		width, _ := c.Size()
+		if i18n.I18nLanguageNeedCJK() {
+			g.briefingFont.Height = briefCJKFontHeight()
+		}
 		c.UITextWidth(g.briefingFont, text, x, y, width-x, color)
 		return
 	}
