@@ -128,10 +128,17 @@ type Units struct {
 	// fifty units. Alloc and Free are the only writers of alive/defID, and each
 	// sets or clears both together, so the maintained count is exactly the
 	// scan's answer.
-	used   int
-	limit  int                          // per-player unit limit [05 R-SHARE-01 §7]
-	slices [10]struct{ start, end int } // inclusive per-player bounds [P0-16 §3.1]
-	sliced bool
+	used int
+	// highWater is the highest slot index ever allocated on this pool. Script
+	// port 70 publishes it as the handle ceiling so a script's scan over
+	// handles stops at slots that can exist instead of walking every slot the
+	// configured unit limit reserves. Free never lowers it: a reused lowest-
+	// free slot keeps the pool's live handles below this bound, and lowering
+	// would force the next scan to grow again.
+	highWater int
+	limit     int                          // per-player unit limit [05 R-SHARE-01 §7]
+	slices    [10]struct{ start, end int } // inclusive per-player bounds [P0-16 §3.1]
+	sliced    bool
 }
 
 // NewUnitsSliced creates a sliced retail pool for a session per-player unit
@@ -182,6 +189,7 @@ func (p *Units) InitSlicedWithOrder(limit int, order PlayerPermutation) error {
 	p.alive = make([]bool, total)
 	p.defID = make([]uint16, total)
 	p.used = 0
+	p.highWater = 0
 	p.slotIndex = make([]uint16, total)
 	for i := 0; i < total; i++ {
 		p.slotIndex[i] = uint16(i) // slot index stamped at init, retained after free [P0-16 §3.4]
@@ -319,6 +327,9 @@ func (p *Units) AllocForPlayerWithDef(player int, defID uint16, limitEnabled boo
 			p.alive[i] = true
 			p.defID[i] = defID
 			p.used++
+			if i > p.highWater {
+				p.highWater = i
+			}
 			return Handle(i), true
 		}
 	}
@@ -355,6 +366,9 @@ func (p *Units) AllocForcedWithDef(player int, defID uint16, forced Handle, limi
 	p.alive[idx] = true
 	p.defID[idx] = defID
 	p.used++
+	if idx > p.highWater {
+		p.highWater = idx
+	}
 	return forced, true
 }
 
@@ -418,6 +432,17 @@ func (p *Units) Used() int {
 		return 0
 	}
 	return p.used
+}
+
+// HighestUsed reports the highest slot index ever allocated, or zero when no
+// slot has been allocated yet. It is maintained by the allocators, not a scan.
+// Restored battles reach it through AllocForcedWithDef, so a save whose units
+// sit high in a player slice still publishes a ceiling that covers them.
+func (p *Units) HighestUsed() Handle {
+	if p == nil {
+		return 0
+	}
+	return Handle(p.highWater)
 }
 
 // TotalRecords returns the total record count including slot 0 [P0-16 §3.1].

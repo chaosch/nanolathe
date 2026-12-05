@@ -1120,6 +1120,15 @@ type World struct {
 	checkpointBinderSource vfs.FSOps
 }
 
+// HighestUsedHandle exposes the pool's highest ever allocated slot. Script
+// port 70 publishes this as its handle ceiling; see pool.Units.HighestUsed.
+func (w *World) HighestUsedHandle() pool.Handle {
+	if w == nil || w.pool == nil {
+		return 0
+	}
+	return w.pool.HighestUsed()
+}
+
 // NewSliced creates the unit world over a retail sliced pool sized from the
 // session per-player unit limit: physical cap = limit*10+1 records, sliced
 // per-player limit each [05 R-SHARE-01 §7] [P0-16 §3.1]. Stock ~2000-5001

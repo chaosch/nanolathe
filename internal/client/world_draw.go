@@ -2,6 +2,7 @@ package client
 
 import (
 	"slices"
+	"time"
 
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
@@ -445,6 +446,14 @@ func (b *worldBuckets) ordered() []worldDrawable {
 // immutable frame and writes the indexed surface; cursor conversion happens
 // outside this sequence [03 §1][I6].
 func (c *Client) drawCommittedFrame(cur *frame.Frame, ok bool) {
+	// Temporary instrumentation (NL_DRAWSTATS=1): one sample per recorded
+	// frame, reported once a second from draw_stats.go.
+	var frameStart time.Time
+	if drawStatsEnabled {
+		frameStart = time.Now()
+		drawStatsBeginFrame()
+		defer func() { drawStatsEndFrame(time.Since(frameStart)) }()
+	}
 	if c == nil || len(c.indexed) != c.width*c.height {
 		return
 	}
@@ -784,7 +793,21 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 	// indexed by unit (docs/DESIGN_GPU_RENDERER.md §13.9). It runs over the
 	// finished bucket order and writes nothing to the list, so the two
 	// sequential walks below are unchanged [03 R-RAST-01 §7][I1].
+	var stage1Start time.Time
+	if drawStatsEnabled {
+		drawStatsCur.bucketed += int64(len(b.items))
+		drawStatsCur.totalUnits += int64(len(cur.Units))
+		for i := range b.items {
+			if b.items[i].unit != nil {
+				drawStatsCur.windowUnits++
+			}
+		}
+		stage1Start = time.Now()
+	}
 	c.recordUnitGeometry(cur, win)
+	if drawStatsEnabled {
+		drawStatsCur.stage1 += time.Since(stage1Start)
+	}
 	//for _, d := range b.ordered() {
 	//	if !win.admitsPassARow(d.row) {
 	//		continue
@@ -806,6 +829,10 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 	screenW, screenH := c.recordExtent() // 如果拿不到用 c.width, c.height 也行
 	margin := int32(128)                 // 给大型机甲留个 128 像素的余量，防止刚出屏幕边缘一半就消失
 
+	var passAStart time.Time
+	if drawStatsEnabled {
+		passAStart = time.Now()
+	}
 	for _, d := range b.ordered() {
 		if !win.admitsPassARow(d.row) {
 			continue
@@ -816,6 +843,9 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 			// d.screenX 和 d.screenY 是单位在屏幕上的位置
 			if d.screenX < -margin || d.screenX > int32(screenW)+margin ||
 				d.screenY < -margin || d.screenY > int32(screenH)+margin {
+				if drawStatsEnabled {
+					drawStatsCur.culledMargin++
+				}
 				continue // 在屏幕外，直接跳过！绝对不生成模型，不调用 presentUnit
 			}
 
@@ -833,6 +863,9 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 			}
 			c.drawFeature(d.feature)
 		}
+	}
+	if drawStatsEnabled {
+		drawStatsCur.passA += time.Since(passAStart)
 	}
 }
 
@@ -875,6 +908,10 @@ func (c *Client) drawWorldPassB(cur *frame.Frame, ok bool) {
 	screenW, screenH := c.recordExtent()
 	margin := int32(128)
 
+	var passBStart time.Time
+	if drawStatsEnabled {
+		passBStart = time.Now()
+	}
 	for _, d := range c.worldBuckets.ordered() {
 		if d.unit == nil || d.unit.MoverMode == moverModeGrounded {
 			continue
@@ -883,10 +920,16 @@ func (c *Client) drawWorldPassB(cur *frame.Frame, ok bool) {
 		// 【核心修改】：屏幕外直接跳过
 		if d.screenX < -margin || d.screenX > int32(screenW)+margin ||
 			d.screenY < -margin || d.screenY > int32(screenH)+margin {
+			if drawStatsEnabled {
+				drawStatsCur.culledMargin++
+			}
 			continue
 		}
 
 		c.presentUnit(d)
+	}
+	if drawStatsEnabled {
+		drawStatsCur.passB += time.Since(passBStart)
 	}
 }
 
@@ -938,6 +981,9 @@ func isCarried(v frame.UnitView) bool {
 // the carrier check gates only the model [03 R-RAST-01 §7].
 func (c *Client) presentUnit(d worldDrawable) {
 	u := *d.unit
+	if drawStatsEnabled {
+		drawStatsCur.presented++
+	}
 	// The selected-unit footprint quad occupies this unit's own depth slot and
 	// precedes its model present, so the model draws over it; both passes run
 	// before the fog composite, so the quad is never fog-clipped
@@ -949,14 +995,23 @@ func (c *Client) presentUnit(d worldDrawable) {
 	// they replace both the model and its ground quad; the fade and classic
 	// presentation keep the ground selection cue (GPU design §18.4).
 	if c.strategicView() {
+		if drawStatsEnabled {
+			drawStatsCur.strategic++
+		}
 		return
 	}
 	if isCarried(u) || c.worldBuckets.isFactoryOccupant(d.index) {
+		if drawStatsEnabled {
+			drawStatsCur.culledOff++
+		}
 		return
 	}
 	if d.offView {
 		// Nothing of its model can reach the record extent; the executor
 		// would clip every pixel of it (unit_view_cull.go).
+		if drawStatsEnabled {
+			drawStatsCur.culledOff++
+		}
 		return
 	}
 	if u.Model == "" && c.modelForUnit(u) == nil {
@@ -971,6 +1026,13 @@ func (c *Client) presentUnit(d worldDrawable) {
 	// are appended here, in bucket order, exactly as they were
 	// [03 R-RAST-01 §7].
 	c.pendingPair = c.takeUnitGeometry(d.index, u)
+	if drawStatsEnabled {
+		drawStatsCur.modeled++
+		drawStatsCur.pieces += int64(len(u.Pieces))
+		if n := int64(len(u.Pieces)); n > drawStatsCur.maxPieces {
+			drawStatsCur.maxPieces = n
+		}
+	}
 	drawn := c.composeCarrier(u, d.screenX, d.screenY, c.attachedChildren(u.Slot))
 	c.pendingPair = nil
 	if drawn {

@@ -2,6 +2,7 @@ package gpurender
 
 import (
 	"image"
+	"sort"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/nanolathe-gg/nanolathe/internal/drawlist"
@@ -91,6 +92,9 @@ type modelGroupMergeLane struct {
 	keyOutput []float32
 	verts     []ebiten.Vertex
 	idx       []uint32
+	// order visits a wave's slots by the pair of pages they read, so the
+	// evaluation loop opens one pass per pair instead of one per slot.
+	order []int32
 }
 
 // mergeModelGroupsInto runs after every atlas page is ready, so the two members
@@ -211,12 +215,30 @@ func (r *Renderer) drawModelGroupWave(a *deviceAcct, wave []modelGroupSlot) {
 	}
 	m.opts.Blend = ebiten.BlendCopy
 	m.copy.Blend = ebiten.BlendCopy
+	// Order the slots by the page pair they read. A run of one pair is one
+	// pass, and a wave whose parents alternate between the pages otherwise
+	// opens a pass per slot: the frame's merges then cost a pass each, on each
+	// plane, for a box of a few thousand texels. Slots write disjoint scratch
+	// rectangles and read the pages as the wave found them, so only the
+	// evaluation order changes; the copy-back below keeps merge order, which
+	// decides the ties of equal depth.
+	m.order = m.order[:0]
+	for i := range wave {
+		m.order = append(m.order, int32(i))
+	}
+	sort.SliceStable(m.order, func(i, j int) bool {
+		a, b := &wave[m.order[i]], &wave[m.order[j]]
+		if a.parentPage != b.parentPage {
+			return a.parentPage < b.parentPage
+		}
+		return a.childPage < b.childPage
+	})
 	for plane, dst := range [2]*ebiten.Image{m.colour, m.key} {
 		m.keyOutput[0] = float32(plane)
 		m.verts, m.idx = m.verts[:0], m.idx[:0]
 		var parentPage, childPage int32
-		for i := range wave {
-			s := &wave[i]
+		for k := range m.order {
+			s := &wave[m.order[k]]
 			if plane == 1 && !s.key {
 				continue
 			}

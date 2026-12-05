@@ -148,6 +148,16 @@ func newFrameTrace(opts *FrameTraceOptions) (*frameTrace, error) {
 		return nil, err
 	}
 	if err := os.Mkdir(opts.Directory, 0o755); err != nil {
+		// A trace directory that already exists is the one way a run can look
+		// like it produced data and have produced none: the old rows stay
+		// behind untouched. Say which directory and how old its rows are.
+		abs, _ := filepath.Abs(opts.Directory)
+		if info, statErr := os.Stat(filepath.Join(abs, "frames.csv")); statErr == nil {
+			fmt.Fprintf(os.Stderr, "nanolathe: frame trace refused: %s already exists, frames.csv from %s; delete it or name a new directory\n",
+				abs, info.ModTime().Format("2006-01-02 15:04:05"))
+		} else {
+			fmt.Fprintf(os.Stderr, "nanolathe: frame trace refused: %s already exists; delete it or name a new directory\n", abs)
+		}
 		return nil, fmt.Errorf("nanolathe: create fresh frame trace directory: %w", err)
 	}
 	f, err := os.Create(filepath.Join(opts.Directory, "frames.csv"))
@@ -168,6 +178,14 @@ func newFrameTrace(opts *FrameTraceOptions) (*frameTrace, error) {
 			{Name: "/gc/heap/live:bytes"},
 		}}
 	fmt.Fprintln(t.w, "frame,upd_start,upd_end,steps,upd_bodies,draw_start,draw_end,due,hit,armed,sync,join1,join2,record,execute,blit,body,sim_wait,sim_batch,sim_joins,launch,passes,vertices,subjects,gc_cycles,alloc_bytes,gc_cpu_us,gc_pause_us,heap_live,x_prepare,x_model,x_place,x_replay,pre_us,released,battle,focused,refresh_us,cap_us,bodies,tick_prev,tick,tick16,cam16,cam_x100,cam_z100,atlas_uploads,atlas_union_kb,ptr_x,ptr_y,ptr_exits,ptr_enters,pace_lead,pace_held,composited,plan_us")
+	// Record the run's own parameters beside the rows: a trace is read days
+	// later against a binary and a settings file that have both moved since.
+	abs, _ := filepath.Abs(opts.Directory)
+	meta, _ := json.Marshal(opts.Metadata)
+	fmt.Fprintf(os.Stderr, "nanolathe: frame trace %s created %s seconds=%g profile_from=%g exec_seconds=%g flight=%t nano_glow_max=%q outline_min=%q face_min_area=%q drawstats=%q\n",
+		abs, time.Now().Format("2006-01-02 15:04:05"), opts.Seconds, opts.ProfileFrom, opts.ExecTraceSeconds, opts.Flight,
+		os.Getenv("NL_NANO_GLOW_MAX"), os.Getenv("NL_OUTLINE_MIN"), os.Getenv("NL_FACE_MIN_AREA"), os.Getenv("NL_DRAWSTATS"))
+	fmt.Fprintf(os.Stderr, "nanolathe: frame trace settings %s\n", meta)
 	return t, nil
 }
 
@@ -394,6 +412,9 @@ func (t *frameTrace) close() {
 		return
 	}
 	t.finished = true
+	// The row count is how a run proves the directory it reports is the one it
+	// wrote, rather than an earlier run's leftovers.
+	defer fmt.Fprintf(os.Stderr, "nanolathe: frame trace %s closed with %d rows\n", t.opts.Directory, t.rows)
 	if t.row.updStart != 0 || t.row.drawStart != 0 {
 		t.flushRow()
 	}

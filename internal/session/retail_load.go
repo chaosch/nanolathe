@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/internal/mission"
@@ -134,6 +135,15 @@ func LoadRetailSaveWithDeps(bank *save.Bank, deps RetailLoadDeps) (RetailLoadRes
 	}
 	if err := RestoreRetailBattleCore(stage); err != nil {
 		return RetailLoadResult{}, err
+	}
+	// A restored script thread resumes at its saved PC, so the handle ceiling
+	// the writing engine reported through script port 70 lives on in the thread
+	// stacks and is never re-read. Converge that exact stale word to the
+	// ceiling this session allocates; see clampRestoredHandleCeiling.
+	if preflight.Summary.HasMaxUnits && preflight.Summary.MaxUnits > 0 {
+		if clamped := clampRestoredHandleCeiling(stage.Session, preflight.Summary.MaxUnits*10); clamped > 0 && os.Getenv("NL_SIMSTATS") != "" {
+			fmt.Printf("[handle-ceiling] stale=%d clamped=%d words\n", preflight.Summary.MaxUnits*10, clamped)
+		}
 	}
 	// The battle-entry tail follows the restoration dispatcher, not the other
 	// way round: GUI, then the per-player phase primed once on the restored

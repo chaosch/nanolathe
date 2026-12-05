@@ -2,6 +2,8 @@ package gpurender
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/nanolathe-gg/nanolathe/internal/drawlist"
@@ -64,6 +66,22 @@ const modelOutlineMaxError = 1 << 23
 
 // planOutline records the append of every outline ring of g, in ring order,
 // and returns their range in the lane's ring list.
+// outlineMinTexels is the NL_OUTLINE_MIN gate: a ring whose 2x box covers fewer
+// texels than this draws nothing. Zero keeps every ring, which is the shipping
+// behaviour; the gate exists so a battle can be measured with the construction
+// rings off without editing the code.
+var outlineMinTexels = func() int64 {
+	v := os.Getenv("NL_OUTLINE_MIN")
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}()
+
 func (r *Renderer) planOutline(d *modelPlaceCtx, g *drawlist.ModelGeometry) (start, end int32) {
 	start = int32(len(d.outline))
 	for i := range g.Outline {
@@ -73,6 +91,15 @@ func (r *Renderer) planOutline(d *modelPlaceCtx, g *drawlist.ModelGeometry) (sta
 		// corners do.
 		if len(f.Vertices) < 3 {
 			continue
+		}
+		if outlineMinTexels > 0 {
+			x0, y0, x1, y1 := f.Vertices[0].X, f.Vertices[0].Y, f.Vertices[0].X, f.Vertices[0].Y
+			for _, c := range f.Vertices[1:] {
+				x0, y0, x1, y1 = min(x0, c.X), min(y0, c.Y), max(x1, c.X), max(y1, c.Y)
+			}
+			if 4*(int64(x1-x0+1))*(int64(y1-y0+1)) < outlineMinTexels {
+				continue
+			}
 		}
 		ring, ok := r.describeOutlineRing(d, g, f)
 		if !ok {

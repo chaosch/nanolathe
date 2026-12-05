@@ -153,6 +153,14 @@ type battleLighting struct {
 	colors               map[*formats.GAFFrame][3]float32
 	nano                 [battleLightLimit]nanoLightCluster
 	nanoCount            int
+	// nanoParticles is the admitted spray particles this frame and nanoStride
+	// the sampling step the glow layer takes over them. A mass construction
+	// frame admits a hundred thousand two-pixel particles, and a glow quad
+	// each is four vertices and a fill: the stride holds the count inside
+	// nanoGlowQuadBudget without changing what the particles themselves draw.
+	nanoParticles int
+	nanoStride    int
+	nanoPhase     int
 	// groundOffset is the ground family's strength for this frame's gather
 	// less one (§19.4), so the zero value is the default; add folds it into
 	// each source's terrain-only fade.

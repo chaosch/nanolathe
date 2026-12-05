@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"image"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -1229,6 +1231,10 @@ func (r *Renderer) appendSoloFace(d *modelPlaceCtx, f *drawlist.ModelFace, slot 
 		d.stats.DirectCulled++
 		return
 	}
+	if d.capture == nil && faceMinArea2 > 0 && area < faceMinArea2 {
+		d.stats.DirectCulled++
+		return
+	}
 	// A textured face keeps the linear texel path, clamped to its own authored
 	// bounds, because a transparent texel is a hole in the finished image and so
 	// a hole in its shadow.
@@ -1277,6 +1283,26 @@ func (r *Renderer) appendDirectFace(d *modelPlaceCtx, f *drawlist.ModelFace, slo
 // texture's part. mode is the face's Custom0 lane and entry the subject's
 // verdict entry. A ring whose signed area is not positive is a back face or
 // degenerate and is culled, as the slot stage's triangulator culled it.
+// faceMinArea2 is the NL_FACE_MIN_AREA gate in doubled texels: a face whose
+// doubled signed area falls under it covers less than the given square pixels
+// and draws nothing. A battle with three thousand units on screen is tens of
+// thousands of faces, most of them smaller than a pixel at that zoom, and each
+// one costs four vertices on two page planes: the gate drops the ones no
+// display can resolve. Zero keeps every face, which is the shipping behaviour,
+// and the retained store never bakes a gate into a cached body, so a subject
+// that later fills the screen comes back whole.
+var faceMinArea2 = func() int64 {
+	v := os.Getenv("NL_FACE_MIN_AREA")
+	if v == "" {
+		return 0
+	}
+	a, err := strconv.ParseFloat(v, 64)
+	if err != nil || a <= 0 {
+		return 0
+	}
+	return int64(a * 2)
+}()
+
 func (r *Renderer) appendFaceCore(d *modelPlaceCtx, f *drawlist.ModelFace, tex modelFaceTex, ox, oy, s float32, mode, entry int, run *modelDirectRun) {
 	n := len(f.Vertices)
 	if n < 3 {

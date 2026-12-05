@@ -55,7 +55,9 @@ func TestCommunityScriptPorts(t *testing.T) {
 	}{
 		{32, 0, 700},
 		{69, 0, 1},
-		{70, 0, 30},
+		// Port 70 publishes the highest slot ever allocated, not the pool's
+		// 10*limit reservation: the fixture reserves 1..30 and allocates 4 and 7.
+		{70, 0, 7},
 		{71, 0, int32(uint16(reading.Handle))},
 		{72, int32(target.Handle), 1},
 		{73, int32(target.Handle), 50},
@@ -68,6 +70,32 @@ func TestCommunityScriptPorts(t *testing.T) {
 	}
 	if got := rules.ReadScriptPort(s, reading, 76, [4]int32{}); got != 0 {
 		t.Fatalf("unadopted port 76 = %d, want zero", got)
+	}
+}
+
+// Port 70's ceiling follows the highest slot ever allocated so a script's
+// per-handle scan covers every live handle without walking the empty tail the
+// configured unit limit reserves. Free must not lower it, because the next
+// allocation can reuse the same slot and the ceiling has to still cover it.
+func TestCommunityScriptPort70FollowsHighestAllocatedSlot(t *testing.T) {
+	s, reading, target := newScriptPortFixture(t)
+	rules := s.scriptPortRules()
+	ceiling := func() int32 { return rules.ReadScriptPort(s, reading, 70, [4]int32{}) }
+	want := int32(max(uint16(reading.Handle), uint16(target.Handle)))
+	if got := ceiling(); got != want {
+		t.Fatalf("port 70 = %d, want highest allocated slot %d", got, want)
+	}
+	// A retired but not yet reused slice keeps the ceiling: no live handle sits
+	// above it and nothing has shrunk the pool.
+	s.Units.FinalizeDeath(reading.Handle, 1)
+	if got := ceiling(); got != want {
+		t.Fatalf("port 70 after free = %d, want %d", got, want)
+	}
+	// A session whose pool has allocated nothing yet keeps the retail
+	// reservation: there is no allocated slot to publish.
+	empty := &Session{Skirmish: SkirmishConfig{UnitLimit: 3}}
+	if got := scriptHandleCeiling(empty); got != 30 {
+		t.Fatalf("port 70 without an allocation = %d, want fallback 30", got)
 	}
 }
 

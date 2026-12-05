@@ -50,8 +50,8 @@ func (r *Renderer) glowHaloPacket(x0, y0, x1, y1 int, high, lx0, ly0, lx1, ly1, 
 	q.custom = [4][4]float32{{lx0, ly0, r2, glowOpHalo}, {lx1, ly0, r2, glowOpHalo}, {lx0, ly1, r2, glowOpHalo}, {lx1, ly1, r2, glowOpHalo}}
 	return q
 }
-func (r *Renderer) glowNanoPacket(f drawlist.Fill) glowPacket {
+func (r *Renderer) glowNanoPacket(f drawlist.Fill, gainScale float32) glowPacket {
 	pad := drawlist.NanoGlowPad * nanoScale(f)
 	s := &r.sched
-	return glowRect(s.txx(max(float32(f.Rect.X)-pad, 0)), s.txy(max(float32(f.Rect.Y)-pad, 0)), s.txx(min(float32(f.Rect.X+f.Rect.W)+pad, float32(r.clipW()))), s.txy(min(float32(f.Rect.Y+f.Rect.H)+pad, float32(r.clipH()))), 0, 0, 0, 0, [4]float32{float32(f.Index), nanoGlowGain * glowGain * r.nanoFamilyScale(), 0, 0}, [4]float32{})
+	return glowRect(s.txx(max(float32(f.Rect.X)-pad, 0)), s.txy(max(float32(f.Rect.Y)-pad, 0)), s.txx(min(float32(f.Rect.X+f.Rect.W)+pad, float32(r.clipW()))), s.txy(min(float32(f.Rect.Y+f.Rect.H)+pad, float32(r.clipH()))), 0, 0, 0, 0, [4]float32{float32(f.Index), nanoGlowGain * glowGain * r.nanoFamilyScale() * gainScale, 0, 0}, [4]float32{})
 }

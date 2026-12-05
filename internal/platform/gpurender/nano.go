@@ -1,6 +1,9 @@
 package gpurender
 
 import (
+	"os"
+	"strconv"
+
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/nanolathe-gg/nanolathe/internal/drawlist"
 )
@@ -27,6 +30,29 @@ type nanoLightCluster struct {
 	count int
 }
 
+// nanoGlowQuadBudget caps the glow quads a frame's spray appends. Every admitted
+// particle used to append one (glowNano), so a mass construction frame with a
+// hundred thousand particles handed the device four hundred thousand vertices
+// and as many saturating fills for a few lit pixels: the measured frames moved
+// from 5ms to 50-130ms on exactly the frames whose glow quads reached 120k.
+// Above it the layer samples every stride-th particle instead, spreading the
+// drop over the field rather than cutting it short in screen order, and lifts
+// each kept quad's gain by the stride (capped) so the spray keeps its weight.
+// NL_NANO_GLOW_MAX overrides the budget, 0 keeps every particle.
+const nanoGlowQuadDefault = 12000
+
+var nanoGlowQuadBudget = func() int {
+	v := os.Getenv("NL_NANO_GLOW_MAX")
+	if v == "" {
+		return nanoGlowQuadDefault
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return nanoGlowQuadDefault
+	}
+	return n
+}()
+
 func nanoScale(f drawlist.Fill) float32 {
 	if f.LightingScale > 0 {
 		return f.LightingScale
@@ -51,7 +77,8 @@ func (r *Renderer) nanoInView(f drawlist.Fill) bool {
 // cores and their glow, instead of flashing the entire factory (GPU design §23.5).
 func (r *Renderer) prepareNanoLighting(list *drawlist.List) {
 	l := &r.lighting
-	l.nanoCount = 0
+	l.nanoCount, l.nanoParticles, l.nanoPhase = 0, 0, 0
+	l.nanoStride = 1
 	family := r.nanoFamilyScale()
 	if family <= 0 {
 		return
@@ -62,6 +89,7 @@ func (r *Renderer) prepareNanoLighting(list *drawlist.List) {
 		if f.NanoSubmerged || !r.nanoInView(f) {
 			return
 		}
+		l.nanoParticles++
 		scale := nanoScale(f)
 		pos := [3]float32{float32(f.Rect.X), float32(f.Rect.Y) + f.WorldHeight*0.5, f.WorldHeight}
 		at := -1
@@ -95,6 +123,9 @@ func (r *Renderer) prepareNanoLighting(list *drawlist.List) {
 			group.light.color[j] += particleColor[j] * particleEnergy
 		}
 	})
+	if nanoGlowQuadBudget > 0 && l.nanoParticles > nanoGlowQuadBudget {
+		l.nanoStride = (l.nanoParticles + nanoGlowQuadBudget - 1) / nanoGlowQuadBudget
+	}
 	for i := 0; i < l.nanoCount; i++ {
 		light := l.nano[i].light
 		peak := lightPower(light)
@@ -130,6 +161,22 @@ func (r *Renderer) glowNano(f drawlist.Fill) {
 	if family <= 0 || f.NanoSubmerged || !r.glowActive() || !r.nanoInView(f) {
 		return
 	}
-	q := r.glowNanoPacket(f)
+	stride := r.lighting.nanoStride
+	if stride > 1 {
+		// Keep one particle in every stride, in admission order, so the kept
+		// quads stay spread across the field instead of all arriving before
+		// the budget ran out.
+		if r.lighting.nanoPhase++; r.lighting.nanoPhase < stride {
+			return
+		}
+		r.lighting.nanoPhase = 0
+	}
+	gain := float32(1)
+	if stride > 4 {
+		gain = 4
+	} else if stride > 1 {
+		gain = float32(stride)
+	}
+	q := r.glowNanoPacket(f, gain)
 	q.submit(&r.glow, [4]*ebiten.Image{1: r.tables.atlas})
 }

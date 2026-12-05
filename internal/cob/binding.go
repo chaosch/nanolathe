@@ -156,6 +156,33 @@ type Binding struct {
 	// [03 §2.4] C21.
 	composeXform model.Transform
 	composeChain model.ComposeScratch
+	// composeModelToCob is PieceMap read backwards: for each model piece it
+	// names the COB index whose words fill that slot. ComposePiece reads only
+	// the pieces on the composed piece's ancestry, so the fill walks that chain
+	// instead of copying every piece the unit owns -- on a capital ship that was
+	// a few hundred copies for a chain of eight. Ascending order keeps the last
+	// writer of a duplicated mapping, the value the full copy produced.
+	composeModelToCob  []int32
+	composeIndexPieces int
+	composeIndexCob    int
+	// composePath is the model ancestry assembled by the last call.
+	composePath []int
+	// composeCache is the last answer. A script round frequently asks for one
+	// piece's XZ and then its Y, and an aim op asks again before any write, so
+	// the key is exact: same piece, same folded unit angles, same piece-write
+	// generation. Nothing else can move the result.
+	composeCacheKey   composePieceKey
+	composeCacheVal   [3]numeric.Fixed
+	composeCacheOK    bool
+	composeMemoStates []model.PieceState
+}
+
+// composePieceKey identifies the inputs of one ComposePiece result.
+type composePieceKey struct {
+	piece   int32
+	heading uint16
+	pitch   uint16
+	bank    uint16
 }
 
 // BindStrict resolves, parses, links, and initializes one production COB
@@ -295,22 +322,97 @@ func (b *Binding) ComposePiece(cobPiece int, heading, pitch, bank uint16) ([3]nu
 	if modelPiece < 0 || modelPiece >= len(b.Model.Pieces) {
 		return [3]numeric.Fixed{}, false
 	}
-	states := b.composeScratch
-	if cap(states) < len(b.Model.Pieces) {
-		states = make([]model.PieceState, len(b.Model.Pieces))
-		b.composeScratch = states
-	} else {
-		states = states[:len(b.Model.Pieces)]
-		clear(states)
+	b.ensureComposeIndex()
+	key := composePieceKey{piece: int32(cobPiece), heading: heading, pitch: pitch, bank: bank}
+	// Walk the ancestry leaf first, the same order ComposeInto collects.
+	path := b.composePath[:0]
+	for cur := modelPiece; cur >= 0 && cur < len(b.Model.Pieces); {
+		cycle := false
+		for _, seen := range path {
+			if seen == cur {
+				cycle = true
+				break
+			}
+		}
+		if cycle {
+			break // retail files are trees [fmt 3do]
+		}
+		path = append(path, cur)
+		cur = b.Model.Pieces[cur].Parent
 	}
-	for cobIndex, modelIndex := range b.PieceMap {
-		if cobIndex < len(b.VM.Pieces) && modelIndex >= 0 && modelIndex < len(states) {
-			states[modelIndex] = b.VM.Pieces[cobIndex]
+	b.composePath = path
+	if b.composeCacheOK && b.composeCacheKey == key && b.composeMemoMatches(path) {
+		return b.composeCacheVal, true
+	}
+	states := b.composeScratch
+	for _, mi := range path {
+		cob := b.composeModelToCob[mi]
+		if cob >= 0 && int(cob) < len(b.VM.Pieces) {
+			states[mi] = b.VM.Pieces[cob]
+		} else {
+			states[mi] = model.PieceState{}
 		}
 	}
 	model.FoldRootAngles(states, b.Model.Root, heading, pitch, bank)
 	b.composeXform = model.ComposeInto(b.Model, states, modelPiece, b.composeXform, &b.composeChain)
-	return b.composeXform.WorldOffset(), true
+	offset := b.composeXform.WorldOffset()
+	b.composeCacheKey, b.composeCacheVal, b.composeCacheOK = key, offset, true
+	memo := b.composeMemoStates[:0]
+	if cap(memo) < len(path) {
+		memo = make([]model.PieceState, 0, len(path))
+	}
+	for _, mi := range path {
+		memo = append(memo, states[mi])
+	}
+	b.composeMemoStates = memo
+	return offset, true
+}
+
+// composeMemoMatches reports whether the memo was built from the piece words
+// the VM holds now. The memo covers one entry, so this is a short loop over an
+// ancestry, and it is what makes the reuse exact rather than a guess: a write
+// that bypasses the script setters still misses [C27.1].
+func (b *Binding) composeMemoMatches(path []int) bool {
+	if len(b.composeMemoStates) != len(path) {
+		return false
+	}
+	for i, mi := range path {
+		var now model.PieceState
+		if cob := b.composeModelToCob[mi]; cob >= 0 && int(cob) < len(b.VM.Pieces) {
+			now = b.VM.Pieces[cob]
+		}
+		if now != b.composeMemoStates[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureComposeIndex rebuilds the model-to-COB table and the state buffer when
+// the piece table or the model size moved. Both are static for the life of a
+// binding in every production path; the length guards only keep a rebuilt
+// binding from reading a stale map.
+func (b *Binding) ensureComposeIndex() {
+	if b.composeModelToCob != nil && b.composeIndexPieces == len(b.Model.Pieces) && b.composeIndexCob == len(b.PieceMap) {
+		return
+	}
+	b.composeModelToCob = make([]int32, len(b.Model.Pieces))
+	for i := range b.composeModelToCob {
+		b.composeModelToCob[i] = -1
+	}
+	for cob, mi := range b.PieceMap {
+		if mi >= 0 && mi < len(b.composeModelToCob) {
+			b.composeModelToCob[mi] = int32(cob)
+		}
+	}
+	b.composeIndexPieces = len(b.Model.Pieces)
+	b.composeIndexCob = len(b.PieceMap)
+	if cap(b.composeScratch) < len(b.Model.Pieces) {
+		b.composeScratch = make([]model.PieceState, len(b.Model.Pieces))
+	} else {
+		b.composeScratch = b.composeScratch[:len(b.Model.Pieces)]
+		clear(b.composeScratch)
+	}
 }
 
 // SetSimulationRNG binds a session-owned stream to the production VM and all
