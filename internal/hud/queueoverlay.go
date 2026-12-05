@@ -543,7 +543,6 @@ func WeaponRangeOverlay(center QueueWorldPoint, weapons [3]RangeWeapon, opt Queu
 	var out []QueuePrimitive
 	for slot, weapon := range weapons {
 		if weapon.Enabled && weapon.Range != 0 && weapon.DamageDefault > 0 {
-			fmt.Println(weapon.Name, weapon.DamageDefault)
 			out = appendWeaponRange(out, QueuePrimitive{}, center, weapon.Range, slot, weapon.Name, opt)
 		}
 	}
@@ -832,7 +831,7 @@ var queueDescriptors = map[string]queueDescriptor{
 	"VTOL_RepairUnit":    {0x02, 6},
 	"VTOL_SeekAttack":    {0x00, 19},
 	"VTOL_SeekGuard":     {0x00, 19},
-	"VTOL_Standby":       {0x12, 15},
+	"VTOL_Standby":       {0x00, 15},
 	"VTOL_Unload":        {0x08, 9},
 	"Wait":               {0x00, 19},
 	"WaitForAttack":      {0x00, 19},

@@ -27,7 +27,9 @@ func TestStationaryWeaponRanges(t *testing.T) {
 		Project: queueTestProject, GroundHeight: func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 },
 		Range: func(u frame.UnitView) (RangeSet, bool) {
 			return RangeSet{HasMover: u.Slot == 3, Weapons: [3]RangeWeapon{
-				{Enabled: true, Range: 32}, {Enabled: false, Range: 40}, {Enabled: true, Range: 48},
+				{Enabled: true, Range: 32, Name: "weapon1 range", DamageDefault: 1},
+				{Enabled: false, Range: 40, Name: "weapon2 range", DamageDefault: 1},
+				{Enabled: true, Range: 48, Name: "weapon3 range", DamageDefault: 1},
 			}}, true
 		}}
 	labels := func() []string {
@@ -544,16 +546,19 @@ func TestQueueOverlayRangeOrderingAndLatch(t *testing.T) {
 			return RangeSet{
 				Sight: 24, AttackRunLength: 28,
 				Weapons: [3]RangeWeapon{
-					{Enabled: true, Range: 32, Coverage: 20, AreaOfEffect: 16},
+					{Enabled: true, Range: 32, Coverage: 20, AreaOfEffect: 16, Name: "weapon1 range", DamageDefault: 2},
 					{},
 					// Retail gates this third range on slot one's enabled bit.
-					{Enabled: false, Range: 40},
+					{Enabled: false, Range: 40, Name: "weapon3 range", DamageDefault: 2},
 				},
 			}, true
 		},
 	})
-	if rangeCalls != 1 {
-		t.Fatalf("range resolver calls = %d, want one per unit", rangeCalls)
+	// Two consumers resolve this unit's radii: the selected-unit sensor pass
+	// (DESIGN_INTERFACE_HUD_INPUT §3.9) and the order walker's range latch.
+	// Each resolves once, so the latch is still not re-entered per order node.
+	if rangeCalls != 2 {
+		t.Fatalf("range resolver calls = %d, want one per consumer (sensor pass + walker latch)", rangeCalls)
 	}
 
 	var sequence []string
@@ -565,9 +570,12 @@ func TestQueueOverlayRangeOrderingAndLatch(t *testing.T) {
 			sequence = append(sequence, "icon")
 		}
 	}
+	// The sight radius is omitted on purpose: this fork draws the field of
+	// view only in the build-placement preview (RadarRangeOverlay), never for
+	// a selected or hovered unit (DESIGN_INTERFACE_HUD_INPUT §5).
 	want := []string{
 		"weapon 0 - area of effect", "weapon 0 - coverage", "attack length", "icon",
-		"sight", "weapon1 range", "weapon3 range", "icon",
+		"weapon1 range", "weapon3 range", "icon",
 	}
 	if len(sequence) != len(want) {
 		t.Fatalf("range/icon sequence = %q, want %q", sequence, want)
@@ -721,7 +729,9 @@ func TestRangeRingLabelFallbackBounds(t *testing.T) {
 				GroundHeight: func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 0 },
 			}
 			center := QueueWorldPoint{X: numeric.FixedFromInt(tc.x), Z: numeric.FixedFromInt(tc.z)}
-			out := WeaponRangeOverlay(center, [3]RangeWeapon{{Enabled: true, Range: tc.radius}}, opt)
+			out := WeaponRangeOverlay(center, [3]RangeWeapon{{
+				Enabled: true, Range: tc.radius, Name: "weapon1 range", DamageDefault: 1,
+			}}, opt)
 			if len(out) == 0 {
 				t.Fatal("endpoint rejection removed the valid ring arcs")
 			}
@@ -860,7 +870,11 @@ func TestQueueOverlaySelectedOnlySuppressesDashes(t *testing.T) {
 
 func TestPlacementWeaponRangeMatchesDetailedQueueRange(t *testing.T) {
 	center := QueueWorldPoint{X: 80 << 16, Y: 40 << 16, Z: 96 << 16}
-	weapons := [3]RangeWeapon{{Enabled: true, Range: 32}, {Enabled: true, Range: 64}, {Enabled: true, Range: 64}}
+	weapons := [3]RangeWeapon{
+		{Enabled: true, Range: 32, Name: "weapon1 range", DamageDefault: 1},
+		{Enabled: true, Range: 64, Name: "weapon2 range", DamageDefault: 1},
+		{Enabled: true, Range: 64, Name: "weapon3 range", DamageDefault: 1},
+	}
 	for _, tick := range []uint32{20, 21} {
 		opt := QueueOverlayOptions{Tick: tick, ShowRanges: true, Project: queueTestProject,
 			GroundHeight: func(x, z numeric.Fixed) numeric.Fixed {

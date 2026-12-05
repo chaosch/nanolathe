@@ -5977,6 +5977,17 @@ word, e.g. `energy:1`) to expand and hover.
   every modifier `[07 R-P0-11 §1]`. This is host input policy, not a retail
   behavior claim.
 
+* **The field of view is drawn only while placing a building.** This
+  user-requested presentation choice drops the `sight` radius from the
+  selected/hovered unit's labelled range set (`appendUnitRanges`'s unit-radii
+  table) and keeps it in the build-placement preview (`RadarRangeOverlay`
+  through `placementRangeRings`). The sight disc is the least informative ring
+  on a selection — every unit has one, it overlaps radar and sonar — while in
+  placement it answers whether the new structure covers a gap or exposes it.
+  Retail's bit-16 helper lists `sight` first (`[07 §6]`, "sight/radar/sonar/…"),
+  so this is a divergence, not a retail reading; weapon, cloak, build and
+  kamikaze radii keep retail's order and ordinals unchanged.
+
 * **Tab resumes an already paused battle.** As user-requested host policy,
   Tab with no modal open resumes the battle directly; F2 still opens options.
   Child dialogs retain input ownership, so this shortcut cannot bypass a
