@@ -823,13 +823,10 @@ func (p *TranslationPack) loadWeapons(lang, modName string) {
 // already the translated one (section = source phrase, Translation = wording).
 func (p *TranslationPack) loadHelpTranslations(lang, modName string) {
 	path := filepath.Join(lang, "loose", "translation", "mods", modName, "help.tdf")
-	count, err := i18n.LoadHelpTable(p.transFS, path, lang)
+	_, err := i18n.LoadHelpTable(p.transFS, path, lang)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[Translation] %v\n", err)
 		return
-	}
-	if count > 0 {
-		fmt.Printf("[Translation]   - [%s] 载入 Help 翻译 %d 项 (%s)\n", lang, count, path)
 	}
 }
 
