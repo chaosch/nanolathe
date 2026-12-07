@@ -417,6 +417,61 @@ func (st *nlStage) limit(message string) {
 func (st *nlStage) previewLimit() string      { return strings.Join(st.limits, " ") }
 func (st *nlStage) placementUnitName() string { return st.placement }
 
+// nlSensorOnly accepts a dedicated sensor building: a structure whose only
+// authored job is its sensor reach, or a jamming reach beside it. A factory,
+// a resource producer, a storage or a weapon tower that happens to carry a
+// radar is not the building the sensor card is about.
+func nlSensorOnly(u *content.UnitDef) bool {
+	if u == nil || u.BMCode != 0 || u.Builder || u.CanMove {
+		return false
+	}
+	if u.MetalMake != 0 || u.EnergyMake != 0 || u.ExtractsMetal != 0 {
+		return false
+	}
+	if u.MetalStorage != 0 || u.EnergyStorage != 0 {
+		return false
+	}
+	for _, w := range [3]*content.WeaponDef{u.Weapon1Def, u.Weapon2Def, u.Weapon3Def} {
+		if w != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// leastRange picks the viewing side's passing unit of a role with the smallest
+// authored range that still draws one: for the sensor card, the tightest radar
+// tower in the content. Ties keep the roster's name order, so the same content
+// always previews the same building.
+func (r *nlRoster) leastRange(role nlUnitRole, side int) string {
+	if r.cat == nil {
+		return ""
+	}
+	best, span := "", int64(0)
+	for _, name := range r.keys {
+		u, ok := r.cat.Unit(name)
+		if !ok || !r.inFaction(u, side) || !r.fits(u, role) || !nlSensorOnly(u) {
+			continue
+		}
+		var d int64
+		switch role {
+		case nlRadar:
+			d = int64(u.RadarDistance)
+		case nlSonar:
+			d = int64(u.SonarDistance)
+		default:
+			continue
+		}
+		if d <= 0 {
+			continue
+		}
+		if best == "" || d < span {
+			best, span = name, d
+		}
+	}
+	return best
+}
+
 func (st *nlStage) buildProduct(builder *content.UnitDef, preferred string) string {
 	if st.roster == nil {
 		return st.requireUnit(preferred)
@@ -459,9 +514,27 @@ func stageNLPreviewFixture(preset nlPreset, sess *session.Session, authored *con
 	var err error
 	if preset.scene.Kind == "skirmish" {
 		st.cx, st.cz, err = filmSkirmishAnchor(sess)
-		st.placement = st.requireUnit(st.roster.pick("armllt", 0, nlTower, nil))
+		preferred, role := "armllt", nlTower
+		if preset.placeUnit.name != "" {
+			preferred, role = preset.placeUnit.name, preset.placeUnit.role
+		}
+		if preset.placeUnit.leastRange {
+			st.placement = st.roster.leastRange(role, 0)
+		}
 		if st.placement == "" {
-			st.limit("This content has no compatible ground weapon tower for the placement preview.")
+			st.placement = st.roster.pick(preferred, 0, role, nil)
+		}
+		if st.placement == "" && preset.placeUnit.name != "" {
+			// The card's own unit, when this content has no sensor of that
+			// side, is better replaced by a sensor than by a weapon tower.
+			st.placement = st.roster.leastRange(nlRadar, 0)
+		}
+		if st.placement == "" {
+			st.placement = st.roster.pick("armllt", 0, nlTower, nil)
+		}
+		st.placement = st.requireUnit(st.placement)
+		if st.placement == "" {
+			st.limit("This content has no compatible ground structure for the placement preview.")
 		}
 	} else {
 		err = st.stageBattle(preset.scene)

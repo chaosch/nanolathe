@@ -30,7 +30,7 @@ func TestPlacementRangeUsesShowRangesPrimitives(t *testing.T) {
 	cat := &content.Catalog{Units: map[string]*content.UnitDef{"turret": {
 		RadarDistance: 600,
 		Weapon1Def:    &content.WeaponDef{ID: 0, Range: 16},
-		Weapon3Def:    &content.WeaponDef{ID: 2, Range: 300, Coverage: 2000, Interceptor: true},
+		Weapon3Def:    &content.WeaponDef{ID: 2, Range: 300, Coverage: 2000, Interceptor: true, DamageDefault: 5},
 	}}}
 	cl.SetCamera(cam)
 	cl.SetEnhanced(true)
@@ -48,11 +48,13 @@ func TestPlacementRangeUsesShowRangesPrimitives(t *testing.T) {
 		GroundHeight: func(numeric.Fixed, numeric.Fixed) numeric.Fixed { return 60 << 16 },
 	}
 	x, z := world.PlacementCenter(20, 14, 2, 3)
-	want := hud.WeaponRangeOverlay(hud.QueueWorldPoint{X: x, Y: 50 << 16, Z: z}, [3]hud.RangeWeapon{{}, {}, {Enabled: true, Range: 300}}, opt)
+	center := hud.QueueWorldPoint{X: x, Y: 50 << 16, Z: z}
+	want := hud.WeaponRangeOverlay(center, [3]hud.RangeWeapon{{}, {}, {Enabled: true, Range: 300, DamageDefault: 5}}, opt)
+	wantRadar := hud.RadarRangeOverlay(want, center, cat.Units["turret"], opt)
 	for _, zoom := range []camera.Zoom{camera.ZoomUnit / 2, camera.ZoomUnit, camera.ZoomUnit * 3 / 2, camera.ZoomUnit * 2} {
 		cam.Zoom = zoom
-		if got := b.placementRangeOverlay(cl, opt); len(got) == 0 || !reflect.DeepEqual(got, want) {
-			t.Fatalf("zoom %v: placement differs from shared weapon ring", zoom)
+		if got := b.placementRangeOverlay(cl, opt); len(got) == 0 || !reflect.DeepEqual(got, wantRadar) {
+			t.Fatalf("zoom %v: placement differs from the shared weapon and sensor rings", zoom)
 		}
 	}
 	noGuide := func() {
@@ -61,9 +63,24 @@ func TestPlacementRangeUsesShowRangesPrimitives(t *testing.T) {
 			t.Fatal("inactive placement emitted ranges")
 		}
 	}
+	// The sensor rings have their own switch: with it off the placement guide
+	// is back to the weapon ring alone, which is what the Modern contract asks
+	// for when only the weapon switch is on.
 	prefs := settings.DefaultPresentation()
-	prefs.PlacementWeaponRanges = 0
+	prefs.PlacementRadarRanges = 0
 	b.hostPresentation = &prefs
+	if got := b.placementRangeOverlay(cl, opt); !reflect.DeepEqual(got, want) {
+		t.Fatal("sensor switch off still drew a sensor ring")
+	}
+	prefs.PlacementWeaponRanges = 0
+	prefs.PlacementRadarRanges = 1
+	b.hostPresentation = &prefs
+	radarOnly := b.placementRangeOverlay(cl, opt)
+	if len(radarOnly) == 0 || !reflect.DeepEqual(radarOnly, hud.RadarRangeOverlay(nil, center, cat.Units["turret"], opt)) {
+		t.Fatal("sensor switch on with weapon rings off did not draw the sensor ring alone")
+	}
+	prefs.PlacementWeaponRanges = 0
+	prefs.PlacementRadarRanges = 0
 	noGuide()
 	b.dispatchLocalCommand("+showranges")
 	noGuide()
@@ -166,7 +183,9 @@ func TestDirectModShowRangesPersistsInModLayer(t *testing.T) {
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	g := &gameShell{cs: &contentSet{mod: &modlibrary.Mod{ID: "probe"}}}
+	mod := &modlibrary.Mod{}
+	mod.ID = "probe"
+	g := &gameShell{cs: &contentSet{mod: mod}}
 	loaded := g.effectiveSettings(s)
 	b := &battleSession{cs: g.cs, hostPresentation: &loaded.Presentation}
 	b.dispatchLocalCommand("+showranges")

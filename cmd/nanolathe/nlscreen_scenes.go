@@ -38,6 +38,24 @@ var nlPresets = map[string]nlPreset{
 	"placement": {
 		scene:  film.Scene{Kind: "skirmish", Map: "Greenhaven", Seed: 7, PreTicks: 1},
 		camera: still(0, 0, 0.9), loop: 60,
+		beforeStep: nlHoldPlacementInput, afterStep: nlRestorePlacementInput,
+		install: (*nlPreviewInstance).stagePlacement,
+	},
+	// placementRadar arms the content's tightest dedicated sensor tower at the
+	// middle-right of the play area, where the ring the card switches on fits
+	// the picture instead of being pressed into the map's corner.
+	"placementRadar": {
+		scene:  film.Scene{Kind: "skirmish", Map: "Greenhaven", Seed: 7, PreTicks: 1},
+		camera: still(0, 0, 0.9), loop: 60,
+		fitRing:    0.74,
+		siteFrac:   [2]float64{0.78, 0.55},
+		beforeStep: nlHoldPlacementInput, afterStep: nlRestorePlacementInput,
+		install: (*nlPreviewInstance).stagePlacement,
+		placeUnit: struct {
+			name       string
+			role       nlUnitRole
+			leastRange bool
+		}{name: "armrad", role: nlRadar, leastRange: true},
 	},
 	// armor is a tank battle on open grass, for the Game page and the
 	// combat mutators.

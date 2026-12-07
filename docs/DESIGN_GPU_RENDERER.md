@@ -5136,7 +5136,8 @@ renderer preference, independent of the simulation rule set; Classic has no
 automatic placement guide. Each active authored weapon slot uses its `Range`,
 including interceptors, matching the detailed `+showranges` weapon branch.
 NOWEAPON links are omitted. Equal radii retain their separate weapon-slot labels.
-Placement shows no sensor, jammer, build-distance or interception-coverage rings.
+Placement draws no build-distance or interception-coverage rings, and its sensor
+rings sit behind their own switch (below) rather than following the weapon one.
 
 The Effects page's **Placement weapon rings** switch stores
 `presentation.placementWeaponRanges` (default on), through ordinary host settings,
@@ -5146,8 +5147,23 @@ mod recommendations and presets. A mod config's `content.presentation.show_range
 `content.presentation.placement_weapon_ranges` remains a recommendation only when
 `settings.presentation.placementWeaponRanges` is absent. The player's effective
 presentation preference controls the automatic exception; Shift with explicit `+showranges` still shows
-the product's weapon rings. The hosted mods' configs use these defaults, which are
-Nanolathe UI policy rather than historical mod or retail claims.
+the product's weapon rings.
+
+The **Placement sensor rings** switch beside it stores
+`presentation.placementRadarRanges` (default on) and draws the prospective
+definition's radar, radar-jam, sonar and sonar-jam rings at the snapped site.
+It is independent of the weapon switch: a player can read a radar tower's
+coverage without taking every weapon ring, and can keep the weapon guide with
+the sensor rings off. Its settings card previews the same worksite with the
+tightest dedicated sensor tower the content has to offer — a structure whose
+only job is its sensor reach, never a factory, producer, storage or weapon that
+carries one — staged at the middle-right of the play area, clear of the hero
+text, and pulls the camera back from ×0.9 until the ring the switch
+controls fits the picture instead of being clipped by its edges. Placement stays
+a presentation-only guide either way.
+
+Both switches are Nanolathe UI policy rather than historical mod or retail
+claims; the hosted mods' configs keep their own defaults.
 
 Placement uses the prospective definition, footprint centre and validated site
 height. It never submits an order or changes RNG, resources or authoritative

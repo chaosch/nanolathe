@@ -324,3 +324,55 @@ func TestNLMutatorExamplesUseActiveContent(t *testing.T) {
 		}
 	}
 }
+
+// The sensor card wants the tightest radar in the content, not a name: the
+// preview's ring should fit whatever the content calls its smallest sensor.
+func TestNLRosterLeastRangePicksTheTightestRadar(t *testing.T) {
+	cat := &content.Catalog{
+		Units:    map[string]*content.UnitDef{},
+		Movement: map[string]*content.MovementClass{"ground": {FootprintX: 2, FootprintZ: 2, MinWaterDepth: -10000, MaxWaterDepth: 0, MaxSlope: 255}},
+		Sides:    []*content.SideDef{{Name: "FIRST", Commander: "FirstLeader"}},
+	}
+	add := func(name string, radar int32, side string) *content.UnitDef {
+		u := &content.UnitDef{UnitName: name, Name: name, Side: side, FootprintX: 2, FootprintZ: 2, RadarDistance: radar, MinWaterDepth: -10000, MaxWaterDepth: 0, MaxSlope: 255}
+		cat.Units[content.CanonicalKey(name)] = u
+		return u
+	}
+	u := &content.UnitDef{UnitName: "FirstLeader", Name: "FirstLeader", Side: "FIRST", FootprintX: 2, FootprintZ: 2, Commander: true, MinWaterDepth: -10000, MaxWaterDepth: 0, MaxSlope: 255}
+	cat.Units["firstleader"] = u
+	add("BigRadar", 1400, "FIRST")
+	add("SmallRadar", 400, "FIRST")
+	add("ForeignRadar", 200, "SECOND")
+	// A factory that also carries a short radar is not a sensor building: the
+	// card wants the dedicated tower, not the lowest number in the catalog.
+	factory := add("RadarFactory", 120, "FIRST")
+	factory.Builder, factory.WorkerTime = true, 60
+	// A weapon tower with a radar is likewise not a sensor-only structure.
+	gun := add("RadarGun", 90, "FIRST")
+	gun.Weapon1Def = &content.WeaponDef{DefinitionHeader: content.DefinitionHeader{CanonicalKey: "gun"}, ID: 1, Range: 100}
+	r := &nlRoster{cat: cat, factions: [2]string{"FIRST"}, resolved: map[string]string{}, selected: map[string]bool{}, visible: map[string]bool{}, factionUnits: map[string]map[string]bool{"first": {"firstleader": true, "smallradar": true, "bigradar": true}}}
+	r.keys = cat.SortedUnitKeys()
+	r.factionUnits["first"]["radarfactory"] = true
+	r.factionUnits["first"]["radargun"] = true
+	if got := r.leastRange(nlRadar, 0); got != "smallradar" {
+		t.Fatalf("leastRange = %q, want smallradar", got)
+	}
+	if got := r.leastRange(nlSonar, 0); got != "" {
+		t.Fatalf("leastRange(sonar) = %q, want none", got)
+	}
+}
+
+// Both placement-guide scenes must arm the battle's own ghost: the scene
+// builder keys that behaviour off the preset, so a new card cannot silently
+// show a bare map.
+func TestNLPlacementPresetsArmTheGuide(t *testing.T) {
+	for _, name := range []string{"placement", "placementRadar"} {
+		if nlPresets[name].install == nil || nlPresets[name].beforeStep == nil ||
+			nlPresets[name].afterStep == nil {
+			t.Fatalf("preset %q does not arm its placement guide", name)
+		}
+	}
+	if !nlPresets["placementRadar"].placeUnit.leastRange {
+		t.Fatal("the sensor card does not ask for the tightest radar")
+	}
+}

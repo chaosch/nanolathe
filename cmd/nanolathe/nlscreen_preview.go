@@ -21,6 +21,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 	"github.com/nanolathe-gg/nanolathe/internal/platform/gpurender"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/ui"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
 )
 
@@ -83,6 +84,38 @@ type nlPreset struct {
 	// anchor after the film fixture has placed its armies; it may move the
 	// anchor.
 	stage func(st *nlStage)
+	// placeUnit overrides the prospective building a skirmish scene arms for
+	// its placement guide. Zero values keep the ground weapon tower, which is
+	// what the weapon-ring card wants; the sensor-ring card asks for the radar
+	// role so the guide it shows is the one its switch controls.
+	placeUnit struct {
+		name string
+		role nlUnitRole
+		// leastRange asks the roster for the viewing side's ground structure
+		// with the smallest non-zero range of that role, rather than for a
+		// named unit: the sensor card wants the tightest radar in the content,
+		// whatever the content calls it.
+		leastRange bool
+	}
+	// fitRing is the fraction of the shorter view edge one ring may span.
+	// stagePlacement pulls the camera back from the preset's zoom until the
+	// prospective definition's range fits, so a card whose subject is the ring
+	// never shows it clipped by the picture's edges. Zero keeps the preset's
+	// own zoom.
+	fitRing float64
+	// beforeStep and afterStep bracket every simulation step for a scene that
+	// owns part of the battle input. The placement guides save and restore the
+	// site they staged, because the step would otherwise consume it.
+	beforeStep func(inst *nlPreviewInstance)
+	afterStep  func(inst *nlPreviewInstance)
+	// siteFrac stages the prospective building at this fraction of the play
+	// area instead of beside the fixture anchor. A ring wider than the ground
+	// the anchor leaves before the map edge is framed at its own place on the
+	// map; zero keeps the anchor.
+	siteFrac [2]float64
+	// install runs once the lead-in frame is chosen, for a scene that arms its
+	// own subject in the battle before the first visible tick.
+	install func(inst *nlPreviewInstance, st *nlStage)
 	// topUp tops the viewer's storage up each second, so structures that
 	// spend energy to fire and builders that spend both are never starved.
 	topUp bool
@@ -121,6 +154,7 @@ type nlRender struct {
 	trailStrength   int
 	arrival         bool
 	placementRanges bool
+	placementRadar  bool
 	classic         bool
 	// fps throttles background refresh. The Frame rate card overrides the
 	// ordinary 30 FPS budget; zero refreshes on every display frame.
@@ -186,7 +220,10 @@ type nlPreviewInstance struct {
 
 	placementDef           *content.UnitDef
 	placementX, placementZ int32
-	previewLimit           string // authored capabilities missing from this fixture
+	fitZoom                float64
+	// heldInput is the preset's beforeStep save, restored by its afterStep.
+	heldInput    ui.BattleInputState
+	previewLimit string // authored capabilities missing from this fixture
 	// The staging worker's share of the scene's renderer sources: the
 	// projected water/shadow mask and the feature rest art, prepared each
 	// time the scene takes a renderer (nlPreview.render).
@@ -439,10 +476,12 @@ func buildNLPreviewSceneWith(opts Options, cs *contentSet, key nlSceneKey, prese
 		if inst.arrivalUnit != nil {
 			cl.ClearArrival()
 		}
-		placement := b.battleState().Input
+		if h := inst.preset.beforeStep; h != nil {
+			h(inst)
+		}
 		cl.Step(1.0 / film.SimulationTPS)
-		if key.preset == "placement" {
-			b.battleState().Input = placement
+		if h := inst.preset.afterStep; h != nil {
+			h(inst)
 		}
 		cl.ObserveCommittedTick()
 		inst.track()
@@ -474,8 +513,8 @@ func buildNLPreviewSceneWith(opts Options, cs *contentSet, key nlSceneKey, prese
 			inst.arrivalUnit = &u
 		}
 	}
-	if key.preset == "placement" {
-		inst.stagePlacement(st)
+	if install := preset.install; install != nil {
+		install(inst, st)
 	}
 	leadInDone := time.Now()
 	// The staged battle has one owner until it crosses the result channel.
@@ -701,6 +740,9 @@ func (inst *nlPreviewInstance) mark() {
 
 func (inst *nlPreviewInstance) applyCamera(zoomScale float64) {
 	x, z, zoom := inst.preset.camera(inst.seconds() + 1/film.SimulationTPS)
+	if inst.fitZoom > 0 && zoom > inst.fitZoom {
+		zoom = inst.fitZoom
+	}
 	if zoomScale > 0 {
 		zoom *= zoomScale
 	}
@@ -1008,6 +1050,7 @@ func (p *nlPreview) render(g *nlGPU, inst *nlPreviewInstance, r nlRender, into *
 		}
 	}
 	inst.b.hostPresentation.PlacementWeaponRanges = boolInt(r.placementRanges)
+	inst.b.hostPresentation.PlacementRadarRanges = boolInt(r.placementRadar)
 	w, h := inst.key.w, inst.key.h
 	if *into == nil || (*into).Bounds().Dx() != w || (*into).Bounds().Dy() != h {
 		*into = ebiten.NewImage(w, h)
@@ -1154,15 +1197,35 @@ func (p *nlPreview) Close() {
 	}
 }
 
+// nlHoldPlacementInput saves the staged placement before a simulation step: the
+// step reads the site as ordinary input and would consume it.
+func nlHoldPlacementInput(inst *nlPreviewInstance) {
+	inst.heldInput = inst.b.battleState().Input
+}
+
+// nlRestorePlacementInput puts the staged site back after the step, so the ghost
+// and its range overlay read one validated site for the whole scene.
+func nlRestorePlacementInput(inst *nlPreviewInstance) {
+	inst.b.battleState().Input = inst.heldInput
+}
+
 // stagePlacement arms a real prospective tower at a validated, snapped site.
 // The battle's own ghost and shared range overlay draw the preview.
 func (inst *nlPreviewInstance) stagePlacement(st *nlStage) {
-	def, ok := st.s.Catalog.Unit(st.placementUnitName())
+	name := st.placementUnitName()
+	def, ok := st.s.Catalog.Unit(name)
 	if !ok || def == nil {
+		fmt.Fprintf(os.Stderr, "nanolathe: preview: placement unit %q is not in the content\n", name)
 		return
 	}
-	x, z, y, ok := st.spot(def, st.cx+96, st.cz, 24)
+	sx, sz := st.cx+96, st.cz
+	if inst.preset.siteFrac != [2]float64{} {
+		sx = int32(float64(st.s.World.PlayRight) * inst.preset.siteFrac[0])
+		sz = int32(float64(st.s.World.PlayBottom) * inst.preset.siteFrac[1])
+	}
+	x, z, y, ok := st.spot(def, sx, sz, 24)
 	if !ok {
+		fmt.Fprintf(os.Stderr, "nanolathe: preview: placement unit %q found no valid site\n", name)
 		return
 	}
 	b := inst.b
@@ -1175,7 +1238,15 @@ func (inst *nlPreviewInstance) stagePlacement(st *nlStage) {
 	state.PointerX, state.PointerY = int32(inst.surfaceW/2), int32(inst.surfaceH/2)
 	inst.anchorX, inst.anchorZ = x, z
 	inst.placementDef, inst.placementX, inst.placementZ = def, x, z
+	if inst.preset.fitRing > 0 {
+		d := float64(max(def.RadarDistance, def.SonarDistance))
+		if d > 0 {
+			inst.fitZoom = inst.preset.fitRing * math.Min(float64(inst.key.w), float64(inst.key.h)) / (2 * d)
+		}
+	}
 	inst.applyCamera(0)
+	fmt.Fprintf(os.Stderr, "nanolathe: preview: placement unit %q radar %d sonar %d at %d,%d site %d fit zoom %v\n",
+		def.UnitName, def.RadarDistance, def.SonarDistance, x, z, int32(y.Int()), inst.fitZoom)
 }
 
 // This is preview choreography. Move the prospective tower on the same

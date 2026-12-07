@@ -790,6 +790,12 @@ type Presentation struct {
 	// PlacementWeaponRanges shows authored weapon ranges at a prospective
 	// building site (GPU design §20).
 	PlacementWeaponRanges int `json:"placementWeaponRanges"`
+	// PlacementRadarRanges draws the prospective building's sensor rings —
+	// radar, radar jam, sonar and sonar jam — around a building site. It is a
+	// separate switch from PlacementWeaponRanges so a commander who wants the
+	// sensor coverage of a radar tower does not have to take every weapon ring
+	// with it.
+	PlacementRadarRanges int `json:"placementRadarRanges"`
 	// ShowRanges retains the Modern renderer's +showranges choice; -1 uses
 	// the content profile's initial value (GPU design §20).
 	ShowRanges int `json:"showRanges"`
@@ -921,7 +927,7 @@ type Presentation struct {
 // Enhanced effect on.
 func DefaultPresentation() Presentation {
 	return Presentation{
-		Renderer: "modern", FPS: 60, ExpandedSidebar: 1, SidebarOrders: 1, BuildMenuPageSize: -1, GroupNumbers: 1, Arrival: 1, PlacementWeaponRanges: 1, ShowRanges: -1,
+		Renderer: "modern", FPS: 60, ExpandedSidebar: 1, SidebarOrders: 1, BuildMenuPageSize: -1, GroupNumbers: 1, Arrival: 1, PlacementWeaponRanges: 1, PlacementRadarRanges: 1, ShowRanges: -1,
 		ZoomStyle: ZoomSmooth, ZoomLockPercent: ZoomLockDefaultPercent, StrategicIconStyle: StrategicIconsModern,
 		RadarDots:     RadarDotsVisible,
 		MexSnapRadius: -1, WreckSnapRadius: -1, BuildRotateKey: "/", ClickSnapOverrideKey: "alt", BuildRotationOverlay: 1, BuildDrag: 1,
@@ -1007,7 +1013,7 @@ func (p *Presentation) Normalize() {
 			*value &= 1
 		}
 	}
-	for _, value := range []*int{&p.Arrival, &p.PlacementWeaponRanges} {
+	for _, value := range []*int{&p.Arrival, &p.PlacementWeaponRanges, &p.PlacementRadarRanges} {
 		if *value < 0 {
 			*value = 1
 		} else {

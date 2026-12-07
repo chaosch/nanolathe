@@ -773,6 +773,16 @@ func (s *nlScreen) effectCards() []nlCard {
 			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRanges = v != 0 },
 			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
 		},
+		{key: "placementRadarRanges", label: "Placement sensor rings", pics: []string{"armrad", "corrad"}, kind: nlSwitch, steps: []string{"Off", "On"},
+			get: func(d *nlDraft) int { return onOff(d.pres.PlacementRadarRanges != 0) },
+			set: func(d *nlDraft, v int) { d.pres.PlacementRadarRanges = v },
+			desc: func(*nlDraft, int) string {
+				return "Radar, radar-jam, sonar and sonar-jam rings around a building site, so a radar tower's coverage shows before you commit it. Separate from the weapon rings."
+			},
+			scene:   func(*nlDraft, int) string { return "placementRadar" },
+			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRadar = v != 0 },
+			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
+		},
 		s.groupCard("water", "Water", []string{"armsub", "corsub", "armship"}, "naval",
 			"The Enhanced water, part by part. Compare shows the part you pick switched off beside it on.",
 			sw("waterSurface", "Surface", "Depth tint, damp shores and the shallows", pres(func(p *settings.Presentation) *int { return &p.WaterSurface }),

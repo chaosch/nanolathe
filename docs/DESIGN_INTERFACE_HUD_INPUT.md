@@ -5372,15 +5372,19 @@ DESIGN_GPU_RENDERER §23.7 at about 4.4×, for finish, glint and smooth edges
 unchanged); a snow march for trails; low aircraft for soft shadows; a fogged
 march under Circular line of sight for Sight (the True raster stops at
 sightdistance 256, which most units already reach); and the renderer compare
-on Greenhaven at the detail view's 2×. Every camera is still, since a slow
-pan moves pixel art in uneven one-pixel steps: a scene that frames a fight
-follows it through the lead-in, which is silent and never shown, and holds
-that frame from the first visible tick, and a twin compare copies its
-primary's frame. The construction scene's hidden lead-in includes the
-constructors' ordinary script readiness as well as their short approach to
-each site's edge, so its first visible frame shows structures rising
-([04 R-ORD-01 §5]). Both halves of a build-mutator comparison use the same
-lead-in. Each scene has a fixed anchor, the
+on Greenhaven at the detail view's 2×. The two placement-guide scenes share
+that skirmish worksite: the weapon card arms a ground weapon tower at ×0.9, the
+sensor card the tightest dedicated sensor tower in the content (a structure
+with no build, weapon, storage or production job) at the middle-right of the
+play area, framed by pulling back from ×0.9 until its ring fits.
+Every camera is still, since a slow pan moves pixel art in uneven one-pixel
+steps: a scene that frames a fight follows it through the lead-in, which is
+silent and never shown, and holds that frame from the first visible tick, and
+a twin compare copies its primary's frame. The construction scene's hidden
+lead-in includes the constructors' ordinary script readiness as well as their
+short approach to each site's edge, so its first visible frame shows
+structures rising ([04 R-ORD-01 §5]). Both halves of a build-mutator
+comparison use the same lead-in. Each scene has a fixed anchor, the
 preview's computer player is passive (its units still shoot back), and a
 scene of the viewer's units alone keeps one far enemy building, since a side
 with nothing left has lost and the battle would stop. The main menu stages
