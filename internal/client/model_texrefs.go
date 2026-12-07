@@ -44,6 +44,12 @@ func (c *Client) modelTexRefs(m *compiledmodel.Model) *modelTexRefs {
 }
 
 func (c *Client) InvalidateTexRefCache() {
+	if c == nil || c.texRefs == nil {
+		// Tests build clients without a model texture table; upstream's
+		// SetModelFS only bumps the generation, so a nil table must be a no-op
+		// rather than a panic.
+		return
+	}
 	c.texGen++
 	// 清空整个缓存map，旧条目失去引用，交给GC回收
 	c.texRefs.Range(func(k, v any) bool {
