@@ -155,6 +155,7 @@ func (g *filmGame) startScene(opts Options, cs *contentSet, scene film.Scene) er
 	// capture cannot show (DESIGN_GPU_RENDERER §14.1, §14.4).
 	detailOpts := opts
 	detailOpts.Zoom = camera.Zoom(int32(g.script.MaxZoom()*float64(camera.ZoomUnit) + 0.5))
+	activateCaptureLanguage(opts)
 	b, err = composeBattleEntryWithDetail(sess, sess.Catalog, cs, cl, nil, captureDetailArt(detailOpts, cs, sess.World))
 	if err != nil {
 		cl.Close()

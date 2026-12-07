@@ -1287,6 +1287,14 @@ func (g *gameShell) commitBattleCandidate(battle *battleSession) {
 	applyEntryZoom(g.opts, battle)
 	g.applyRetailVisualOptions(clPtr)
 	g.battle = battle
+	// Command captions are painted into the HUD's common GAF once, so this is
+	// the last moment before the first frame of any entry path — map, mission,
+	// online, replay and save restore alike. Doing it here rather than in the
+	// HUD constructor is what a restored save needed: its HUD is built while
+	// the language may still be settling, and that earlier call is refused.
+	if battle.hud != nil && battle.hud.windowContext != nil {
+		relabelCommandButtons(battle.hud.windowContext.content, battle.hud.common)
+	}
 	g.battle.returnToMenu = g.returnFromBattle
 	g.battle.restartBattle = g.restartBattle
 	g.battle.returnToSkirmish = func(cl *client.Client) {

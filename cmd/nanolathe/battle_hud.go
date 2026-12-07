@@ -14,7 +14,6 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
 	"github.com/nanolathe-gg/nanolathe/internal/hud"
-	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/mission"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 	"github.com/nanolathe-gg/nanolathe/internal/render"
@@ -393,8 +392,12 @@ func loadRetailBattleHUDForOwner(fs vfs.FSOps, sess *session.Session, cat *conte
 	resultWin := loadGUIOptional(fs, "guis/endmsn.gui", "endmsn.gui [07 §11]", captions)
 	resultGAF := loadGAFOptional(fs, "anims/endmsn.gaf", "endmsn.gaf [07 §11]")
 	var resultPanel *ui.Panel
-	if i18n.I18nLanguageNeedCJK() && shell != nil {
-		ReplaceCommandButtons(shell.cs.unmappedMount, common)
+	// A windowed battle is labelled again when it is committed to the shell,
+	// which is after this HUD and after the language has settled either way.
+	// Capture routes compose without a shell and never reach that point, so
+	// they are labelled here instead.
+	if shell == nil {
+		relabelCommandButtons(windowContext.content, common)
 	}
 	h := &retailBattleHUD{
 		shell: shell, windowContext: windowContext, optionsRelabel: optionsRelabel,

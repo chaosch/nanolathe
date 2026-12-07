@@ -120,6 +120,7 @@ func runDebrisShot(opts Options, cs *contentSet) error {
 	cl.SetEffects(effects)
 	cl.SetGlow(opts.ShotDebrisGlow)
 	cl.SetEnhanced(true)
+	activateCaptureLanguage(opts)
 	b, err = composeBattleEntryWithDetail(sess, cat, cs, cl, nil, captureDetailArt(opts, cs, sess.World))
 	if err != nil {
 		return err

@@ -12,6 +12,22 @@ import (
 	"sync"
 )
 
+// relabelCommandButtons applies the running interface language's captions to a
+// command-button GAF. Two facts have to hold at once: the CJK interface
+// language is active, and the battle's common GAF has already been loaded. A
+// battle composed from a save is built before the first host step settles a
+// pending language, so the constructor-time call no-ops there and
+// completeLanguage runs it again once the language goes live; a fresh battle
+// starts under an already-active language, where completeLanguage never fires
+// and the constructor-time call is the only one. Capture routes compose with a
+// nil shell, so the content set, not the shell, is what this needs.
+func relabelCommandButtons(cs *contentSet, common *formats.GAF) {
+	if cs == nil || common == nil {
+		return
+	}
+	ReplaceCommandButtons(cs.unmappedMount, common)
+}
+
 func ReplaceCommandButtons(fs *vfs.FS, target *formats.GAF) {
 	if !client.NeedCjkTranslate() {
 		return

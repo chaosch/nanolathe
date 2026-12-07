@@ -98,6 +98,91 @@ activation. Successful completion activates Chinese on a host step, and every
 screen refreshes its retained fonts before drawing. Loaded glyphs are kept for
 the rest of the process; ordinary draws do not upload them again.
 
+### The retail GAF faces
+
+The retained interface does not draw text: its captions are GAF art. Its
+three text sizes therefore have their own `-cjk` atlases — `tiny`, `small` and
+`normal`, rasterized as single-colour masks at 12, 16 and 20 pixels and inked
+in the game's palette. A tier's glyph is already classified by size
+(`PickTier`), so a translating run keeps the authored metrics instead of
+scaling one face down.
+
+`AtlasGlyph.Frame` re-encodes the atlas' luminance as palette indices 64..79
+and reserves 79 for the baked outline, which a plain `UIBlit` writes into the
+framebuffer. Painting that ramp through the light table instead, so a
+translated line takes the colour of the Latin art beside it, is still open:
+the front-end faces are shaded art rather than masks, and every single-index
+substitute tried so far mismatched either the colour or the letterform.
+
+### Battle command buttons
+
+The command bar's buttons are art too, so a catalog entry cannot reach them.
+`ReplaceCommandButtons` renders the translated caption into a copy of the
+common GAF's button frames — cap, pressed and disabled alike — and copies
+those frames over the HUD's `common` GAF.
+
+The replacement is a one-time mutation, so its two preconditions have to hold
+at once: the interface language is live, and the battle's `common` GAF is
+already loaded. HUD construction satisfies the second but not, on every entry
+path, the first — a save restored while a language was still settling builds
+its HUD before the language lands, and the call there is refused. The
+replacement therefore runs from `commitBattleCandidate`, the one point every
+windowed entry passes through (map, mission, online, replay, save restore)
+after both facts hold and before the first frame. Capture routes compose
+without a shell and never commit, so they still label at HUD construction.
+Switching language during a battle is the third case: `completeLanguage`
+relabels the HUD it already has once the new language goes live. All three
+call the same helper, which rereads the authored GAF and is idempotent.
+
+`applyLanguage` polls the font request in the call that starts it: an embedded
+build has the atlases merged by then, so a restored battle is composed under
+the live language rather than under the previous one.
+
+Capture routes (`--shot`, `--film`, `--shot-debris`) compose without a shell
+and never load the settings block, so they activate `--language` themselves
+before composing. Only the language is touched; display and effects stay the
+capture's own so two runs of one script still match. A missing catalog
+degrades to English with a notice rather than failing the capture.
+
+### When the language has to be known
+
+Ordinary text does not need the language early: the retail menus, the
+`screenkit` screens and chat look each caption up at draw time, so a change
+reaches them on the next frame.
+
+One surface is written once and then stops following: the command bar's
+button art, which `ReplaceCommandButtons` paints into GAF frames. Everything
+else resolves its caption when it is drawn — the menus, the `screenkit`
+screens, chat.
+
+Unit, weapon and feature text is the other exception, and it no longer
+depends on the timing at all. The passes that used to rewrite it into the
+records (`ApplyUnitText`, `ApplyWeaponText`, `ApplyFeatureText`) are disabled,
+so the text stays as the content has it. The rewrite would have to run again
+for every language a session passes through — one loaded battle keeps one
+catalog for its whole life — and it is not a lookup the draw path can
+substitute, so switching it off was the honest option until the catalog
+rebuild exists.
+
+The button art could be deferred instead — the replacement rereads the
+authored GAF from the VFS on every call and is idempotent, so it can run again
+under a new language. Deferring it to the first draw would still leave the
+same question at that point, and would add a re-bake plus the relayout of
+anything measured from the old glyphs.
+
+The language is therefore settled at the earliest point that owns it: the
+settings block, in the call that loads it, with `--language` overriding for
+one run, and the capture routes activating it for themselves. No surface then
+depends on when it happens to be built.
+
+What has to be early is the glyph request, not the choice. A browser host
+fetches the optional atlases over the network and activates the language only
+when they arrive, so requesting them in the call that selects the language is
+what keeps a battle composed moments later — a restored save in particular —
+from opening in the previous language and switching under the player. An
+embedded build merges the atlases on that same call, where the ordering is
+invisible either way.
+
 ## Choosing the language
 
 - The `language` setting holds a language code, or nothing for English.
@@ -127,10 +212,13 @@ catalog entries that happen to match it.
 
 These stay as the game's files have them:
 - the menus drawn in the original game's art;
-- the battle interface;
+- the battle interface's authored panels, its button art aside from the
+  command bar's captions;
 - unit names and descriptions;
 - mission briefings.
 
 Translating them needs glyphs in the game's GAF/FNT fonts, and the text
-retail draws from `translate.tdf` and the GUI files. That is not part of
-this change.
+retail draws from `translate.tdf` and the GUI files. The command bar is the
+one surface of the retained battle interface that carries a catalog entry
+today (`ReplaceCommandButtons`, above); the rest of that interface needs the
+same treatment before it can follow the language.

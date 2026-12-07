@@ -196,6 +196,7 @@ func runShot(opts Options, cs *contentSet) error {
 			return err
 		}
 	}
+	activateCaptureLanguage(opts)
 	b, err = composeBattleEntryWithDetail(sess, authoritative.Session.Catalog, cs, cl, nil, captureDetailArt(opts, cs, sess.World))
 	if err != nil {
 		recording.abort()

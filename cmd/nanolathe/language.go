@@ -57,6 +57,10 @@ func (g *gameShell) applyLanguage() {
 	if isCJK {
 		g.languagePending = code
 		film.EnableCJKForLanguage(code)
+		// Embedded atlases are already decoded by the time EnableCJK returns,
+		// so this settles the switch in the same call; a host that still has to
+		// fetch keeps the pending choice and polls it on later steps.
+		g.pollLanguage()
 		return
 	}
 
@@ -115,6 +119,12 @@ func (g *gameShell) completeLanguage(ready bool, err error) {
 		code := g.languagePending
 		g.languagePending = ""
 		g.setInterfaceLanguage(code)
+		// A battle that was already running when the choice changed still
+		// carries the previous language's captions; the entry points label a
+		// fresh battle themselves.
+		if g.battle != nil && g.battle.hud != nil && g.battle.hud.windowContext != nil {
+			relabelCommandButtons(g.battle.hud.windowContext.content, g.battle.hud.common)
+		}
 		if s := nlScreenInst; s != nil && s.open && s.shell() == g {
 			if !s.touched["language"] {
 				s.draft.language = languageIndex()
