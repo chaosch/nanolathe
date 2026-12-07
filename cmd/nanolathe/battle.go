@@ -339,10 +339,10 @@ type battleSession struct {
 	// the committed-frame walk advances past the cursor and wraps once.
 	communityBuilderCursor pool.Handle
 	communityFactoryCursor pool.Handle
-	// pickFeature 缓存，只针对残骸FeatureContainsPoint昂贵检测
-	cachedPickSX, cachedPickSY int32
-	cachedPickCam              *camera.Camera
-	cachedPickRet              struct {
+	// featureHitMemo keeps the expensive FeatureContainsPoint geometry only
+	// for the current frame and pointer (see featureContains).
+	featureHitMemo featureContainsMemo
+	cachedPickRet  struct {
 		ground frame.FeatureView
 		pos    orders.ResolvePos
 		hit    bool

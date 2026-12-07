@@ -76,7 +76,7 @@ func filterUnitViewerEntries(entries []unitViewerEntry, query string) []unitView
 			continue
 		}
 		name := strings.ToLower(hud.UnitName(entry.Def))
-		identity := strings.ToLower(hud.UnitName(entry.Def))
+		identity := strings.ToLower(entry.Def.UnitName)
 		key := strings.ToLower(entry.Key)
 		matches := true
 		for _, token := range tokens {

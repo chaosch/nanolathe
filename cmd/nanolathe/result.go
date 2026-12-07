@@ -350,7 +350,13 @@ func (b *battleSession) populateResultMissions() {
 			}
 		}
 		mn, _ := content.GlobalTranslations.GetMission(i18n.Language(), strings.ToLower(stub.MissionFile))
-		items[i] = string([]byte{mark, ' '}) + mn.Name
+		name := mn.Name
+		if name == "" {
+			// Fall back to the mission file's own name: the translation is
+			// preferred, never the only source.
+			name = stub.Name
+		}
+		items[i] = string([]byte{mark, ' '}) + name
 
 		if stub.Index == selected {
 			row = i

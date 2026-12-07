@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/nanolathe-gg/nanolathe/internal/camera"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
@@ -13,11 +14,6 @@ import (
 // Modern also admits projected submerged corpse bodies in the main viewport
 // (interface design "Modern submerged wreck picking").
 func (b *battleSession) pickFeature(sx, sy int32, pos orders.ResolvePos) (frame.FeatureView, orders.ResolvePos, bool) {
-	// 缓存命中：鼠标+相机完全没变，直接返回上次结果，跳过昂贵的FeatureContainsPoint
-	if sx == b.cachedPickSX && sy == b.cachedPickSY && b.cam == b.cachedPickCam {
-		return b.cachedPickRet.ground, b.cachedPickRet.pos, b.cachedPickRet.hit
-	}
-
 	f, ok := b.currentSnapshot()
 	if !ok {
 		return frame.FeatureView{}, pos, false
@@ -34,24 +30,11 @@ func (b *battleSession) pickFeature(sx, sy int32, pos orders.ResolvePos) (frame.
 	}
 	if b.sess.Rules.Orders == nil || !b.sess.Rules.Orders.PicksSubmergedWrecks() || b.cl == nil || b.cat == nil ||
 		b.classifyPointer(sx, sy) != battlePointerViewport || b.megamapOwnsPointer(sx, sy) {
-		// 更新缓存之后再return
-		b.cachedPickSX = sx
-		b.cachedPickSY = sy
-		b.cachedPickCam = b.cam
-		b.cachedPickRet.ground = ground
-		b.cachedPickRet.pos = pos
-		b.cachedPickRet.hit = groundHit
 		return ground, pos, groundHit
 	}
 	// A visible unit keeps its ordinary target word; a wreck behind it must
 	// not substitute a different command point or feature capability.
 	if h, _, hit := b.pickPresentedUnit(f, sx, sy, f.ViewingPlayer); hit && h != 0 {
-		b.cachedPickSX = sx
-		b.cachedPickSY = sy
-		b.cachedPickCam = b.cam
-		b.cachedPickRet.ground = ground
-		b.cachedPickRet.pos = pos
-		b.cachedPickRet.hit = groundHit
 		return ground, pos, groundHit
 	}
 	// Stable committed feature order breaks a projected overlap tie. The
@@ -66,7 +49,7 @@ func (b *battleSession) pickFeature(sx, sy int32, pos orders.ResolvePos) (frame.
 			continue
 		}
 		wx, wz := world.PlacementCenter(v.CX, v.CZ, max(int32(v.FootX), 1), max(int32(v.FootZ), 1))
-		if !snapshotFeatureMappedAt(f, wx, f.Visibility.SeaLevel, wz, f.ViewingPlayer) || !b.cl.FeatureContainsPoint(v, b.cam, sx, sy) {
+		if !snapshotFeatureMappedAt(f, wx, f.Visibility.SeaLevel, wz, f.ViewingPlayer) || !b.featureContains(v, f.Tick, sx, sy) {
 			continue
 		}
 		if groundHit && ground.InstanceID == v.InstanceID && ground.CX == v.CX && ground.CZ == v.CZ {
@@ -77,14 +60,6 @@ func (b *battleSession) pickFeature(sx, sy int32, pos orders.ResolvePos) (frame.
 		retGround, retHit = v, true
 		break
 	}
-
-	// 写入缓存
-	b.cachedPickSX = sx
-	b.cachedPickSY = sy
-	b.cachedPickCam = b.cam
-	b.cachedPickRet.ground = retGround
-	b.cachedPickRet.pos = retPos
-	b.cachedPickRet.hit = retHit
 
 	return retGround, retPos, retHit
 }
@@ -108,4 +83,40 @@ func (b *battleSession) pickContextualWreckWorkers(sx, sy int32, command *sessio
 	if len(command.Handles) != 0 {
 		command.Position = goal
 	}
+}
+
+// featureContainsMemo keeps FeatureContainsPoint answers for one committed
+// frame and pointer. Only the geometry test is memoised: the pick answer also
+// reads units, fog visibility and wreck ownership, all of which can change
+// inside the same tick, so caching the whole answer handed a stale wreck to a
+// click that had moved onto a unit.
+type featureContainsMemo struct {
+	tick   uint32
+	sx, sy int32
+	cam    *camera.Camera
+	hits   map[featureHitKey]bool
+}
+
+// featureHitKey names one feature's geometry: the model reference is part of
+// the sprite test, so a body whose model is swapped must be asked again.
+type featureHitKey struct {
+	instance uint64
+	model    string
+}
+
+func (b *battleSession) featureContains(v frame.FeatureView, tick uint32, sx, sy int32) bool {
+	if b == nil || b.cl == nil || b.cam == nil {
+		return false
+	}
+	m := &b.featureHitMemo
+	if m.hits == nil || m.tick != tick || m.sx != sx || m.sy != sy || m.cam != b.cam {
+		*m = featureContainsMemo{tick: tick, sx: sx, sy: sy, cam: b.cam, hits: make(map[featureHitKey]bool, 4)}
+	}
+	key := featureHitKey{instance: v.InstanceID, model: v.Model}
+	if hit, ok := m.hits[key]; ok {
+		return hit
+	}
+	hit := b.cl.FeatureContainsPoint(v, b.cam, sx, sy)
+	m.hits[key] = hit
+	return hit
 }
