@@ -5162,6 +5162,14 @@ text, and pulls the camera back from ×0.9 until the ring the switch
 controls fits the picture instead of being clipped by its edges. Placement stays
 a presentation-only guide either way.
 
+The **Fog memory** card previews its own fogged scene rather than a battle
+closeup: the viewer's scout stands at the rim of its own sight, watching an
+enemy radar tower across open ground, then withdraws out of it. With fog memory
+on, the client keeps the already seen tower painted as a ghost in the explored
+gray; with it off, the tower is culled and the gray ground is left bare. The
+card shows only the switch, not the window: a minute, ten minutes, an hour and
+forever all read the same in the scene's twelve second loop.
+
 Both switches are Nanolathe UI policy rather than historical mod or retail
 claims; the hosted mods' configs keep their own defaults.
 

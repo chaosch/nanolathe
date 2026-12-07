@@ -685,7 +685,13 @@ func (s *nlScreen) graphicsCards() []nlCard {
 				}
 				return "Ghosts you have seen fade a minute after your sight leaves."
 			},
-			scene: func(*nlDraft, int) string { return "closeup" },
+			scene: func(*nlDraft, int) string { return "fogMemory" },
+			render: func(_ *nlDraft, v int, r *nlRender) {
+				r.fogMemory = -1
+				if v != 0 {
+					r.fogMemory = 1
+				}
+			},
 		},
 	}
 }

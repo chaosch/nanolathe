@@ -210,6 +210,16 @@ var nlPresets = map[string]nlPreset{
 		// Sight card's edge visibly moves with the factor (see circular).
 		circular: true,
 	},
+	// fogMemory is fogged ground for the Fog memory card: the viewer's scout
+	// watches an enemy radar tower, then withdraws past its own sight, so the
+	// tower is either kept painted in the explored gray or disappears with the
+	// sight (nlStageFogMemory).
+	"fogMemory": {
+		scene:  film.Scene{Kind: "battle", Map: "Greenhaven", Seed: 7, PreTicks: 30, Roster: "armor", PerSide: 0, Buildings: 0, Fog: true, Anchor: []int32{832, 4520}},
+		camera: still(0, 0, 1.4),
+		loop:   12,
+		stage:  nlStageFogMemory,
+	},
 	// closeup holds the detail view's own factor, so the Classic executor,
 	// which draws only the native and 2x steps, frames it exactly as
 	// Enhanced does and the renderer compare lines up (DESIGN_GPU_RENDERER
@@ -1336,4 +1346,68 @@ func nlRefusal(s *session.Session, def *content.UnitDef, x, z int32) string {
 		return ": " + err.Error()
 	}
 	return ": the spot is taken by the scene"
+}
+
+// nlStageFogMemory stages the Fog memory card's subject: an enemy radar tower
+// in the open, with the viewer's scout standing at the rim of its own sight,
+// so the tower is revealed on the first frame. The scout then withdraws west
+// out of the sight, leaving the tower's ground explored but unseen: with fog
+// memory on the client keeps painting the tower as a ghost, with it off the
+// tower is culled and the gray ground is left bare.
+func nlStageFogMemory(st *nlStage) {
+	s := st.s
+	own, foe := s.LocalOwner, s.EnemyOwner
+	towerName := st.roster.pick("armrad", 1, nlRadar, nil)
+	if towerName == "" {
+		towerName = st.roster.leastRange(nlRadar, 1)
+	}
+	tdef, ok := s.Catalog.Unit(towerName)
+	if !ok {
+		st.limit("This content has no radar structure for the fog memory preview.")
+		return
+	}
+	tx, tz, _, placed := st.spot(tdef, st.cx+280, st.cz+30, 8)
+	if !placed {
+		st.limit("The fog memory preview found no ground for its tower.")
+		return
+	}
+	if st.unit(towerName, foe, tx, tz, 8) == nil {
+		st.limit("The fog memory preview could not stage its tower.")
+		return
+	}
+	// A construction kbot is the viewer's scout: small, mobile, unarmed, and
+	// its plain sight radius reveals ground rather than a sensor ring.
+	watchName := st.roster.pick("armpeep", 0, nlAircraft, nil)
+	if watchName == "" {
+		watchName = st.roster.pick("corfink", 0, nlAircraft, nil)
+	}
+	if watchName == "" {
+		watchName = st.roster.pick("", 0, nlAircraft, nil)
+	}
+
+	wdef, ok := s.Catalog.Unit(watchName)
+	if !ok {
+		st.limit("This content has no mobile viewer unit for the fog memory preview.")
+		return
+	}
+	sight := wdef.SightDistance
+	if sight <= 0 {
+		sight = 200
+	}
+	// The scout stands well inside its sight, so terrain never leaves the
+	// tower unseen on the first frame, but close enough to the rim that a
+	// short withdrawal empties the tower's ground of sight within the first
+	// seconds of the loop.
+	wx, wz, _, ok := st.spot(wdef, tx-sight*70/100, tz, 6)
+	if !ok {
+		st.limit("The fog memory preview found no ground for its scout.")
+		return
+	}
+	scout := st.airOrUnit(watchName, own, wx, wz, 0)
+	nlHold(scout)
+	rx := wx - sight*90/100
+	back := func(s *session.Session, tick int) {
+		filmOrder(s, scout, 9, nlFixed(rx), nlFixed(wz))
+	}
+	st.at(30, back)
 }

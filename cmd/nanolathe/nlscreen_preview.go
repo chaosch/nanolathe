@@ -155,7 +155,11 @@ type nlRender struct {
 	arrival         bool
 	placementRanges bool
 	placementRadar  bool
-	classic         bool
+	// fogMemory is three-state: 0 leaves the preview's own fog memory
+	// setting alone, positive turns remembered-structure ghosts on and
+	// negative turns them off, so a fogged scene can show the switch.
+	fogMemory int
+	classic   bool
 	// fps throttles background refresh. The Frame rate card overrides the
 	// ordinary 30 FPS budget; zero refreshes on every display frame.
 	fps int
@@ -1051,6 +1055,9 @@ func (p *nlPreview) render(g *nlGPU, inst *nlPreviewInstance, r nlRender, into *
 	}
 	inst.b.hostPresentation.PlacementWeaponRanges = boolInt(r.placementRanges)
 	inst.b.hostPresentation.PlacementRadarRanges = boolInt(r.placementRadar)
+	if r.fogMemory != 0 {
+		cl.SetFogMemory(r.fogMemory > 0)
+	}
 	w, h := inst.key.w, inst.key.h
 	if *into == nil || (*into).Bounds().Dx() != w || (*into).Bounds().Dy() != h {
 		*into = ebiten.NewImage(w, h)
