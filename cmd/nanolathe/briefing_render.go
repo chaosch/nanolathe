@@ -233,7 +233,20 @@ func applyRetailContinuationProgress(progress *session.BankProgress, thumbs [25]
 }
 
 func readBriefingText(cs *contentSet, name string) string {
-	if cs == nil || cs.fs == nil || strings.TrimSpace(name) == "" {
+	if cs == nil {
+		return ""
+	}
+	return readBriefingTextFS(cs.fs, name)
+}
+
+// readBriefingTextFS is the same reader without the content set, so the
+// in-battle briefing window can reach the translated brief from the HUD's own
+// filesystem. The translation store is consulted first whenever the language
+// is not English: the authored camps/briefs text is English only, and the
+// pager wraps before anything is drawn, so a later per-line lookup could never
+// match a whole sentence.
+func readBriefingTextFS(fs vfs.FSOps, name string) string {
+	if fs == nil || strings.TrimSpace(name) == "" {
 		return ""
 	}
 	var data []byte
@@ -242,7 +255,7 @@ func readBriefingText(cs *contentSet, name string) string {
 		str, _ := content.GlobalTranslations.GetBrief(i18n.Language(), strings.ToLower(name))
 		return string(str.Text)
 	} else {
-		data, err = cs.fs.ReadFileLimit(briefingMediaPath(name, "txt"), int64(formats.DefaultTDFLimits().MaxBytes))
+		data, err = fs.ReadFileLimit(briefingMediaPath(name, "txt"), int64(formats.DefaultTDFLimits().MaxBytes))
 	}
 	if err != nil {
 		return ""

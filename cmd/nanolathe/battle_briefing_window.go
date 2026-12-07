@@ -13,9 +13,9 @@ package main
 // under [07 R-FE-02 §2][07 R-FE-01 §4].
 
 import (
-	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/mission"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
 )
@@ -72,6 +72,13 @@ func (b *battleSession) openBattleBriefingWindow() {
 	controller := NewCampaignBriefingController(b.sess.Mission, side, nil, nil)
 	h.info.briefing = controller
 	h.info.briefingFont = window.Font(h.fs, uint8(side+1))
+	// The campaign screen forces the CJK cell height on this font so the
+	// wrapper, the lines-per-page divide and the tier pick all read one
+	// height; without it the in-battle region wraps to the authored FNT
+	// height and lays CJK at the wrong step.
+	if h.info.briefingFont != nil && i18n.I18nLanguageNeedCJK() {
+		h.info.briefingFont.Height = briefCJKFontHeight()
+	}
 	if b.sess.Mission != nil && b.sess.Mission.OTA != nil {
 		globals := mission.DecodeMissionGlobals(b.sess.Mission.OTA.Global)
 		controller.text = battleBriefingText(b, globals.Brief)
@@ -84,21 +91,16 @@ func (b *battleSession) openBattleBriefingWindow() {
 	controller.SetTextRegion(controller.text, int(rect.W), int(rect.H), h.battleBriefingTextHeight(), h.battleBriefingTextWidth)
 }
 
-// battleBriefingText reads the mission's authored slot-2 briefing file through
-// the same `camps\briefs` path the campaign screen uses [08 R-CAMP-01 §2].
+// battleBriefingText reads the mission's authored slot-2 briefing through the
+// campaign screen's own reader: the translation store first, the `camps\briefs`
+// file only when the language is English [08 R-CAMP-01 §2].
 func battleBriefingText(b *battleSession, name string) string {
 	if b == nil || b.hud == nil || b.hud.fs == nil {
 		return ""
 	}
-	logical := briefingMediaPath(name, "txt")
-	if logical == "" {
-		return ""
-	}
-	data, err := b.hud.fs.ReadFileLimit(logical, int64(formats.DefaultTDFLimits().MaxBytes))
-	if err != nil {
-		return ""
-	}
-	return string(data)
+	// Same reader the campaign screen uses, so the in-battle window sees the
+	// same translated brief instead of the authored English text.
+	return readBriefingTextFS(b.hud.fs, name)
 }
 
 // battleBriefingTextWidth and battleBriefingTextHeight are the text region
@@ -193,6 +195,9 @@ func (h *retailBattleHUD) drawBattleBriefingLine(c *client.Client, text string, 
 	}
 	if h.info.briefingFont != nil {
 		width, _ := c.Size()
+		if i18n.I18nLanguageNeedCJK() {
+			h.info.briefingFont.Height = briefCJKFontHeight()
+		}
 		c.UITextWidth(h.info.briefingFont, text, x, y, width-x, color)
 		return
 	}
