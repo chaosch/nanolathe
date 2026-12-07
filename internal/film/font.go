@@ -12,6 +12,17 @@ import (
 	"sync/atomic"
 )
 
+// tierFrameKey names one in-game frame of a glyph. The tier alone is not
+// enough: the caller picks the advance from its own metrics, so the same
+// glyph can need a wider frame at one site than at another. Placement is not
+// part of the key any more — CJK atlas frames carry no GAF bearing and are
+// drawn at a fixed offset below the pen, so the frame no longer stores a
+// per-caller YOffset.
+type tierFrameKey struct {
+	tier    string
+	advance uint16
+}
+
 type AtlasGlyph struct {
 	X, Y, W, H int
 	Left, Top  int
@@ -21,8 +32,8 @@ type AtlasGlyph struct {
 	// resolution the Latin faces use.
 	Scale       float64
 	Levels      []*image.Gray
-	cachedFrame *formats.GAFFrame            // cache
-	tierFrames  map[string]*formats.GAFFrame // cache by tier
+	cachedFrame *formats.GAFFrame                  // cache
+	tierFrames  map[tierFrameKey]*formats.GAFFrame // cache by tier and metrics
 }
 
 // Units is how many face Units one atlas texel of the Glyph covers.

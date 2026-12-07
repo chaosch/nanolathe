@@ -36,5 +36,5 @@ func retailGAFGlyphCJK(font *formats.GAFEntry, r rune) *formats.GAFFrame {
 		// an authored advance instead of vanishing from the line.
 		return retailGAFGlyph(font, '?')
 	}
-	return g.FrameFor(tier.Name, uint16(g.Advance), int16(retailGAFBaselineHeight(font))+2)
+	return g.FrameFor(tier.Name, uint16(g.Advance))
 }

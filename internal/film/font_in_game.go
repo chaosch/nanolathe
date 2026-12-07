@@ -356,18 +356,19 @@ func (g *AtlasGlyph) Frame() *formats.GAFFrame {
 }
 
 // 2. FrameFor 必须一开始就查 map，命中直接返回，完全不碰 Frame()
-func (g *AtlasGlyph) FrameFor(tierName string, advance uint16, yOffset int16) *formats.GAFFrame {
+func (g *AtlasGlyph) FrameFor(tierName string, advance uint16) *formats.GAFFrame {
 	if g == nil {
 		return nil
 	}
 
 	// 【核心修复】：先查缓存，命中直接返回，绝不分配！
+	key := tierFrameKey{tier: tierName, advance: advance}
 	if g.tierFrames != nil {
-		if f, ok := g.tierFrames[tierName]; ok {
+		if f, ok := g.tierFrames[key]; ok {
 			return f
 		}
 	} else {
-		g.tierFrames = make(map[string]*formats.GAFFrame)
+		g.tierFrames = make(map[tierFrameKey]*formats.GAFFrame)
 	}
 
 	// 只有该字号第一次渲染时，才会走到这里
@@ -379,9 +380,11 @@ func (g *AtlasGlyph) FrameFor(tierName string, advance uint16, yOffset int16) *f
 	// 为该字号创建一个独立的 frame 副本
 	f := *base
 	f.Width = advance
-	f.YOffset = yOffset
+	// Placement belongs to the draw site now: CJK atlas frames are blitted a
+	// fixed offset below the pen instead of carrying a per-caller bearing.
+	f.YOffset = 0
 
-	g.tierFrames[tierName] = &f
+	g.tierFrames[key] = &f
 	return &f
 }
 func TextFaceInGame(name string) *AtlasFace {

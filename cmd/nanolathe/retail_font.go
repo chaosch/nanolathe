@@ -100,6 +100,25 @@ func retailGAFBaselineHeight(font *formats.GAFEntry) int {
 	return 0
 }
 
+// retailCJKGlyphTop is where a CJK atlas frame's top edge goes relative to the
+// pen. The atlas faces are baked with the body sitting about a pixel below the
+// top of the cell, so two pixels down reproduces the retail cap rule without
+// asking the caller's font what its capital-I height is. Frontend strings that
+// carry CJK are translated wholesale, so there is no mixed Latin baseline to
+// line up with.
+const retailCJKGlyphTop = 2
+
+// retailGlyphTop resolves the top edge of one glyph frame. CJK frames have no
+// authored GAF bearing (YOffset is zero), so they use the fixed rule above;
+// every other frame keeps the authored offset normalized by the font's
+// capital-I height.
+func retailGlyphTop(r rune, frame *formats.GAFFrame, penY, baselineHeight int) int {
+	if i18n.HasCJK(string(r)) {
+		return penY - retailCJKGlyphTop
+	}
+	return penY - (int(frame.YOffset) - baselineHeight)
+}
+
 func (g *gameShell) retailTextWidth(text string) int {
 	if font := g.retailGAFTextFont(); font != nil {
 		return retailGAFTextWidth(font, text)
@@ -153,7 +172,7 @@ func drawRetailGAFTextClipped(c *client.Client, font *formats.GAFEntry, text str
 		if r != 0x20 {
 			c.UIBlitClipped(frame,
 				x-int(frame.XOffset),
-				y-(int(frame.YOffset)-baselineHeight),
+				retailGlyphTop(r, frame, y, baselineHeight),
 				clipX, clipY, clipW, clipH,
 			)
 		}
@@ -251,12 +270,12 @@ func drawRetailGAFTextLit(c *client.Client, font *formats.GAFEntry, text string,
 			if i18n.HasCJK(string(r)) {
 				c.UIBlit(frame,
 					x-int(frame.XOffset),
-					y-(int(frame.YOffset)-baselineHeight),
+					retailGlyphTop(r, frame, y, baselineHeight),
 				)
 			} else {
 				c.UIBlitLit(frame,
 					x-int(frame.XOffset),
-					y-(int(frame.YOffset)-baselineHeight),
+					retailGlyphTop(r, frame, y, baselineHeight),
 					pal, shade,
 				)
 			}
