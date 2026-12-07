@@ -809,35 +809,20 @@ func (c *Client) drawWorldPass(cur *frame.Frame, ok bool) {
 	//		c.drawFeature(d.feature)
 	//	}
 	//}
-	// 获取当前屏幕尺寸（留出大概的边界缓冲区）
-	screenW, screenH := c.recordExtent() // 如果拿不到用 c.width, c.height 也行
-	margin := int32(128)                 // 给大型机甲留个 128 像素的余量，防止刚出屏幕边缘一半就消失
-
 	for _, d := range b.ordered() {
 		if !win.admitsPassARow(d.row) {
 			continue
 		}
-
-		// 【核心修改】：先检查单位是否在屏幕（或视口）外！
 		if d.unit != nil {
-			// d.screenX 和 d.screenY 是单位在屏幕上的位置
-			if d.screenX < -margin || d.screenX > int32(screenW)+margin ||
-				d.screenY < -margin || d.screenY > int32(screenH)+margin {
-				continue // 在屏幕外，直接跳过！绝对不生成模型，不调用 presentUnit
-			}
-
+			// Pass A is every unit whose mode mirror is 1: grounded movers
+			// and every structure. Airborne and carried units are pass B's
+			// [03 R-RAST-01 §7][04 R-MOV-01 §8].
 			if d.unit.MoverMode == moverModeGrounded {
-				c.presentUnit(d) // 只有屏幕内的才画
+				c.presentUnit(d)
 			}
 			continue
 		}
-
 		if d.feature != nil {
-			// 地形特征（树、石头）同样做屏幕外剔除
-			if d.screenX < -margin || d.screenX > int32(screenW)+margin ||
-				d.screenY < -margin || d.screenY > int32(screenH)+margin {
-				continue
-			}
 			c.drawFeature(d.feature)
 		}
 	}
@@ -879,20 +864,10 @@ func (c *Client) drawWorldPassB(cur *frame.Frame, ok bool) {
 		return
 	}
 
-	screenW, screenH := c.recordExtent()
-	margin := int32(128)
-
 	for _, d := range c.worldBuckets.ordered() {
 		if d.unit == nil || d.unit.MoverMode == moverModeGrounded {
 			continue
 		}
-
-		// 【核心修改】：屏幕外直接跳过
-		if d.screenX < -margin || d.screenX > int32(screenW)+margin ||
-			d.screenY < -margin || d.screenY > int32(screenH)+margin {
-			continue
-		}
-
 		c.presentUnit(d)
 	}
 }
