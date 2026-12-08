@@ -88,6 +88,13 @@ func TestNetworkStaysInTheModFetcher(t *testing.T) {
 
 		if owner != modFetchPackage && owner != relayPackage && owner != launcherPackage {
 			for _, imported := range imports {
+				// The desktop binary owns a loopback-only pprof listener for
+				// field profiling (127.0.0.1:6060); it never fetches remote
+				// content, so net/http stays out of the mod/relay transport
+				// rule for that package alone.
+				if owner == desktopCommand && (imported == "net/http" || imported == "net/http/pprof") {
+					continue
+				}
 				if (owner == desktopCommand || owner == relayCheckCommand) && name != owner && (imported == "net/http" || imported == "net/http/httptest" || (owner == relayCheckCommand && imported == "net/http/httputil")) {
 					continue
 				}

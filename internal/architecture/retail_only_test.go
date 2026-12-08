@@ -116,6 +116,7 @@ var sessionClosureHostEdges = map[string]string{
 	"internal/audio":   "sound playback, mixing and positional gain; the session emits cues into it",
 	"internal/camera":  "view geometry, reached through internal/hud",
 	"internal/hud":     "interface layout and drawing; the selection-group and build-page helpers the session applies from commands are integer-only",
+	"internal/i18n":    "survival wave announcements and translated unit names; no arithmetic reaches the simulation",
 	"internal/input":   "pointer and key state, reached through internal/hud",
 	"internal/palette": "display palette rebuilds, reached through internal/hud",
 	"internal/render":  "draw lists, reached through internal/hud",
