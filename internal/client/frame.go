@@ -388,6 +388,9 @@ func (c *Client) composeIndexed(cur *frame.Frame, ok bool) {
 	c.cursorPinned = false
 	c.effectStats = EffectDrawStats{}
 	c.stripStats = StripDrawStats{}
+	c.modelScratch.reportDraws(c.modelFrameSerial)
+	render.ReportOvershoot(c.modelFrameSerial)
+	render.BeginDrawFrame(c.modelFrameSerial)
 	c.modelScratch.reset()
 	c.modelScratch.active = true
 	c.modelFrameSerial++

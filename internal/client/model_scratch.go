@@ -8,22 +8,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"unsafe"
 )
 
 // Model scratch is owned by a client and borrowed for one recorded frame.
 // Slots never overlap within that frame, including nested carrier composition.
 // Diagnostic helpers outside recording retain their independently owned results.
 type modelScratch struct {
-	states     [][]compiledmodel.PieceState
-	stateNext  int
-	names      map[string]string
-	draws      []*presentationrender.DrawScratch
-	drawNext   int
-	packets    []*packetScratch
-	packetNext int
-	active     bool
-	polys      []*polyScratch
-	polyNext   int
+	states      [][]compiledmodel.PieceState
+	stateNext   int
+	names       map[string]string
+	draws       []*presentationrender.DrawScratch
+	drawNext    int
+	drawGrows   int
+	drawBorrows int
+	packets     []*packetScratch
+	packetNext  int
+	active      bool
+	polys       []*polyScratch
+	polyNext    int
 	// polySlots bounds the recording pool; zero means "not decided yet" and is
 	// resolved on the first borrow. polyWraps counts pool revolutions.
 	polySlots   int
@@ -127,6 +131,7 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 		s := &c.modelScratch
 		if s.polySlots == 0 {
 			s.polySlots = polySlotBudget()
+			notePolyArena(s.polySlots)
 		}
 		// The pool is a ring: geometry leaves its slot before the next subject
 		// borrows (it is copied into the packet arena or blitted into a target
@@ -141,6 +146,7 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 			}
 		case s.polyNext == len(s.polys):
 			s.polys = append(s.polys, &polyScratch{})
+			notePolySlotMade()
 		}
 		p = s.polys[s.polyNext]
 		s.polyNext++
@@ -165,12 +171,46 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 	return p
 }
 
+var (
+	polyArenaCount atomic.Int64
+	polySlotMade   atomic.Int64
+	// polyEnvSeen records the first raw value of the pool knob, so a run states
+	// what it received instead of what it was configured with.
+	polyEnvRaw    atomic.Pointer[string]
+	polyBudgetVal atomic.Int64
+)
+
+// notePolyArena counts a participant's arena and its resolved budget.
+func notePolyArena(budget int) {
+	polyArenaCount.Add(1)
+	polyBudgetVal.Store(int64(budget))
+}
+
+// notePolySlotMade counts a poly slot the process actually allocated, across
+// every participant arena, so "slots per arena" and "arenas" are separable.
+func notePolySlotMade() { polySlotMade.Add(1) }
+
+// PolyPoolReport returns the pool facts a run needs to explain its heap: the
+// raw environment value, the resolved budget, how many arenas resolved it, and
+// how many slots were allocated over the run.
+func PolyPoolReport() (raw string, budget, arenas, made int64) {
+	raw = "-"
+	if p := polyEnvRaw.Load(); p != nil {
+		raw = *p
+	}
+	return raw, polyBudgetVal.Load(), polyArenaCount.Load(), polySlotMade.Load()
+}
+
 // polySlotBudget reads the recording pool bound. The default sits well above the
 // composition nesting depth, so a slot is revisited only after its geometry has
 // been consumed; NANOLATHE_POLY_SLOTS=0 asks for the unbounded pool and is
 // reported as -1 so that the zero value stays "not decided yet".
 func polySlotBudget() int {
-	if raw := os.Getenv("NANOLATHE_POLY_SLOTS"); raw != "" {
+	raw := os.Getenv("NANOLATHE_POLY_SLOTS")
+	if p := new(string); !polyEnvRaw.CompareAndSwap(nil, p) {
+		*p = raw
+	}
+	if raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
 			if n == 0 {
 				return -1
@@ -182,8 +222,11 @@ func polySlotBudget() int {
 }
 
 // defaultPolySlots keeps the pool's capacity in the tens of megabytes instead of
-// the several gigabytes one slot per subject cost.
-const defaultPolySlots = 32
+// the several gigabytes one slot per subject cost. It matches the value the
+// high-poly save needs (a 3062-unit save retained 668 slots at 32 per
+// participant arena and about 1.1GB, against 8 slots and roughly 270MB), so the
+// pool stays bounded even when the knob never reaches the process.
+const defaultPolySlots = 8
 
 // sizePolySlot sizes a slot for one subject: the face records, the corner
 // lanes, the odd-height corrections and the heights. Growing the lane plane
@@ -199,6 +242,30 @@ func (c *Client) sizePolySlot(p *polyScratch, faces, corners int) {
 	p.lanes = resizeScratch(p.lanes, corners*(polyLanes+spanAttrs))
 	p.odd = resizeScratch(p.odd, corners)
 	p.heights = resizeScratch(p.heights, corners)
+}
+
+// polyPoolBytes reports this arena's retained poly pool: how many slots it
+// keeps and the bytes their four arrays hold.
+func (s *modelScratch) polyPoolBytes() (slots int, bytes int64) {
+	poly := int64(unsafe.Sizeof(screenPoly{}))
+	for _, p := range s.polys {
+		if p == nil {
+			continue
+		}
+		slots++
+		bytes += int64(cap(p.polys))*poly +
+			int64(cap(p.lanes))*4 +
+			int64(cap(p.odd)) +
+			int64(cap(p.heights))*4
+	}
+	if live := &s.live; cap(live.polys) > 0 {
+		slots++
+		bytes += int64(cap(live.polys))*poly +
+			int64(cap(live.lanes))*4 +
+			int64(cap(live.odd)) +
+			int64(cap(live.heights))*4
+	}
+	return slots, bytes
 }
 
 // next extends the borrowed slot by one face, points its corner lanes at the
@@ -386,9 +453,11 @@ func (c *Client) borrowDrawScratch() *presentationrender.DrawScratch {
 	s := &c.modelScratch
 	if s.drawNext == len(s.draws) {
 		s.draws = append(s.draws, &presentationrender.DrawScratch{})
+		s.drawGrows++
 	}
 	d := s.draws[s.drawNext]
 	s.drawNext++
+	s.drawBorrows++
 	return d
 }
 
