@@ -218,7 +218,7 @@ func (c *Client) emitGlyphs(g drawlist.Glyphs) {
 	if i18n.I18nLanguageNeedCJK() && film.CJKReady() && g.Font != nil && hasCJK(g.Text) {
 		tier := PickTier(int(g.Font.Height))
 		face := film.TextFaceInGame(tier.Name)
-		if face != nil && face.GpuTex != nil {
+		if face != nil && face.HasGPUAtlas() {
 			g.CJKFace = face
 		}
 	} else {

@@ -3,7 +3,6 @@ package film
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"image"
 	"image/png"
@@ -48,8 +47,15 @@ type AtlasFace struct {
 	Cap     float64
 	Glyphs  map[string]*AtlasGlyph
 	Kerning map[string]float64
-	GpuTex  *ebiten.Image // ★ 新增：整张大图集纹理，给 gpurender 用
+	// Atlas is the decoded sheet for the faces the GPU text path draws from.
+	// film stays displayless: it hands the pixels over and the renderer
+	// uploads them, so no Ebitengine type appears in this package.
+	Atlas image.Image
 }
+
+// HasGPUAtlas reports whether this face carries a sheet the renderer can
+// upload. Only the GPU-backed tiers set it; the rest are CPU-blitted as before.
+func (f *AtlasFace) HasGPUAtlas() bool { return f != nil && f.Atlas != nil }
 
 // loadAtlasFace decodes one atlas pair into coverage mipmaps. name is the
 // asset stem: "display" and "body" for the Latin faces, "display-cjk" and
@@ -78,10 +84,7 @@ func loadAtlasFace(name string) *AtlasFace {
 	}
 
 	if gpuAtlasFaces[strings.TrimSuffix(name, "-cjk")] {
-		face.GpuTex = ebiten.NewImageFromImage(atlas)
-		if face.GpuTex == nil {
-			println("nanolathe: film: atlas", name, "texture rejected")
-		}
+		face.Atlas = atlas
 	}
 
 	ab := atlas.Bounds()
@@ -200,19 +203,20 @@ var cjkFaces = sync.OnceValue(func() map[string]*AtlasFace {
 			faces[name] = cjk
 			continue
 		}
-		var tex *ebiten.Image
+		var tex image.Image
 		if name != "display" && name != "body" {
 			if cjk != nil {
-				tex = cjk.GpuTex
+				tex = cjk.Atlas
 			}
 		}
 		if name == "display" || name == "body" {
-			// 大字型：合并原版英文，保留原图集（如果你大图集真的需要合并的话）
+			// [EN] The large tiers merge the Latin sheet into the CJK one and
+			// upload the CJK sheet, which carries both.
 			merged := &AtlasFace{
 				Cap:     base.Cap,
 				Glyphs:  make(map[string]*AtlasGlyph, len(base.Glyphs)+len(cjk.Glyphs)),
 				Kerning: base.Kerning,
-				GpuTex:  cjk.GpuTex, // 用中文大图
+				Atlas:   cjk.Atlas,
 			}
 			for k, g := range base.Glyphs {
 				merged.Glyphs[k] = g
@@ -228,7 +232,7 @@ var cjkFaces = sync.OnceValue(func() map[string]*AtlasFace {
 				Cap:     base.Cap,
 				Glyphs:  make(map[string]*AtlasGlyph, len(base.Glyphs)+len(cjk.Glyphs)),
 				Kerning: base.Kerning,
-				GpuTex:  tex,
+				Atlas:   tex,
 			}
 			for k, g := range base.Glyphs {
 				merged.Glyphs[k] = g

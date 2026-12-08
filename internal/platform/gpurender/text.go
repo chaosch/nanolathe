@@ -9,7 +9,28 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/film"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"math"
+	"sync"
 )
+
+// cjkFaceTex uploads one film atlas sheet on first use. film holds only the
+// decoded pixels, so the texture is created here — the package that owns the
+// device — and cached by face pointer for the process lifetime.
+var cjkFaceTex sync.Map // map[*film.AtlasFace]*ebiten.Image
+
+func faceTexture(face *film.AtlasFace) *ebiten.Image {
+	if !face.HasGPUAtlas() {
+		return nil
+	}
+	if cached, ok := cjkFaceTex.Load(face); ok {
+		return cached.(*ebiten.Image)
+	}
+	tex := ebiten.NewImageFromImage(face.Atlas)
+	if tex == nil {
+		return nil
+	}
+	cjkFaceTex.Store(face, tex)
+	return tex
+}
 
 // The FNT text family for the modern executor (docs/DESIGN_GPU_RENDERER.md §2.3,
 // C-G4). Text is keyed, not destination-reading: a glyph's set bits write the
@@ -216,7 +237,7 @@ func (r *Renderer) CJKGlyphs(g drawlist.Glyphs) {
 		return
 	}
 	face := g.CJKFace.(*film.AtlasFace)
-	if face.GpuTex == nil {
+	if faceTexture(face) == nil {
 		return
 	}
 
@@ -305,7 +326,8 @@ func (r *Renderer) CJKGlyphs(g drawlist.Glyphs) {
 	tier = client.PickTier(availH)
 
 	face = film.TextFaceInGame(tier.Name)
-	if face == nil || face.GpuTex == nil {
+	tex := faceTexture(face)
+	if tex == nil {
 		return
 	}
 	// 获取切片的真实全高（因为我们在 Python 里已经裁剪了留白，这个高度就是实际最高点到最低点）
@@ -382,7 +404,7 @@ func (r *Renderer) CJKGlyphs(g drawlist.Glyphs) {
 
 			if glyph.W > 0 {
 				var imgs [4]*ebiten.Image
-				imgs[0] = face.GpuTex
+				imgs[0] = tex
 
 				// 【修改点 3】：点对点直接渲染，抛弃不稳定的 top 计算
 				// 因为所有切片的高度一致，直接用算好的居中起点
