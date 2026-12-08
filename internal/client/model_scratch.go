@@ -4,7 +4,9 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/drawlist"
 	compiledmodel "github.com/nanolathe-gg/nanolathe/internal/model"
 	presentationrender "github.com/nanolathe-gg/nanolathe/internal/render"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -12,16 +14,20 @@ import (
 // Slots never overlap within that frame, including nested carrier composition.
 // Diagnostic helpers outside recording retain their independently owned results.
 type modelScratch struct {
-	states      [][]compiledmodel.PieceState
-	stateNext   int
-	names       map[string]string
-	draws       []*presentationrender.DrawScratch
-	drawNext    int
-	packets     []*packetScratch
-	packetNext  int
-	active      bool
-	polys       []*polyScratch
-	polyNext    int
+	states     [][]compiledmodel.PieceState
+	stateNext  int
+	names      map[string]string
+	draws      []*presentationrender.DrawScratch
+	drawNext   int
+	packets    []*packetScratch
+	packetNext int
+	active     bool
+	polys      []*polyScratch
+	polyNext   int
+	// polySlots bounds the recording pool; zero means "not decided yet" and is
+	// resolved on the first borrow. polyWraps counts pool revolutions.
+	polySlots   int
+	polyWraps   int
 	images      []*imageScratch
 	imageNext   int
 	outlines    []*outlineScratch
@@ -119,7 +125,21 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 	var p *polyScratch
 	if c.modelScratch.active {
 		s := &c.modelScratch
-		if s.polyNext == len(s.polys) {
+		if s.polySlots == 0 {
+			s.polySlots = polySlotBudget()
+		}
+		// The pool is a ring: geometry leaves its slot before the next subject
+		// borrows (it is copied into the packet arena or blitted into a target
+		// inside the same call), and carrier nesting is shallow, so reusing a
+		// bounded number of slots is safe and stops a 3300-unit battle from
+		// retaining one slot — and its capacity — per subject.
+		switch {
+		case s.polySlots > 0 && len(s.polys) >= s.polySlots:
+			if s.polyNext >= len(s.polys) {
+				s.polyNext = 0
+				s.polyWraps++
+			}
+		case s.polyNext == len(s.polys):
 			s.polys = append(s.polys, &polyScratch{})
 		}
 		p = s.polys[s.polyNext]
@@ -144,6 +164,26 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 	p.corner = 0
 	return p
 }
+
+// polySlotBudget reads the recording pool bound. The default sits well above the
+// composition nesting depth, so a slot is revisited only after its geometry has
+// been consumed; NANOLATHE_POLY_SLOTS=0 asks for the unbounded pool and is
+// reported as -1 so that the zero value stays "not decided yet".
+func polySlotBudget() int {
+	if raw := os.Getenv("NANOLATHE_POLY_SLOTS"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			if n == 0 {
+				return -1
+			}
+			return n
+		}
+	}
+	return defaultPolySlots
+}
+
+// defaultPolySlots keeps the pool's capacity in the tens of megabytes instead of
+// the several gigabytes one slot per subject cost.
+const defaultPolySlots = 32
 
 // sizePolySlot sizes a slot for one subject: the face records, the corner
 // lanes, the odd-height corrections and the heights. Growing the lane plane
