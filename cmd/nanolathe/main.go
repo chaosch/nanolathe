@@ -7,11 +7,41 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"io"
 	"os"
+	"runtime/debug"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nanolathe-gg/nanolathe/internal/install"
 	"github.com/nanolathe-gg/nanolathe/internal/platform/benchlock"
 )
+
+// gcPercentEnv sets the collector's heap target for a run without a rebuild.
+// Unset keeps the runtime's own GOGC, so a shipped build is unchanged; a heavy
+// battle can then trade resident memory for collector time, which is the single
+// largest runtime cost on a 3000-unit scene. The value is Turner's percentage
+// (200 collects when the live heap doubles), not a byte limit.
+const gcPercentEnv = "NANOLATHE_GC_PERCENT"
+
+var gcPercentOnce sync.Once
+
+// applyHeapTuning reads gcPercentEnv once per process. It runs before any
+// battle is composed, so the first collector cycle already uses the setting.
+func applyHeapTuning(out io.Writer) {
+	gcPercentOnce.Do(func() {
+		raw := os.Getenv(gcPercentEnv)
+		if raw == "" {
+			return
+		}
+		percent, err := strconv.Atoi(raw)
+		if err != nil || percent < 0 {
+			fmt.Fprintf(out, "%s: ignoring %q, want a non-negative integer\n", gcPercentEnv, raw)
+			return
+		}
+		debug.SetGCPercent(percent)
+		fmt.Fprintf(out, "%s: GC percent %d\n", gcPercentEnv, percent)
+	})
+}
 
 // BattleSeeds is the explicit pair selected at a battle boundary. The
 // composition layer owns selection; the session receives the pair before it
@@ -41,6 +71,7 @@ func newBattleSeedSource(opts Options) BattleSeedSource {
 // mainOptions parses command-line options without exiting so the Darwin entry
 // point can decide whether it must hand the process main thread to AppKit.
 func mainOptions(args []string, out io.Writer) (Options, int, bool) {
+	applyHeapTuning(out)
 	opts, err := parseFlags(args, out)
 	if err != nil {
 		if errors.Is(err, ErrHelp) {

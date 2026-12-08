@@ -1839,6 +1839,25 @@ builds a piece's world transform by composing ancestors after descendants. A
 leaf with a vertex and no primitive is a valid attachment and emission point,
 not a defect.
 
+`Binding.ComposePiece` is the locator every simulation consumer of a piece
+point goes through, and it composes only the queried piece's leaf→root chain.
+The remap is a single pass over that chain through the binding's inverse
+`PieceMap` (model index to COB index, last owner winning exactly as the
+full-table remap did), so the buffer it reuses between calls carries stale
+words outside the chain; nothing reads them, and the model root — which
+`FoldRootAngles` writes even off-chain — is zeroed when the chain does not
+reach it. The result is memoized per COB piece against the chain words it read and the
+orientation triple: a piece whose chain still holds the same rotation and
+translation words, at the unit's heading, pitch and bank, answers from the
+memo instead of recomposing. The comparison is made against the live
+`VM.Pieces`, not against a counter, because `VM.Pieces` is exported and both
+the admission path's tests and any direct writer can change it without telling
+the binding; a stale memo would then be answered as a current pose. A rejected
+memo costs one walk over the chain, and a script that rotates a piece and then
+reads it recomposes — the pose the runtime would have composed. Consumers
+reading a transport hang point or an idle turret barrel each tick therefore
+pay a comparison rather than a tree walk with rotations.
+
 ## 3. Contracts
 
 ### 3.1 Units — C1…C3

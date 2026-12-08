@@ -26,6 +26,11 @@ type modelScratch struct {
 	imageNext   int
 	outlines    []*outlineScratch
 	outlineNext int
+	// live is the transient outer slot: the one borrow that is not recording,
+	// which is every live projection lane subject. Its geometry is consumed
+	// into a packet or a target before the next subject borrows, so it can be
+	// reused instead of grown from nil each call.
+	live polyScratch
 	// projectiles are the standalone model calls' slots. A projectile's parent
 	// and child calls are live together, so each call takes its own slot.
 	projectiles    []*presentationrender.ProjectileScratch
@@ -119,9 +124,32 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 		}
 		p = s.polys[s.polyNext]
 		s.polyNext++
+		notePolyBorrow(false, faces, corners)
 	} else {
-		p = &polyScratch{}
+		// Outside the composition pass the slots belong to the frame, but a
+		// live projection lane caller consumes its geometry before the next
+		// subject borrows: the corners are copied into the packet arena or
+		// blitted into a target inside the same call. Keeping one outer slot
+		// therefore costs nothing in correctness and saves four slices per
+		// subject per frame (docs/DESIGN_GPU_RENDERER.md §11.5 "CPU").
+		notePolyBorrow(true, faces, corners)
+		p = &c.modelScratch.live
+		p.polys = p.polys[:0]
+		p.corner = 0
 	}
+	c.sizePolySlot(p, faces, corners)
+	// Corner lanes are erased as next hands them out: a slot is sized for every
+	// face the subject has, and a lane walk (the live pieces, the front faces)
+	// usually takes a small part of it.
+	p.corner = 0
+	return p
+}
+
+// sizePolySlot sizes a slot for one subject: the face records, the corner
+// lanes, the odd-height corrections and the heights. Growing the lane plane
+// invalidates the stale face records that address the old arena, so they are
+// dropped first.
+func (c *Client) sizePolySlot(p *polyScratch, faces, corners int) {
 	if cap(p.lanes) < corners*(polyLanes+spanAttrs) || cap(p.odd) < corners {
 		// This slot has not been borrowed yet this frame. Dropping its old lane
 		// references is safe now; a later slot's growth cannot touch these records.
@@ -131,11 +159,6 @@ func (c *Client) borrowPolys(faces, corners int) *polyScratch {
 	p.lanes = resizeScratch(p.lanes, corners*(polyLanes+spanAttrs))
 	p.odd = resizeScratch(p.odd, corners)
 	p.heights = resizeScratch(p.heights, corners)
-	// Corner lanes are erased as next hands them out: a slot is sized for every
-	// face the subject has, and a lane walk (the live pieces, the front faces)
-	// usually takes a small part of it.
-	p.corner = 0
-	return p
 }
 
 // next extends the borrowed slot by one face, points its corner lanes at the
@@ -165,12 +188,26 @@ func (s *polyScratch) next(n int) *screenPoly {
 	}
 	return p
 }
+
+// borrowPolysDetached hands out a slot whose geometry outlives the call, which
+// cloneModelPolys needs: it publishes polygons a retained body keeps rereading
+// across frames, so it must never share the reuse-on-next-borrow slot.
+func (c *Client) borrowPolysDetached(faces, corners int) *polyScratch {
+	if c.modelScratch.active {
+		return c.borrowPolys(faces, corners)
+	}
+	notePolyBorrow(true, faces, corners)
+	p := &polyScratch{}
+	c.sizePolySlot(p, faces, corners)
+	return p
+}
+
 func (c *Client) cloneModelPolys(in []screenPoly) []screenPoly {
 	corners := 0
 	for i := range in {
 		corners += len(in[i].x)
 	}
-	s := c.borrowPolys(len(in), corners)
+	s := c.borrowPolysDetached(len(in), corners)
 	for i := range in {
 		p := &in[i]
 		q := s.next(len(p.x))

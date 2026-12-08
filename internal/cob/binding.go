@@ -2,6 +2,7 @@ package cob
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -156,6 +157,80 @@ type Binding struct {
 	// [03 §2.4] C21.
 	composeXform model.Transform
 	composeChain model.ComposeScratch
+
+	// poseCache memoizes ComposePiece per COB piece. An entry is answered only
+	// when the queried chain still holds the exact words it was composed from
+	// and the orientation is unchanged, so a direct piece-word write — which
+	// the exported VM.Pieces allows and the C27.1 admission test performs —
+	// cannot be answered from the memo. The comparison costs a walk over the
+	// chain; the composition costs that walk plus the rotations.
+	poseCache []poseEntry
+	// modelToCob is the inverse of PieceMap, built once: model index to COB
+	// index, last match winning exactly as the full remap loop did. ComposePiece
+	// fills only the chain nodes it reads, so it needs the forward lookup.
+	modelToCob []int32
+	// chainScratch is the leaf→root model chain of the current call.
+	chainScratch []int
+}
+
+// poseEntry is one memoized piece composition: the returned offset, the
+// orientation it was composed at, and the chain words it read.
+type poseEntry struct {
+	heading uint16
+	pitch   uint16
+	bank    uint16
+	offset  [3]numeric.Fixed
+	// chain is the composed leaf→root model chain; words holds six words per
+	// chain node (RotX, RotY, RotZ, Trans[0..2]) in that order.
+	chain  []int
+	words  []int32
+	stored bool
+}
+
+// matches reports whether the memo was composed from this exact chain and these
+// exact words under this orientation.
+func (e *poseEntry) matches(chain []int, vm *VM, modelToCob []int32, heading, pitch, bank uint16) bool {
+	if !e.stored || e.heading != heading || e.pitch != pitch || e.bank != bank {
+		return false
+	}
+	if len(e.chain) != len(chain) || len(e.words) != 6*len(chain) {
+		return false
+	}
+	for i, modelIndex := range chain {
+		if e.chain[i] != modelIndex {
+			return false
+		}
+		var state model.PieceState
+		if cobIndex := modelToCob[modelIndex]; cobIndex >= 0 && int(cobIndex) < len(vm.Pieces) {
+			state = vm.Pieces[cobIndex]
+		}
+		base := i * 6
+		if e.words[base] != int32(state.RotX) || e.words[base+1] != int32(state.RotY) ||
+			e.words[base+2] != int32(state.RotZ) || e.words[base+3] != int32(state.Trans[0].Raw()) ||
+			e.words[base+4] != int32(state.Trans[1].Raw()) || e.words[base+5] != int32(state.Trans[2].Raw()) {
+			return false
+		}
+	}
+	return true
+}
+
+// store records this composition and the words it read, reusing the entry's
+// slices so a memoized piece allocates once.
+func (e *poseEntry) store(chain []int, vm *VM, modelToCob []int32, heading, pitch, bank uint16, offset [3]numeric.Fixed) {
+	e.heading, e.pitch, e.bank = heading, pitch, bank
+	e.offset = offset
+	e.chain = append(e.chain[:0], chain...)
+	words := e.words[:0]
+	for _, modelIndex := range chain {
+		var state model.PieceState
+		if cobIndex := modelToCob[modelIndex]; cobIndex >= 0 && int(cobIndex) < len(vm.Pieces) {
+			state = vm.Pieces[cobIndex]
+		}
+		words = append(words, int32(state.RotX), int32(state.RotY), int32(state.RotZ),
+			int32(state.Trans[0].Raw()), int32(state.Trans[1].Raw()), int32(state.Trans[2].Raw()))
+	}
+	e.words = words
+	e.stored = true
 }
 
 // BindStrict resolves, parses, links, and initializes one production COB
@@ -295,22 +370,90 @@ func (b *Binding) ComposePiece(cobPiece int, heading, pitch, bank uint16) ([3]nu
 	if modelPiece < 0 || modelPiece >= len(b.Model.Pieces) {
 		return [3]numeric.Fixed{}, false
 	}
+	b.prepareModelToCob()
+	chain := b.pieceChain(modelPiece)
+	memo := b.poseMemo(cobPiece)
+	if memo.matches(chain, b.VM, b.modelToCob, heading, pitch, bank) {
+		return memo.offset, true
+	}
+	// ComposeInto reads the states of its own chain and nothing else, so only
+	// the chain is filled. The buffer is not cleared: every node the walk can
+	// reach is written below, and a stale word elsewhere is never read. The
+	// old full remap and the full clear were the bulk of the composition cost
+	// on large models [03 §2.4] C21.
+	states := b.poseStates()
+	for _, modelIndex := range chain {
+		if cobIndex := b.modelToCob[modelIndex]; cobIndex >= 0 && int(cobIndex) < len(b.VM.Pieces) {
+			states[modelIndex] = b.VM.Pieces[cobIndex]
+		} else {
+			states[modelIndex] = model.PieceState{} // no script piece owns it
+		}
+	}
+	// FoldRootAngles writes the model root even when it is not on this chain.
+	// Retail's composition never reads that write (the walk starts at the
+	// cache-visible tail), but zeroing it keeps the fold's accumulation from
+	// running on a word this call does not own.
+	if root := b.Model.Root; root >= 0 && root < len(states) && !slices.Contains(chain, root) {
+		states[root] = model.PieceState{}
+	}
+	model.FoldRootAngles(states, b.Model.Root, heading, pitch, bank)
+	b.composeXform = model.ComposeInto(b.Model, states, modelPiece, b.composeXform, &b.composeChain)
+	offset := b.composeXform.WorldOffset()
+	memo.store(chain, b.VM, b.modelToCob, heading, pitch, bank, offset)
+	return offset, true
+}
+
+// poseStates is the per-call remap buffer, sized to the model and deliberately
+// left dirty between calls (see ComposePiece).
+func (b *Binding) poseStates() []model.PieceState {
 	states := b.composeScratch
 	if cap(states) < len(b.Model.Pieces) {
 		states = make([]model.PieceState, len(b.Model.Pieces))
 		b.composeScratch = states
-	} else {
-		states = states[:len(b.Model.Pieces)]
-		clear(states)
+	}
+	return states[:len(b.Model.Pieces)]
+}
+
+// poseMemo returns this COB piece's memo slot, growing the cache on first use.
+func (b *Binding) poseMemo(cobPiece int) *poseEntry {
+	if len(b.poseCache) < len(b.PieceMap) {
+		b.poseCache = make([]poseEntry, len(b.PieceMap))
+	}
+	return &b.poseCache[cobPiece]
+}
+
+// prepareModelToCob builds the inverse piece map once. A COB piece whose index
+// is past the VM's piece table is skipped, and a model index claimed twice
+// keeps the last COB owner — the direction the full remap loop resolved
+// conflicts in.
+func (b *Binding) prepareModelToCob() {
+	if len(b.modelToCob) == len(b.Model.Pieces) {
+		return
+	}
+	b.modelToCob = make([]int32, len(b.Model.Pieces))
+	for i := range b.modelToCob {
+		b.modelToCob[i] = -1
 	}
 	for cobIndex, modelIndex := range b.PieceMap {
-		if cobIndex < len(b.VM.Pieces) && modelIndex >= 0 && modelIndex < len(states) {
-			states[modelIndex] = b.VM.Pieces[cobIndex]
+		if cobIndex < len(b.VM.Pieces) && modelIndex >= 0 && modelIndex < len(b.modelToCob) {
+			b.modelToCob[modelIndex] = int32(cobIndex)
 		}
 	}
-	model.FoldRootAngles(states, b.Model.Root, heading, pitch, bank)
-	b.composeXform = model.ComposeInto(b.Model, states, modelPiece, b.composeXform, &b.composeChain)
-	return b.composeXform.WorldOffset(), true
+}
+
+// pieceChain collects the leaf→root model chain into the binding's scratch, with
+// the same cycle guard as model.ComposeInto.
+func (b *Binding) pieceChain(piece int) []int {
+	chain := b.chainScratch[:0]
+	for cur := piece; cur >= 0 && cur < len(b.Model.Pieces); {
+		if slices.Contains(chain, cur) {
+			break
+		}
+		chain = append(chain, cur)
+		cur = b.Model.Pieces[cur].Parent
+	}
+	b.chainScratch = chain
+	return chain
 }
 
 // SetSimulationRNG binds a session-owned stream to the production VM and all

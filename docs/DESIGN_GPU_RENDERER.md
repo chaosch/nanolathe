@@ -169,6 +169,19 @@ vertex arena per subject per frame. A borrow outside a recording pass allocates
 and is owned by its caller, so diagnostic callers are unaffected. The pool
 resets with the frame; a borrowed draw stays valid until its slot is borrowed
 again. Each `record_parallel.go` worker holds its own pool (§13.9).
+A borrow that lands outside the recording pass now takes the client's one outer
+slot and empties it on the next borrow, because a live projection lane subject
+has copied its corners into a packet arena or blitted them into a target before
+the next subject asks. `cloneModelPolys` is the exception: it publishes polygons
+a retained body rereads on later frames, so it always asks for a detached slot.
+
+A borrow that lands outside the recording pass is the exception worth measuring:
+`NANOLATHE_SCRATCH_TRACE=1` turns each `borrowPolys` into a stack sample and
+prints the out-of-pass callers by weight, which is the only way to name a site
+that the arena flag alone cannot attribute. It is diagnostic only and far too
+slow to play with. `NANOLATHE_GC_PERCENT` sets the collector heap target for the
+run without a rebuild, so a 3000-unit battle can trade resident memory for the
+collector time it spends per frame; unset keeps the runtime's own `GOGC`.
 
 **PERF-REND-04 minimap surface submission.** `DrawMinimapLayout` keeps the
 canonical two-step integer sampling and unchanged letterbox bars, clips the
@@ -2060,6 +2073,13 @@ uses the longer presentation span described above.
 Draw and presents the four frames at fractions 0, ¼, ½ and ¾, so the report
 measures the interpolated presentation; 30 and 60 keep one step per Draw.
 
+**Cached hold flags.** Whether a row must be sampled instead of left as its
+current endpoint is a property of the recorded axes alone, so `Record` stores
+it on the piece and `Blend` reads one flag per row rather than walking six axes
+there: the drawn-scene profile charged that walk a tenth of the frame's CPU on
+a 3300-unit battle. `BenchmarkBlendTwelveHundredRows` keeps the row shape
+(most rows static, a third held) that makes the walk visible.
+
 **I6.** Amended for Enhanced only: the presentation may read the two most recent
 committed ticks and the clock's carry, and retain bounded copied walk-axis history; it writes nothing back and consumes no
 simulation RNG. `--shot` and Original never blend.
@@ -2145,6 +2165,18 @@ one per chunk past the first for the blend below — because every wake is a sch
 looking for work: a settings-screen preview with a few dozen units woke the
 whole pool several times a frame for work the recording goroutine finishes
 alone. Which participant takes a job never reaches the output.
+
+**An equal pair is already its own blend.** A piece whose two committed
+endpoints carry the same six operands needs no mix — linear and angle mixing alike
+return the first operand when the operands agree — so the blend keeps the copied
+current row and skips the conversion-and-sampling pass for it. A held axis is the
+one exception, because its sampler is clamped to the first held endpoint and may
+answer with that held value rather than the pair; such a row takes the ordinary
+path. The shortcut is a pure function of the pair, so the pooled blend stays
+identical (`blend_fastpath_test.go` compares it against the unshortcut loop over
+a randomized sequence with holds and hiddens). At a standstill this is most of
+the blend: 64 pieces went from 1,990 ns to 567 ns per call in the package
+benchmark, and a moving row pays only the pair comparison.
 
 **The blend rides the same pool.** The interpolated view of §13.5 blends every
 unit of the battle, not only the ones in view, and each unit's blend reads its

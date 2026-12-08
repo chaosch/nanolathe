@@ -469,7 +469,9 @@ func (s *Session) stepUnitPhase(tick uint32) {
 	// Each active unit visited exactly once under researched rule; new/dead units follow same-tick visibility [01 §4.4] R-P0-04
 	if s.Units != nil {
 		ordersPump := &orders.Pump{World: s.Units}
+		s.markSubPhase("phase2-units/slot-walk", tick)
 		s.Units.VisitActiveSlots(func(v units.SlotVisit) {
+			s.markSubPhase("phase2-units/visit-gate", tick)
 			h := v.Handle
 			u := v.Unit
 			// The player gate of [04 R-MOV-03 §1], read per unit from the
@@ -488,6 +490,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			// controller-1/2 work gate, and queues before weapons and the one
 			// normal COB drain below [04 R-MOV-03 §1][05 R-PROD-01 §3].
 			s.stepWindGeneratorCallbacks(u)
+			s.markSubPhase("phase2-units/wind", tick)
 			// weapon slot/service step per unit [06 §3][06 §4] — stable weapon index once-compiled [ON-04].
 			// Step 3 of [04 R-MOV-03 §1] runs "for an owner of controller 1 or
 			// 2 only"; the COB drain of step 4 is unconditional, so the else
@@ -505,9 +508,11 @@ func (s *Session) stepUnitPhase(tick uint32) {
 					vm.Drain(1)
 				}
 			}
+			s.markSubPhase("phase2-units/weapons-cob", tick)
 			// Steps 5–8 follow the normal drain, including a death-latched
 			// unit's health-sample roll before finalization [04 R-MOV-03 §1].
 			s.Units.StepPostCOBStatus(h, tick)
+			s.markSubPhase("phase2-units/status", tick)
 			// Step 9 of [04 R-MOV-03 §1] opens with the water-damage packet
 			// of [04 §9.2], BEFORE the two order pumps and the mover tick
 			// that close the same block — so a unit that drowns this tick
@@ -527,6 +532,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 				// `healtime` and the unsigned health test — live in the act.
 				s.stepHealTimeSelfRepair(u, tick)
 			}
+			s.markSubPhase("phase2-units/water-heal", tick)
 			// order resolve/pump per unit (PumpUnit) [04 §3.3]. Producers bind
 			// queues when they create them, while existing queues are bound
 			// immediately before this first use.
@@ -666,6 +672,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 					s.Movement.DeactivateMove(h)
 				}
 			}
+			s.markSubPhase("phase2-units/orders", tick)
 			// construction/worker action per unit (StepUnit) [05 "Factory production lifecycle"]
 			// Construction work is order-driven: [04 §3.5] places its operation
 			// records on the unit's queue. StepUnit's queue-less branch otherwise
@@ -685,6 +692,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 					}
 				}
 			}
+			s.markSubPhase("phase2-units/construction", tick)
 			// movement step per unit (Between BeginTick/EndTick, StepUnit with route ownership) [04 §8.1][04 §8.2].
 			// The mover tick and the post-move correction close the control-byte
 			// 1-or-2 block of [04 R-MOV-03 §1] step 9.
@@ -704,12 +712,15 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			}
 			// Slot-end death, cleanup, corpse, occupancy, target invalidation
 			// [01 §4.4][04 §2.4]. This is the only gameplay finalizer in battle.
+			s.markSubPhase("phase2-units/movement", tick)
 			s.finalizePhase2Death(h, tick)
+			s.markSubPhase("phase2-units/finalize", tick)
 		})
 	}
 	if s.Movement != nil {
 		s.Movement.EndTick(tick)
 	}
+	s.markSubPhase("phase2-units/mover-end", tick)
 }
 
 // stepProjectilePhase is phase 3 of the authoritative tick [01 §4.4][06 §5].
@@ -781,6 +792,7 @@ func (s *Session) stepPlayerPhase(tick uint32) {
 	} else if s.Path != nil {
 		s.Path.Tick(tick)
 	}
+	s.markSubPhase("phase5-orders/path-scheduler", tick)
 	// Per player 0..9 ascending: orders/work, then that player's stamp sweep
 	// [R-CORE-01 §4.4.1]. No map-defined player order [ON-09] (I1). The
 	// sensor/deadline pass runs inside the local viewing player's iteration
@@ -1069,9 +1081,12 @@ func (s *Session) tickPlayers(tick uint32) {
 			if mgr != nil {
 				mgr.Tick(tick, s.Units, s.Econ)
 			}
+			s.markSubPhase("phase5-orders/player-ai", tick)
 			stampPlayerSlice(s, player)
+			s.markSubPhase("phase5-orders/visibility-stamp", tick)
 		}
 		due := s.Econ.TickPlayer(player, tick, s.Units, before)
+		s.markSubPhase("phase5-orders/settlement", tick)
 		// The sensor pass follows the settlement gates inside the same
 		// deadline block, even if those later gates refuse settlement
 		// [03 R-SENSOR-01][05 "Authoritative settlement order"].
@@ -1082,6 +1097,7 @@ func (s *Session) tickPlayers(tick uint32) {
 				s.stepSensorPhase(tick)
 			}
 		}
+		s.markSubPhase("phase5-orders/sensor", tick)
 	}
 	if s.onlineResults != nil {
 		s.stepOnlineNoHumanEnd(tick)

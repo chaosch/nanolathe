@@ -277,6 +277,9 @@ func stampPlayerSlice(s *Session, player int) {
 	if !ok {
 		return
 	}
+	ids := s.stampIDs[:0]
+	observers := s.stampObservers[:0]
+	records := s.stampRecords[:0]
 	for slot := start; slot <= end; slot++ {
 		if slot < 0 || slot >= s.Units.TotalRecords() {
 			continue
@@ -285,11 +288,33 @@ func stampPlayerSlice(s *Session, player int) {
 		if u == nil || !u.Alive || int(u.Owner) != player {
 			continue
 		}
-		// The throttle lives in visibility.Refresh, which compares against the
-		// LAST PUBLICATION rather than against the previous sweep. Skipping the
-		// call here on an unchanged cell hid the terrain-ray height test
-		// entirely [03 R-VIS-01 §2] "Terrain-ray branch"; see publishOne.
-		publishOne(s, u)
+		hb := heightByteAt(u, seaLevelFor(s))
+		cx, cz := observerCell(s, u, hb)
+		r := radiusFor(u)
+		ids = append(ids, visibility.ObserverID(u.Handle))
+		observers = append(observers, visibility.Observer{
+			Owner: visibility.PlayerID(u.Owner), CX: cx, CZ: cz, HeightByte: hb, Radius: r,
+		})
+		records = append(records, visStamp{cx: cx, cz: cz, radius: r})
+	}
+	s.stampIDs, s.stampObservers, s.stampRecords = ids, observers, records
+	if len(ids) == 0 {
+		return
+	}
+	// The throttle lives in visibility.Refresh, which compares against the
+	// LAST PUBLICATION rather than against the previous sweep. Skipping the
+	// call here on an unchanged cell hid the terrain-ray height test
+	// entirely [03 R-VIS-01 §2] "Terrain-ray branch"; see publishOne. The batch
+	// publisher keeps that comparison, walks this player's rasters on worker
+	// goroutines, and applies them on this goroutine in slot order, so the
+	// phase-5 publication seam and its order [R-CORE-01 §4.4.1] DET-06 are
+	// unchanged [I1].
+	s.Vis.RefreshBatch(ids, observers)
+	if s.visStamps == nil {
+		s.visStamps = make(map[int]visStamp)
+	}
+	for i, id := range ids {
+		s.visStamps[int(id)] = records[i]
 	}
 }
 

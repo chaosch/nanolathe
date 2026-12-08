@@ -401,6 +401,14 @@ type Session struct {
 	// never ranged (I1).
 	visStamps map[int]visStamp
 
+	// stampIDs, stampObservers and stampRecords hold one player's slice while
+	// stampPlayerSlice hands its publications to the visibility service's batch
+	// publisher. They are rebuilt every call and reused across players and
+	// ticks, so a tick pays no allocation for the batch.
+	stampIDs       []visibility.ObserverID
+	stampObservers []visibility.Observer
+	stampRecords   []visStamp
+
 	// Phase trace for DET-02 verification [01 §4.4].
 	phaseTrace        []string
 	phaseTraceEnabled bool
@@ -417,6 +425,15 @@ type Session struct {
 	// that by fingerprint (docs/SIM_BENCHMARK.md). Nil unless a host sets it,
 	// and the nil test is the whole cost when unset.
 	PhaseObserver func(phase string, tick uint32)
+
+	// SubPhaseObserver is the same host-side boundary notification for the
+	// bands inside phases 2 and 5, named "phase2-units/<band>" and
+	// "phase5-orders/<band>". A live trace installs it to split the two phases
+	// that dominate a large battle [I6]: like PhaseObserver it stamps no clock
+	// here, reads no authoritative state and decides nothing, so a run with it
+	// installed produces the same tick sequence as one without. Nil unless a
+	// host sets it, and the nil test is the whole cost when unset.
+	SubPhaseObserver func(phase string, tick uint32)
 
 	// Reused sensor-pass inputs and primary-list membership, overwritten before
 	// each due pass. The units themselves own the resulting runtime status.
@@ -587,6 +604,15 @@ func (s *Session) PhaseDrawDeltas() []PhaseDrawDelta {
 	out := make([]PhaseDrawDelta, len(s.phaseDrawTrace))
 	copy(out, s.phaseDrawTrace)
 	return out
+}
+
+// markSubPhase reports a band boundary inside phase 2 or 5 to the host's trace
+// timer. The host takes the clock; the session only names the boundary [I6].
+func (s *Session) markSubPhase(name string, tick uint32) {
+	if s == nil || s.SubPhaseObserver == nil {
+		return
+	}
+	s.SubPhaseObserver(name, tick)
 }
 
 func (s *Session) recordPhase(name string, tick uint32) {

@@ -278,6 +278,56 @@ same thousands of refreshes and retirements, both rasters, Strict and Modern
 arithmetic, with a vision team and stacks deep enough to wrap a byte, and
 compares every grid after every operation.
 
+`RefreshBatch` is the same publication for a run of observers — one player's
+dirty-checked stamp sweep — with the walks moved off the calling goroutine.
+Each observer's raster is walked on a worker after the run's throttled observers
+are dropped, and the collected cell lists are applied one observer at a time,
+in the caller's order, on the calling goroutine: footprint replacement,
+removal replay, the history bit, the per-player byte count, the fog marks and
+the presentation invalidation all stay serial and ordered. Only the pure walk
+is parallel, which is what the removal record's contract above already
+guarantees — both rasters read authored data and the load-time LOS words, never
+a grid — so the batch's output is the serial output for any worker count. The
+ray table's lazily built spoke cache is warmed before the workers start, and
+the batch never walks a throttled observer. `batch_test.go` runs a serial and
+a batched service through the same publications, a move-and-republish step and
+a throttled repeat, both rasters, and compares every grid, every kept
+footprint and the presentation revision after each run.
+
+A batch run allocates no cell list: a republished observer swaps its new list
+into the removal record and files the list it replaced as its idle buffer
+(`walkScratch`), which the next walk refills. The two lists must alternate
+because the removal that precedes a republication replays the record's list, so
+a walk can never borrow the record in use. `TestRefreshBatchReusesWalkBuffers`
+pins that steady state; a per-tick allocation of the cell lists was measured at
+roughly half the CPU time of the whole visibility pass on a saturated 3000-unit
+scene, through slice growth and the collector.
+
+The serial commit side of a refresh is also a bulk pass, not a per-cell one:
+`incCells`/`decCells` resolve the owner's team bits, the target grids and the
+promoted wide row once per cell list, and `setWordCells` resolves the vision
+bits and the local-side fog bit once per list, while the per-cell body keeps
+exactly the single-cell form's bounds test, wrapping or saturation clamp, fog
+mark and "newly set" answer. With the same proof as the walk — the lookups
+being hoisted carry no per-cell state — the bulk output equals the serial
+output, which `publish_bulk_test.go` pins against the per-cell forms over
+removal replay and republication, both rasters and Strict/Modern arithmetic.
+On the 3000-unit scene the commit side is one of the two remaining serial
+costs of an enabled current raster (the removal replay being the other), so
+the hoist is measured there rather than inferred from the microbenchmark.
+
+With both rasters disabled — `NowISee`, or any mode that clears `Mapping` and
+`LOS` together — a stamp sweep still walks every observer's raster even though
+`applyCells` writes nothing, because a disabled store is pre-filled by rebuild
+and the walk result has no consumer. The batch publisher returns early in that
+state: the serial refresh runs per observer in caller order, retires each
+removal record in place, and owes no walk (`Refresh` takes the same shortcut for
+a single observer). Footprints, removal records and the caller order are
+unchanged, so re-enabling through `RefreshMode` still rebuilds from scratch.
+`publish_idle_test.go` sweeps a disabled service fifty times, checks every grid
+against its pre-fill, checks that no cell list was filed as an idle buffer, and
+checks the local raster is covered again after the rebuild.
+
 A live `LOSType`, `LOS`, `Mapping`, or `NowISee` command uses `RefreshMode`,
 not `SetMode`: it always refills eligible current grids, refills history only
 for Mapping and NowISee (including a repeated NowISee), and skips every observer

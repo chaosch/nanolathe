@@ -2,6 +2,11 @@
 
 package visibility
 
+import (
+	"runtime"
+	"sync"
+)
+
 // Publish publishes an observer's footprint [03 §3.2] C2-C6.
 //
 // Mode bit 2 selects the raster shape only; both paths write the same word mask
@@ -18,32 +23,51 @@ func (s *Service) publish(owner PlayerID, cx, cz int32, heightByte uint8, radius
 	if s == nil || !validPlayer(owner) || s.wordMask == nil || s.W == 0 || s.H == 0 {
 		return nil
 	}
-	changed := false
-	saturates := s.mode.CurrentEnabled() && s.coverageSaturates()
-	visit := func(idx int) {
-		// Disabled stores are prefilled by rebuild and are not publication
-		// targets. This also makes the dirty result describe the selected mode.
-		if s.mode.HistoryEnabled() {
-			changed = s.setWordBit(idx, owner) || changed
-		}
-		if s.mode.CurrentEnabled() {
-			changed = s.incByteGrid(idx, owner, saturates) || changed
-		}
-		if record != nil {
-			record = append(record, int32(idx))
-		}
-	}
-	if s.mode&ModeTerrainRay != 0 {
-		s.walkTerrainRay(cx, cz, heightByte, radius, visit)
-	} else {
-		s.walkSpriteMask(cx, cz, radius, visit)
-	}
+	cells := s.walkCells(owner, cx, cz, heightByte, radius, record)
+	changed := s.applyCells(owner, cells)
 	// Only a LOCAL player's cell change clears the fog-cache-valid bit and wakes
 	// the composer; remote players' changes dirty nothing [03 §3.2] C15.
 	if s.localSide(owner) && changed {
 		s.invalidatePresentation()
 	}
-	return record
+	return cells
+}
+
+// walkCells collects the cells one publication visits, in visit order, without
+// touching a grid. Both rasters read only authored data fixed for the battle —
+// the shape table, the ray tables and the load-time LOS words [03 §3.2] — and
+// the throttled observer records this service keeps, so a walk with the same
+// inputs returns the same cells wherever it runs. RefreshBatch relies on that
+// and walks on worker goroutines, then applies the collected lists here.
+func (s *Service) walkCells(owner PlayerID, cx, cz int32, heightByte uint8, radius int32, cells []int32) []int32 {
+	visit := func(idx int) { cells = append(cells, int32(idx)) }
+	if s.mode&ModeTerrainRay != 0 {
+		s.walkTerrainRay(cx, cz, heightByte, radius, visit)
+	} else {
+		s.walkSpriteMask(cx, cz, radius, visit)
+	}
+	return cells
+}
+
+// applyCells writes a walked cell list into the grids: the history bit per
+// local-visible cell and the per-player current-coverage count. The order of
+// the list is the raster's visit order, and every write it performs is
+// commutative — a bit set and a count added — so the result of a list does not
+// depend on which goroutine collected it.
+func (s *Service) applyCells(owner PlayerID, cells []int32) bool {
+	// Disabled stores are prefilled by rebuild and are not publication
+	// targets. This also makes the dirty result describe the selected mode.
+	history := s.mode.HistoryEnabled()
+	current := s.mode.CurrentEnabled()
+	changed := false
+	if history {
+		changed = s.setWordCells(owner, cells)
+	}
+	if current {
+		// One hoisted pass over the owner's grids instead of a lookup per cell.
+		changed = s.incCells(owner, cells, s.coverageSaturates()) || changed
+	}
+	return changed
 }
 
 // Unpublish removes an observer's contribution from the byte refcount. The word
@@ -109,9 +133,7 @@ func (s *Service) unpublishRecorded(owner PlayerID, cells []int32) bool {
 	changed := false
 	saturates := s.mode.CurrentEnabled() && s.coverageSaturates()
 	if s.mode.CurrentEnabled() {
-		for _, idx := range cells {
-			changed = s.decByteGrid(int(idx), owner, saturates) || changed
-		}
+		changed = s.decCells(owner, cells, saturates)
 	}
 	if s.localSide(owner) && changed {
 		s.invalidatePresentation()
@@ -310,37 +332,27 @@ func (s *Service) walkTerrainRay(cx, cz int32, heightByte uint8, radius int32, v
 // Publish and Unpublish remain the unconditional primitives underneath; this is
 // the state machine that decides whether to call them.
 func (s *Service) Refresh(id ObserverID, ob Observer) {
+	s.refresh(id, ob, nil)
+}
+
+// refresh is Refresh's body. A non-nil walked list is that observer's raster
+// cells, already collected by walkCells: RefreshBatch walks on worker
+// goroutines and commits each list here, in the batch's own order, so every
+// grid write and every presentation invalidation still happens on the caller's
+// goroutine exactly as a serial Refresh would.
+func (s *Service) refresh(id ObserverID, ob Observer, walked []int32) {
 	if s == nil || !validPlayer(ob.Owner) || s.wordMask == nil {
 		return
 	}
 	if s.footprints == nil {
 		s.footprints = make(map[ObserverID]footprint)
 	}
-	ray := s.mode&ModeTerrainRay != 0
-	quantized := int32(s.spriteShapeIndex(ob.Radius))
-	if ray {
-		quantized = int32(s.rayTableIndex(ob.Radius))
-	}
-	storedCX, storedCZ := ob.CX, ob.CZ
-	storedByte := ob.HeightByte
-	if !ray {
-		storedCX, storedCZ = s.spriteStoredOrigin(ob.CX, ob.CZ, ob.Radius)
-		storedByte = uint8(quantized)
-	}
+	ray, quantized, storedCX, storedCZ, storedByte := s.storedRaster(ob)
 
 	old, had := s.footprints[id]
 	record := s.removalRecords[id]
 	if had {
-		moved := old.owner != ob.Owner || old.storedCX != storedCX || old.storedCZ != storedCZ
-		changed := old.storedByte != storedByte
-		if ray {
-			d := int32(ob.HeightByte) - int32(old.storedByte)
-			if d < 0 {
-				d = -d
-			}
-			changed = d > 5 // strictly more than 5 [C6]
-		}
-		if !moved && !changed {
+		if !s.rasterChanged(old, ob, ray, storedCX, storedCZ, storedByte) {
 			return // throttled even when no active contribution remains [C6]
 		}
 		if old.live {
@@ -368,8 +380,177 @@ func (s *Service) Refresh(id ObserverID, ob Observer) {
 		record = &removalRecord{cells: make([]int32, 0, 64)}
 		s.removalRecords[id] = record
 	}
+	previous := record.cells
+	cells := walked
+	if cells == nil {
+		if s.CurrentEnabled() || s.HistoryEnabled() {
+			cells = s.walkCells(ob.Owner, ob.CX, ob.CZ, ob.HeightByte, ob.Radius, record.cells[:0])
+		} else {
+			// Both rasters are disabled: every cell a walk could produce would
+			// be applied to a store that writes nothing, so the record keeps the
+			// buffer it already owns and the pass costs no raster walk [03 §3.1].
+			cells = previous[:0]
+		}
+	}
+	changed := s.applyCells(ob.Owner, cells)
 	*record = removalRecord{ray: ray, cx: ob.CX, cz: ob.CZ, heightByte: ob.HeightByte, radius: ob.Radius,
-		cells: s.publish(ob.Owner, ob.CX, ob.CZ, ob.HeightByte, ob.Radius, record.cells[:0])}
+		cells: cells}
+	if walked != nil && previous != nil {
+		// The record now owns the walked list; the list it replaced becomes this
+		// observer's idle buffer for the next batch walk, so a stamp sweep
+		// allocates a cell list once instead of once per tick.
+		if s.walkScratch == nil {
+			s.walkScratch = make(map[ObserverID][]int32)
+		}
+		s.walkScratch[id] = previous[:0]
+	}
+	// Only a LOCAL player's cell change clears the fog-cache-valid bit and wakes
+	// the composer; remote players' changes dirty nothing [03 §3.2] C15.
+	if s.localSide(ob.Owner) && changed {
+		s.invalidatePresentation()
+	}
+}
+
+// storedRaster resolves an observer's raster inputs and the saved record the
+// refresh throttle compares: the raster branch, the quantized radius, and the
+// stored origin/byte each branch keeps [03 §3.2] C6.
+func (s *Service) storedRaster(ob Observer) (ray bool, quantized int32, storedCX, storedCZ int32, storedByte uint8) {
+	ray = s.mode&ModeTerrainRay != 0
+	quantized = int32(s.spriteShapeIndex(ob.Radius))
+	if ray {
+		quantized = int32(s.rayTableIndex(ob.Radius))
+	}
+	storedCX, storedCZ = ob.CX, ob.CZ
+	storedByte = ob.HeightByte
+	if !ray {
+		storedCX, storedCZ = s.spriteStoredOrigin(ob.CX, ob.CZ, ob.Radius)
+		storedByte = uint8(quantized)
+	}
+	return ray, quantized, storedCX, storedCZ, storedByte
+}
+
+// rasterChanged is the refresh throttle of [03 §3.2] C6: an observer is
+// republished only when its owner, stored origin or stored byte moved — and in
+// terrain-ray mode the height byte by strictly more than 5.
+func (s *Service) rasterChanged(old footprint, ob Observer, ray bool, storedCX, storedCZ int32, storedByte uint8) bool {
+	moved := old.owner != ob.Owner || old.storedCX != storedCX || old.storedCZ != storedCZ
+	changed := old.storedByte != storedByte
+	if ray {
+		d := int32(ob.HeightByte) - int32(old.storedByte)
+		if d < 0 {
+			d = -d
+		}
+		changed = d > 5 // strictly more than 5 [C6]
+	}
+	return moved || changed
+}
+
+// RefreshBatch publishes a run of observers in the given order, which is the
+// order the caller would pass them to Refresh. Each observer's raster is
+// walked on a worker goroutine — the walk reads only authored data and the
+// terrain's load-time LOS words, never a grid — and the collected cell lists
+// are applied on the caller's goroutine one observer at a time. The throttled
+// observers are not walked at all.
+//
+// The result is exactly the serial result: the same grids, the same fog marks,
+// the same presentation invalidation, and the same removal records, because
+// every stateful step still runs in the caller's order. Only the pure walks
+// move, so the worker count cannot change any outcome.
+func (s *Service) RefreshBatch(ids []ObserverID, observers []Observer) {
+	if s == nil || len(ids) == 0 || len(ids) != len(observers) {
+		return
+	}
+	if len(ids) == 1 {
+		s.Refresh(ids[0], observers[0])
+		return
+	}
+	if !s.CurrentEnabled() && !s.HistoryEnabled() {
+		// Neither raster is on, so the batch owes no walk and no write: hand
+		// every observer to the serial refresh in caller order, which retires
+		// its record in place instead of walking a raster nobody reads [03 §3.1].
+		for i := range ids {
+			s.refresh(ids[i], observers[i], nil)
+		}
+		return
+	}
+	s.prewarmRasterTables(observers)
+	walked := make([][]int32, len(ids))
+	workers := runtime.GOMAXPROCS(0) - 1
+	if workers > len(ids) {
+		workers = len(ids)
+	}
+	if workers > 1 {
+		chunk := (len(ids) + workers - 1) / workers
+		var wg sync.WaitGroup
+		for start := 0; start < len(ids); start += chunk {
+			end := start + chunk
+			if end > len(ids) {
+				end = len(ids)
+			}
+			wg.Add(1)
+			go func(start, end int) {
+				defer wg.Done()
+				for i := start; i < end; i++ {
+					if s.unchangedAfterLast(ids[i], observers[i]) {
+						continue // Refresh will throttle it; no walk is owed
+					}
+					walked[i] = s.walkCells(observers[i].Owner, observers[i].CX, observers[i].CZ,
+						observers[i].HeightByte, observers[i].Radius, s.walkBuffer(ids[i]))
+				}
+			}(start, end)
+		}
+		wg.Wait()
+	} else {
+		for i := range ids {
+			if s.unchangedAfterLast(ids[i], observers[i]) {
+				continue
+			}
+			walked[i] = s.walkCells(observers[i].Owner, observers[i].CX, observers[i].CZ,
+				observers[i].HeightByte, observers[i].Radius, s.walkBuffer(ids[i]))
+		}
+	}
+	for i := range ids {
+		s.refresh(ids[i], observers[i], walked[i])
+	}
+}
+
+// walkBuffer is the observer's idle cell list for a batch walk, or nil on its
+// first publication. Reading the map is safe while workers walk: the batch
+// writes no record until its serial apply phase, and each buffer belongs to one
+// observer.
+func (s *Service) walkBuffer(id ObserverID) []int32 {
+	if s == nil || s.walkScratch == nil {
+		return nil
+	}
+	return s.walkScratch[id]
+}
+
+// unchangedAfterLast reports whether Refresh would return before walking:
+// the observer's saved record under the current raster still matches.
+func (s *Service) unchangedAfterLast(id ObserverID, ob Observer) bool {
+	if s == nil || s.footprints == nil {
+		return false
+	}
+	old, ok := s.footprints[id]
+	if !ok {
+		return false
+	}
+	ray, _, storedCX, storedCZ, storedByte := s.storedRaster(ob)
+	return !s.rasterChanged(old, ob, ray, storedCX, storedCZ, storedByte)
+}
+
+// prewarmRasterTables builds each selected ray table's spoke cache before any
+// worker reads it. The cache is filled lazily on first use and is never written
+// again, so filling it here keeps the parallel walks read-only.
+func (s *Service) prewarmRasterTables(observers []Observer) {
+	if s == nil || s.rayTables == nil || s.mode&ModeTerrainRay == 0 {
+		return
+	}
+	for _, ob := range observers {
+		if g := s.rayTableIndex(ob.Radius); g >= 1 {
+			s.raySpokes(g - 1)
+		}
+	}
 }
 
 // RetireObserver removes the stored current-coverage footprint, rather than

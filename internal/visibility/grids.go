@@ -87,6 +87,16 @@ type Service struct {
 	// observer records cannot reconstruct them. Retail saves rebuild them.
 	wide [10][]uint64
 
+	// walkScratch is each observer's idle cell list: the record a refresh
+	// replaced, kept for the batch publisher's next walk. A walk may not borrow
+	// the record in use (the removal that precedes a republication replays it),
+	// so the two lists alternate between here and the record.
+	walkScratch map[ObserverID][]int32
+
+	// batchWalked is the batch publisher's scratch vector, one slot per
+	// observer, reused between runs.
+	batchWalked [][]int32
+
 	// sensorInputs is the sensor phase's per-unit status snapshot. The phase has
 	// no presentation surface of its own: the minimap's circles are drawn by
 	// the contacts pass [03 §3.10] correction of 2026-08-29.
@@ -391,6 +401,35 @@ func (s *Service) setWordBit(idx int, owner PlayerID) bool {
 	return true
 }
 
+// setWordCells is the bulk form of setWordBit for one walked cell list: the
+// vision bits and the local-side fog bit are resolved once, and every cell still
+// takes the same already-set test, the same fog mark and the same "newly set"
+// answer. The history bit is one OR per cell either way; this removes the per-cell
+// player resolution around it [03 §3.1] C1.
+func (s *Service) setWordCells(owner PlayerID, cells []int32) bool {
+	if !validPlayer(owner) {
+		return false
+	}
+	bit := s.visionBits(owner)
+	localBit := bit & cellBit(s.local)
+	changed := false
+	for _, cell := range cells {
+		idx := int(cell)
+		if idx < 0 || idx >= len(s.wordMask) {
+			continue
+		}
+		if s.wordMask[idx]&bit == bit {
+			continue
+		}
+		if localBit != 0 && s.wordMask[idx]&localBit == 0 {
+			s.markFogInput(idx)
+		}
+		s.wordMask[idx] |= bit
+		changed = true
+	}
+	return changed
+}
+
 // markFogInput records that cell idx's fog input may have changed: the local
 // player's byte crossed zero or its history bit was set. Only the local
 // player's grids feed the fog (fogSource), so other owners' writes mark
@@ -533,6 +572,141 @@ func (s *Service) decOwnByteGrid(idx int, owner PlayerID, saturates bool) bool {
 		s.markFogInput(idx)
 	}
 	return true
+}
+
+// incCells and decCells apply one cell list to every vision grid the owner feeds.
+// They are the bulk form of incByteGrid and decByteGrid over a removal record or
+// a walked raster: the team resolution, the grid slice and the promoted wide row
+// are found once per call instead of once per cell, which is where a 3000-unit
+// sweep spent its time [03 §3.1] C1.
+//
+// The arithmetic is the single-cell form's, cell for cell: same bounds test, same
+// saturation clamp, same fog marks and same "applied" answer. Only the lookups
+// are hoisted, so a caller cannot tell which form ran.
+func (s *Service) incCells(owner PlayerID, cells []int32, saturates bool) bool {
+	if !validPlayer(owner) {
+		return false
+	}
+	bits := s.team[owner]
+	if bits == 0 || bits == cellBit(owner) {
+		return s.incCellsOn(owner, cells, saturates)
+	}
+	changed := false
+	for p := PlayerID(0); p < 10; p++ {
+		if bits&cellBit(p) != 0 {
+			changed = s.incCellsOn(p, cells, saturates) || changed
+		}
+	}
+	return changed
+}
+
+func (s *Service) decCells(owner PlayerID, cells []int32, saturates bool) bool {
+	if !validPlayer(owner) {
+		return false
+	}
+	bits := s.team[owner]
+	if bits == 0 || bits == cellBit(owner) {
+		return s.decCellsOn(owner, cells, saturates)
+	}
+	changed := false
+	for p := PlayerID(0); p < 10; p++ {
+		if bits&cellBit(p) != 0 {
+			changed = s.decCellsOn(p, cells, saturates) || changed
+		}
+	}
+	return changed
+}
+
+func (s *Service) incCellsOn(owner PlayerID, cells []int32, saturates bool) bool {
+	if int(owner) >= len(s.byteGrids) {
+		return false
+	}
+	grid := s.byteGrids[owner]
+	if grid == nil {
+		return false
+	}
+	if saturates {
+		wide := s.wideRow(owner)
+		if wide == nil {
+			return false
+		}
+		applied := false
+		for _, cell := range cells {
+			idx := int(cell)
+			if idx < 0 || idx >= len(grid) {
+				continue
+			}
+			wide[idx]++
+			s.storeSaturatedByte(idx, owner, wide[idx])
+			applied = true
+		}
+		return applied
+	}
+	// Raw u8 wrap, no saturation [03 §3.1]: a retail increment retires the
+	// retained wide row once, exactly as the single-cell form does.
+	if s.wide[owner] != nil {
+		s.wide[owner] = nil
+	}
+	applied := false
+	for _, cell := range cells {
+		idx := int(cell)
+		if idx < 0 || idx >= len(grid) {
+			continue
+		}
+		b := grid[idx]
+		grid[idx] = b + 1
+		if owner == s.local && (b == 0 || b == 0xff) {
+			s.markFogInput(idx)
+		}
+		applied = true
+	}
+	return applied
+}
+
+func (s *Service) decCellsOn(owner PlayerID, cells []int32, saturates bool) bool {
+	if int(owner) >= len(s.byteGrids) {
+		return false
+	}
+	grid := s.byteGrids[owner]
+	if grid == nil {
+		return false
+	}
+	if saturates {
+		wide := s.wideRow(owner)
+		if wide == nil {
+			return false
+		}
+		applied := false
+		for _, cell := range cells {
+			idx := int(cell)
+			if idx < 0 || idx >= len(grid) {
+				continue
+			}
+			if wide[idx] > 0 {
+				wide[idx]--
+			}
+			s.storeSaturatedByte(idx, owner, wide[idx])
+			applied = true
+		}
+		return applied
+	}
+	if s.wide[owner] != nil {
+		s.wide[owner] = nil
+	}
+	applied := false
+	for _, cell := range cells {
+		idx := int(cell)
+		if idx < 0 || idx >= len(grid) {
+			continue
+		}
+		b := grid[idx]
+		grid[idx] = b - 1
+		if owner == s.local && b <= 1 {
+			s.markFogInput(idx)
+		}
+		applied = true
+	}
+	return applied
 }
 
 // RebuildAll is the restore seam's store wipe: it refills both stores per C7 and

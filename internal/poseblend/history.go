@@ -25,6 +25,11 @@ type axis struct {
 type piece struct {
 	identity frame.PieceView
 	axes     [6]axis
+	// held caches "some axis is stepped with more than one key", which is
+	// holdsAt's whole answer and only changes when Record appends keys. Blend
+	// reads it once per row instead of walking six axes there, which is where
+	// the per-frame blend spent its time in the drawn-scene profile.
+	held bool
 }
 
 // History keeps four distinct endpoints per transform axis. Continuous axes
@@ -70,6 +75,7 @@ func (h *History) Record(tick uint32, pose []frame.PieceView) {
 		for j, v := range values(p) {
 			t.axes[j].record(tick, v)
 		}
+		t.held = t.anyHeld()
 	}
 	h.tick, h.valid = tick, true
 }
@@ -113,6 +119,29 @@ func mix(a, b, f int64, angle bool) int64 {
 	}
 	return a + delta*f/one
 }
+
+// sameTransform reports identical pose operands: the six values Blend mixes.
+func sameTransform(a, b frame.PieceView) bool {
+	return a.Tx == b.Tx && a.Ty == b.Ty && a.Tz == b.Tz &&
+		a.RotX == b.RotX && a.RotY == b.RotY && a.RotZ == b.RotZ
+}
+
+// anyHeld reports whether any axis is held long enough to sample. It is the
+// source of piece.held, which Record refreshes once per tick so Blend does not
+// repeat the walk for every row it blends.
+func (p *piece) anyHeld() bool {
+	for j := range p.axes {
+		if a := &p.axes[j]; a.stepped && a.n > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsAt reports whether piece i has a held axis long enough to sample: such
+// an axis can return a value from before the current endpoint pair.
+func (h *History) holdsAt(i int) bool { return h.pieces[i].held }
+
 func (a *axis) sample(at int64, angle bool) int64 {
 	at = max(at, int64(a.since)*one)
 	for i := 1; i < a.n; i++ {
@@ -180,22 +209,29 @@ func (h *History) Blend(dst, prev, cur []frame.PieceView, tick uint32, fraction1
 			continue
 		}
 
-		// 栈上数组，每个i独立，互不干扰，不会覆盖！
+		tracked := h.valid && h.tick == tick && len(h.pieces) == len(cur) && continuous(h.pieces[i].identity, p)
+		// A row whose two endpoints agree is already its own blend: mix(a, a)
+		// is a for both the linear and the angle form, so the copied current
+		// row stays as it is. A held axis is the exception, because its sampler
+		// may still rewind into a segment that ended before the lookback
+		// window; that row keeps the full path [DESIGN_GPU_RENDERER §13.5].
+		if sameTransform(p, q) && (!tracked || !h.holdsAt(i)) {
+			continue
+		}
+
 		pv := vecFromPiece(p)
 		qv := vecFromPiece(q)
 
-		tracked := h.valid && h.tick == tick && len(h.pieces) == len(cur) && continuous(h.pieces[i].identity, p)
-
 		for j := range pv {
 			isRot := j >= 3
-			value := mix(int64(qv[j]), int64(pv[j]), fraction16, isRot)
+			value := mix(qv[j], pv[j], fraction16, isRot)
 			if tracked {
 				a := &h.pieces[i].axes[j]
 				if a.stepped && a.n > 1 {
 					value = a.sample(at, isRot)
 				}
 			}
-			pv[j] = float64(value)
+			pv[j] = value
 		}
 
 		pv.writeToPiece(&dst[i])
@@ -203,13 +239,15 @@ func (h *History) Blend(dst, prev, cur []frame.PieceView, tick uint32, fraction1
 	return dst
 }
 
-// vec6 固定6分量，栈分配，不逃逸到堆
-type vec6 [6]float64
+// vec6 固定6分量，栈分配，不逃逸到堆。分量保持位姿自己的宽度：平移已经是
+// 16.16 的 Fixed（int64），旋转是无符号字，mix 也只做整数运算，所以这里不再
+// 经 float64 中转，避免每行 12 次无意义的往返转换。
+type vec6 [6]int64
 
 func vecFromPiece(p frame.PieceView) vec6 {
 	return vec6{
-		float64(p.Tx), float64(p.Ty), float64(p.Tz),
-		float64(p.RotX), float64(p.RotY), float64(p.RotZ),
+		int64(p.Tx), int64(p.Ty), int64(p.Tz),
+		int64(p.RotX), int64(p.RotY), int64(p.RotZ),
 	}
 }
 

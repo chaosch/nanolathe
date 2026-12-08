@@ -37,3 +37,37 @@ func TestSimPhaseTimerAccountsForTheWholeBatch(t *testing.T) {
 		t.Fatal("an inactive timer recorded a phase")
 	}
 }
+
+// A phase that reports its bands is listed by band, not beside them: the
+// parent's own bucket becomes "<phase>/other", so the reported phases still
+// account for the whole batch (battle_sim_timing.go).
+func TestSimPhaseTimerSplitsAPhaseIntoItsBands(t *testing.T) {
+	var timer simPhaseTimer
+	start := time.Now()
+	timer.begin(start)
+	timer.observe("phase1-network")
+	timer.observe("phase2-units/weapons-cob")
+	timer.observe("phase2-units/slot-walk")
+	timer.observe("phase2-units")
+	end := start.Add(10 * time.Millisecond)
+	timer.end(end)
+	rec := timer.record(7, 1, 10*time.Millisecond)
+	names := []string{}
+	var sum float64
+	for _, p := range rec.Phases {
+		names = append(names, p.Phase)
+		sum += p.Millis
+	}
+	want := []string{"phase1-network", "phase2-units/weapons-cob", "phase2-units/slot-walk", "phase2-units/other", simTailPhase}
+	if len(names) != len(want) {
+		t.Fatalf("phases %v", names)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("phases %v, want %v", names, want)
+		}
+	}
+	if d := sum - rec.Millis; d < -0.01 || d > 0.01 {
+		t.Fatalf("phases sum to %.3f ms of a %.3f ms batch", sum, rec.Millis)
+	}
+}

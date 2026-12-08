@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nanolathe-gg/nanolathe/internal/session"
@@ -31,8 +32,8 @@ const simTailPhase = "tail-sharing-result-publication"
 // several ticks the time between one tick's last boundary and the next tick's
 // first lands in that first phase.
 type simPhaseTimer struct {
-	names  [16]string
-	totals [16]time.Duration
+	names  [40]string
+	totals [40]time.Duration
 	used   int
 	last   time.Time
 	active bool
@@ -91,10 +92,30 @@ type slowSimPhase struct {
 
 func (t *simPhaseTimer) record(tick uint32, ticks int, elapsed time.Duration) slowSimRecord {
 	out := slowSimRecord{Tick: tick, Ticks: ticks, Millis: millis(elapsed)}
-	for i, name := range t.names {
-		if name != "" {
-			out.Phases = append(out.Phases, slowSimPhase{Phase: name, Millis: millis(t.totals[i])})
+	// A phase with bands reports its bands, named "<phase>/<band>": the phase's
+	// own bucket then holds only the time between its last band and its own
+	// boundary, reported as "<phase>/other" so the batch still adds up.
+	// A phase never appears beside its own bands, so the reported phases still
+	// account for the whole batch.
+	split := make(map[string]bool)
+	for _, name := range t.names[:t.used] {
+		if parent, _, ok := strings.Cut(name, "/"); ok {
+			split[parent] = true
 		}
+	}
+	for i, name := range t.names {
+		if name == "" {
+			continue
+		}
+		if _, _, ok := strings.Cut(name, "/"); ok {
+			out.Phases = append(out.Phases, slowSimPhase{Phase: name, Millis: millis(t.totals[i])})
+			continue
+		}
+		if split[name] {
+			out.Phases = append(out.Phases, slowSimPhase{Phase: name + "/other", Millis: millis(t.totals[i])})
+			continue
+		}
+		out.Phases = append(out.Phases, slowSimPhase{Phase: name, Millis: millis(t.totals[i])})
 	}
 	return out
 }
@@ -106,11 +127,18 @@ func millis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 func (r *battleSim) traceSimulation(sess *session.Session) {
 	timing := &simPhaseTimer{}
 	previous := sess.PhaseObserver
+	previousSub := sess.SubPhaseObserver
 	r.timing, r.observerBefore = timing, previous
 	sess.PhaseObserver = func(phase string, tick uint32) {
 		timing.observe(phase)
 		if previous != nil {
 			previous(phase, tick)
+		}
+	}
+	sess.SubPhaseObserver = func(phase string, tick uint32) {
+		timing.observe(phase)
+		if previousSub != nil {
+			previousSub(phase, tick)
 		}
 	}
 }
