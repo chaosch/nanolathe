@@ -208,6 +208,27 @@ type pendingKey struct {
 	Slot int
 }
 
+// pendingAimsGuard is the heap-held mutex of the aim table. It exists so that
+// every copy of a Service points at the same lock as the Service it was copied
+// from. A zero-value Service allocates it on first use, so the retail
+// compatibility of an uninitialised Service holds.
+type pendingAimsGuard struct {
+	mu sync.Mutex
+}
+
+// lockPendingAims returns the guard and holds it. Every completion addresses a
+// key that dispatch has already installed, and dispatch itself creates the
+// guard, so concurrent callers always find the guard of the table they touch.
+func (s *Service) lockPendingAims() *pendingAimsGuard {
+	g := s.pendingAimsGuard
+	if g == nil {
+		g = &pendingAimsGuard{}
+		s.pendingAimsGuard = g
+	}
+	g.mu.Lock()
+	return g
+}
+
 // pendingAim tracks a dispatched Aim thread awaiting explicit return ON-04 [06 §3.3].
 type pendingAim struct {
 	ThreadIdx      int
@@ -294,9 +315,16 @@ type Service struct {
 
 	events      func(Event)               // optional ordered combat event sink; nil-safe
 	pendingAims map[pendingKey]pendingAim // Aim dispatch tracking ON-04 [06 §3.3]
-	// pendingAimsMu guards pendingAims: its completions run on the drain
-	// workers, while dispatch and ForgetUnit run on the sweep thread.
-	pendingAimsMu sync.Mutex
+	// pendingAimsGuard guards pendingAims: its completions run on the drain
+	// workers, while dispatch and ForgetUnit run on the sweep thread. The
+	// guard is a pointer because callers copy the Service by value (the
+	// checkpoint comparisons in internal/session copy *s.Combat): a copied
+	// Service shares the map, so it has to share the lock over it. A value
+	// mutex here left two locks on one table, which vet reports as a copied
+	// lock and which would race the moment a copied Service drained in
+	// parallel. The guard is allocated with the table, and a Service that
+	// never registers an aim leaves both nil.
+	pendingAimsGuard *pendingAimsGuard
 	// boxCentres memoises pieceVertexBoxCentre per (model, model piece). The
 	// value is a pure function of immutable loaded model data, so the memo
 	// changes nothing observable; it is read by key, never ranged [I1].

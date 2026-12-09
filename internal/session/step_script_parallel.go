@@ -44,14 +44,16 @@ func scriptDrainWorkers() int {
 
 // scriptDrainBlock resolves the slot-block width of the parallel sweep. Inside
 // one block the weapon steps run before their drains; the block only bounds how
-// many units may see another unit's weapon step before their own drain, so the
-// default stays small. NANOLATHE_COB_BLOCK overrides it.
+// many units may see another unit's weapon step before their own drain. The
+// default is the widest window the join cost still pays for: one block's
+// meeting latency is roughly flat (about 200us at eight workers), so twice the
+// block buys half the joins. NANOLATHE_COB_BLOCK overrides it.
 var scriptDrainBlockOnce sync.Once
 var scriptDrainBlockCached int
 
 func scriptDrainBlock() int {
 	scriptDrainBlockOnce.Do(func() {
-		scriptDrainBlockCached = 64
+		scriptDrainBlockCached = 256
 		if raw := strings.TrimSpace(os.Getenv("NANOLATHE_COB_BLOCK")); raw != "" {
 			if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 4096 {
 				scriptDrainBlockCached = n
@@ -74,7 +76,21 @@ type drainPool struct {
 	grain   int
 	workers int
 	series  drainSample
+	// handoff guards the block a caller is handing over: it covers the liveness
+	// check, the last-use stamp and the send/collect pair, so a worker can only
+	// retire between blocks. live counts the workers still parked or running;
+	// the sweep recreates the set when it has shrunk.
+	handoff sync.Mutex
+	live    int
+	last    int64 // unix nanoseconds of the last block this pool drained
 }
+
+// scriptDrainIdle is how long a pool may go unused before its workers retire.
+// Blocks arrive every tick of a running battle, so a pool that has been idle
+// this long belongs to a session the sweep no longer drives: a finished battle
+// or a test that moved on. Retiring keeps a process that opens many sessions
+// from accumulating eight goroutines per session.
+const scriptDrainIdle = 20 * time.Second
 
 type drainSample struct {
 	calls int64
@@ -84,58 +100,81 @@ type drainSample struct {
 	max   int64
 }
 
-// drainPools maps a session to its pool. The sim goroutine is the only caller
-// of the phase-2 drain, so the map only guards against two sessions in one
-// process (tests), not against concurrent blocks of one session.
-var drainPools = struct {
-	sync.Mutex
-	m map[*Session]*drainPool
-}{m: make(map[*Session]*drainPool)}
-
+// drainPoolFor returns this session's worker set for one block, starting a
+// fresh one when the width or the grain changed, when the previous set is
+// short of workers, or when retired workers left it closed. Only the sim
+// goroutine calls it, so the session field itself needs no lock.
 func (s *Session) drainPoolFor(workers int) *drainPool {
-	drainPools.Lock()
-	p := drainPools.m[s]
-	if p == nil {
-		p = &drainPool{
-			start:   make(chan []*cob.VM),
-			finish:  make(chan int64, workers),
-			grain:   scriptDrainGrain(),
-			workers: workers,
-		}
-		for i := 0; i < workers; i++ {
-			go p.worker()
-		}
-		drainPools.m[s] = p
+	grain := scriptDrainGrain()
+	p := s.drainPool
+	if p == nil || p.workers != workers || p.grain != grain {
+		return s.startDrainPool(workers, grain)
 	}
-	drainPools.Unlock()
+	return p
+}
+
+// startDrainPool builds a set of workers and replaces the session's previous
+// one. The previous set is left alone rather than closed here: its workers are
+// parked in their own handoff and retire on their own idle tick, so a caller
+// that has already handed a block over never loses it.
+func (s *Session) startDrainPool(workers, grain int) *drainPool {
+	p := &drainPool{
+		start:   make(chan []*cob.VM),
+		finish:  make(chan int64, workers),
+		grain:   grain,
+		workers: workers,
+		live:    workers,
+		last:    time.Now().UnixNano(),
+	}
+	for i := 0; i < workers; i++ {
+		go p.worker()
+	}
+	s.drainPool = p
 	return p
 }
 
 // worker claims grains of the slice it was handed until the slice is spent.
 func (p *drainPool) worker() {
 	stats := scriptDrainStatsOn()
-	for vms := range p.start {
-		var busy int64
-		for {
-			lo := int(atomic.AddInt64(&p.next, int64(p.grain))) - p.grain
-			if lo >= len(vms) {
-				break
-			}
-			hi := lo + p.grain
-			if hi > len(vms) {
-				hi = len(vms)
-			}
-			for _, vm := range vms[lo:hi] {
-				if stats {
-					t0 := time.Now()
-					vm.Drain(1)
-					busy += int64(time.Since(t0))
-					continue
+	idle := time.NewTicker(scriptDrainIdle)
+	defer idle.Stop()
+	for {
+		select {
+		case vms := <-p.start:
+			var busy int64
+			for {
+				lo := int(atomic.AddInt64(&p.next, int64(p.grain))) - p.grain
+				if lo >= len(vms) {
+					break
 				}
-				vm.Drain(1)
+				hi := lo + p.grain
+				if hi > len(vms) {
+					hi = len(vms)
+				}
+				for _, vm := range vms[lo:hi] {
+					if stats {
+						t0 := time.Now()
+						vm.Drain(1)
+						busy += int64(time.Since(t0))
+						continue
+					}
+					vm.Drain(1)
+				}
+			}
+			p.finish <- busy
+		case <-idle.C:
+			// Retire only between blocks: the caller holds the handoff for the
+			// whole of one, and stamps the last use it makes.
+			p.handoff.Lock()
+			retire := time.Since(time.Unix(0, p.last)) >= scriptDrainIdle
+			if retire {
+				p.live--
+			}
+			p.handoff.Unlock()
+			if retire {
+				return
 			}
 		}
-		p.finish <- busy
 	}
 }
 
@@ -148,6 +187,16 @@ func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
 		return
 	}
 	p := s.drainPoolFor(workers)
+	// The whole block is one handoff: a worker that sees a fresh last use can
+	// never retire between the liveness check and its own receive, which is
+	// what keeps a short set from stalling the send.
+	p.handoff.Lock()
+	if p.live < p.workers {
+		p.handoff.Unlock()
+		p = s.startDrainPool(workers, p.grain)
+		p.handoff.Lock()
+	}
+	p.last = time.Now().UnixNano()
 	atomic.StoreInt64(&p.next, 0)
 	stats := scriptDrainStatsOn()
 	start := time.Now()
@@ -162,6 +211,7 @@ func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
 			maxBusyNS = busy
 		}
 	}
+	p.handoff.Unlock()
 	if stats {
 		p.report(len(vms), int64(time.Since(start)), busyNS, maxBusyNS)
 	}

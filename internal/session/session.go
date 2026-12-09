@@ -146,6 +146,11 @@ type Session struct {
 	// scriptMovMu serialises script attach/drop, which rewrite the move
 	// service's occupancy tables from the drain workers.
 	scriptMovMu sync.Mutex
+	// drainPool is the persistent COB drain worker set, started on the first
+	// parallel block and retired after scriptDrainIdle of disuse. Derived
+	// state with no save field: it carries no simulation value, and a restored
+	// session starts a fresh set on its next block.
+	drainPool *drainPool
 
 	Gameplay gameplay.Mode
 	// Community is the resolved, session-owned feature table (DESIGN_COMMUNITY_PATCH §3).

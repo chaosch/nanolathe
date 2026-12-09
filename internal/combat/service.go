@@ -168,11 +168,11 @@ func (s *Service) ForgetUnit(h pool.Handle) {
 	if s == nil {
 		return
 	}
-	s.pendingAimsMu.Lock()
+	g := s.lockPendingAims()
 	for idx := 0; idx < NumSlots; idx++ {
 		delete(s.pendingAims, pendingKey{Unit: h, Slot: idx})
 	}
-	s.pendingAimsMu.Unlock()
+	g.mu.Unlock()
 	delete(s.deathNotified, h)
 }
 
@@ -400,9 +400,9 @@ func (s *Service) dispatchSlotAim(u *units.Unit, slot *units.Slot, idx int, tick
 		result := bridge.AimWithCheckpoint(cob.WeaponSlot(idx), yaw, pitch, func(ret cob.CallbackReturn) {
 			// The completion runs on whichever worker drains this unit's script,
 			// so the outstanding-receiver table is guarded.
-			s.pendingAimsMu.Lock()
+			g := s.lockPendingAims()
 			delete(s.pendingAims, key)
-			s.pendingAimsMu.Unlock()
+			g.mu.Unlock()
 			returned, value = true, ret.Value
 			// Every outstanding callback addresses this slot's receiver. A
 			// zero delivery cannot revoke a different callback's grant
@@ -417,12 +417,12 @@ func (s *Service) dispatchSlotAim(u *units.Unit, slot *units.Slot, idx int, tick
 			sum.ReturnSeen, sum.ReturnValue = true, value
 		}
 		if result.Started {
-			s.pendingAimsMu.Lock()
+			g := s.lockPendingAims()
 			if s.pendingAims == nil {
 				s.pendingAims = make(map[pendingKey]pendingAim)
 			}
 			s.pendingAims[key] = pendingAim{ThreadIdx: result.Thread, DispatchedTick: tick}
-			s.pendingAimsMu.Unlock()
+			g.mu.Unlock()
 			if !sum.Dispatched {
 				sum.Dispatched, sum.DispatchSlot, sum.DispatchWeaponID = true, idx, slot.Weapon.ID
 			}
@@ -472,9 +472,9 @@ func (s *Service) firePreparedSlot(u *units.Unit, slot *units.Slot, idx int, pre
 			}
 			slot.Aim.IssueBit = false
 			slot.Flags &^= units.SlotFlagAimLatch
-			s.pendingAimsMu.Lock()
+			g := s.lockPendingAims()
 			delete(s.pendingAims, key)
-			s.pendingAimsMu.Unlock()
+			g.mu.Unlock()
 			return
 		}
 	}
@@ -485,11 +485,11 @@ func (s *Service) firePreparedSlot(u *units.Unit, slot *units.Slot, idx int, pre
 		slot.Aim.IssueBit = false
 		slot.Aim.Ready = false
 		slot.Flags &^= units.SlotFlagAimLatch
-		s.pendingAimsMu.Lock()
+		g := s.lockPendingAims()
 		if s.pendingAims != nil {
 			delete(s.pendingAims, key)
 		}
-		s.pendingAimsMu.Unlock()
+		g.mu.Unlock()
 	}
 	if weapon.Stockpile {
 		if slot.Ammo > 0 {
