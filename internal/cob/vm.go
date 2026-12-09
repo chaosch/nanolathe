@@ -71,6 +71,17 @@ const threadWindowWords = len((Thread{}).Stack)
 // name the hook [PLAN_06 Public API].
 type Port int
 
+// densePortLimit covers IsEnginePort's 1..20 range plus slot 0, which is never
+// a valid engine port and therefore stays clear.
+const densePortLimit = 21
+
+// portReadEntry is the resolved read handler for one engine port. The explicit
+// binding wins over the legacy hook, matching readPort's precedence.
+type portReadEntry struct {
+	read func(args [4]int32) int32
+	hook func(args []int32) int32
+}
+
 // VM is a per-unit COB instance [04 §4.1] [04 §4.2] [PLAN_06 Public API].
 // Threads[8] and Pieces are the published state; remaining fields are the
 // execution and animation state this package owns. Other packages compile
@@ -83,14 +94,19 @@ type VM struct {
 	Threads [8]Thread
 	Pieces  []model.PieceState // len == len(Program.Pieces) [04 §4.1]
 
-	prog          *Program
-	statics       []int32
-	anims         []pieceAnim // per-piece per-axis animation state [04 §4.6]
-	pieceBusy     []bool      // per-piece animation dirty/busy reduction [04 §4.6]
-	pieceFlags    []uint8     // per-piece draw/cache/shade/shadow flags [04 §4.3] — fallback for fixture VMs; production flags live on units.Unit.RenderPieceFlags [04 §"Piece flag polarity"]
-	simRng        *rng.Simulation
-	portFuncs     map[Port]func(args []int32) int32   // legacy combined hook; nil means default 0 [04 §4.4]
-	portBindings  map[Port]PortBinding                // explicit read/write hooks [04 R-COB-03 §1]
+	prog         *Program
+	statics      []int32
+	anims        []pieceAnim // per-piece per-axis animation state [04 §4.6]
+	pieceBusy    []bool      // per-piece animation dirty/busy reduction [04 §4.6]
+	pieceFlags   []uint8     // per-piece draw/cache/shade/shadow flags [04 §4.3] — fallback for fixture VMs; production flags live on units.Unit.RenderPieceFlags [04 §"Piece flag polarity"]
+	simRng       *rng.Simulation
+	portFuncs    map[Port]func(args []int32) int32 // legacy combined hook; nil means default 0 [04 §4.4]
+	portBindings map[Port]PortBinding              // explicit read/write hooks [04 R-COB-03 §1]
+	// Dense index over the engine port range (1..20). The maps above stay
+	// authoritative for checkpoint/restore and odd ids; the hot opcode path
+	// resolves here to avoid one hash per port read on 3k units per frame.
+	portReadDense [densePortLimit]portReadEntry
+	portArgs      [5]int32                            // reused argument vector for the legacy hook
 	sfxSink       SFXSink                             // presentation-only sink for emit-sfx [GAP T15] C19; nil discards
 	sfxVisible    func(piece int, sfxType int32) bool // visibility gate for emit-sfx [GAP T15] C19; nil fails closed
 	explosionSink ExplosionSink                       // immediate session arena admission [04 R-COB-04 §1]; nil is pending U13
@@ -403,6 +419,9 @@ func (v *VM) BindPort(p Port, fn func(args []int32) int32) {
 	}
 	v.portFuncs[p] = fn
 	delete(v.checkpointPortFuncs, p)
+	if ip := int(p); ip > 0 && ip < densePortLimit {
+		v.portReadDense[ip].hook = fn
+	}
 }
 
 // BindPortBinding registers an explicit engine-port read/write pair. It takes
@@ -417,9 +436,24 @@ func (v *VM) BindPortBinding(p Port, binding PortBinding) {
 	}
 	v.portBindings[p] = binding
 	delete(v.checkpointPortBindings, p)
+	if ip := int(p); ip > 0 && ip < densePortLimit {
+		v.portReadDense[ip].read = binding.Read
+		v.portReadDense[ip].hook = nil
+	}
 }
 
 func (v *VM) readPort(id int32, args [4]int32) int32 {
+	if ip := int(id); ip > 0 && ip < densePortLimit {
+		e := &v.portReadDense[ip]
+		if e.read != nil {
+			return e.read(args)
+		}
+		if e.hook != nil {
+			v.portArgs[0], v.portArgs[1], v.portArgs[2] = id, args[0], args[1]
+			v.portArgs[3], v.portArgs[4] = args[2], args[3]
+			return e.hook(v.portArgs[:])
+		}
+	}
 	if binding, ok := v.portBindings[Port(id)]; ok && binding.Read != nil {
 		return binding.Read(args)
 	}
