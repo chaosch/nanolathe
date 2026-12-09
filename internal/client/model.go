@@ -220,6 +220,7 @@ func (c *Client) unitNanoframeRevealValue(v frame.UnitView) (presentationrender.
 
 // drawUnitModel uses the concrete hierarchy traversal for every unit kind.
 func (c *Client) drawUnitModel(v frame.UnitView, sx, sy int32) bool {
+	c.noteSpriteLook(&v)
 	// The screen position is not an input: a unit's position enters the model
 	// path once, at modelAnchor, from the draw record's own world position
 	// [03 §5.2][R-REN-03A §1]. The parameters are the caller's bucket

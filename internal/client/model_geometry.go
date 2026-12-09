@@ -617,6 +617,7 @@ func (c *Client) unitGeometryPair(v frame.UnitView, forceKeyPlane bool) (arrival
 	// cached lane is not, so a reveal or a live lane here does not disturb it
 	// (§13.12 "Shadows — contract P4").
 	c.configureModelGeometryFor(body, g, draw, v.Owner, modelCursorUnit, reveal, outline)
+	g.Sprite, g.SpriteLevel = c.structureSprite(body, g)
 	if len(live) != 0 {
 		if ss := g.Supersample; ss != nil {
 			// The live lane joins the doubled raster too, at the same

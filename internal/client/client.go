@@ -113,6 +113,9 @@ type Client struct {
 	// write to them inside that frame takes fresh storage instead of moving
 	// faces a recorded packet still reads (cachedGeometryStore).
 	modelFrameSerial uint64
+	// spriteCensus counts the distinct unit looks a battle presents
+	// (NANOLATHE_SPRITE_STATS); it only counts and never changes a record.
+	spriteCensus spriteCensus
 	// fragmentTransform and fragmentCompose are collectFragmentPolys' reused
 	// composition storage; fragments are recorded on the recording goroutine.
 	fragmentTransform compiledmodel.Transform

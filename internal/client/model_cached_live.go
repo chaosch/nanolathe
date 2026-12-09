@@ -82,6 +82,11 @@ type cachedModelBody struct {
 	// the ones the executor already rasterized.
 	serial           uint64
 	geometryRevision uint64
+	// lastGeometryFrame is the composed frame the revision last moved. A
+	// structure whose geometry holds this long is offered to the model sprites;
+	// a piece that rotates, an on/off flip or a cloak change moves it and keeps
+	// the structure on the lane.
+	lastGeometryFrame uint64
 	// The retained shadow lane (§13.12 "Shadows — contract P4"). It is stored
 	// beside the body but gated on its own inputs, because the projection reads
 	// the whole current pose while the body's cached lane is frozen between
@@ -285,6 +290,7 @@ func (c *Client) replaceFeatureGeometry(key uint64, draw *presentationrender.Uni
 	}
 	body.geometry = body.retainGeometry(geometry, c.modelFrameSerial)
 	body.takeSerial()
+	body.lastGeometryFrame = c.modelFrameSerial
 	body.geometryRevision++
 	body.model, body.structure, body.teamColor = in.model, draw.Structure, in.teamColor
 	body.shaded, body.scale, body.palette = in.inputs.shaded, in.inputs.scale, in.inputs.palette
@@ -875,6 +881,7 @@ func (c *Client) replaceCachedGeometry(id uint64, v frame.UnitView, draw *presen
 	// New retained faces are a new raster: the modern executor keys a persistent
 	// slot on this pair and must not keep the one it already holds (§13.12).
 	body.takeSerial()
+	body.lastGeometryFrame = c.modelFrameSerial
 	body.geometryRevision++
 	body.model, body.cacheRevision, body.validityRevision = draw.Model.Name, v.CacheRevision, v.CacheValidityRevision
 	body.structure, body.construction, body.teamColor = draw.Structure, v.BuildRemaining, unitTeamColor(v)

@@ -289,6 +289,7 @@ func (c *Client) recordUnitGeometry(cur *frame.Frame, win worldWindow) {
 	if c.recordPool == nil {
 		c.recordPool = newRecordPool(recordPoolSize())
 	}
+	c.beginSpriteCensusFrame()
 	jobs := c.unitJobs[:0]
 	for _, d := range c.worldBuckets.ordered() {
 		if d.unit == nil || d.index < 0 {
@@ -302,6 +303,7 @@ func (c *Client) recordUnitGeometry(cur *frame.Frame, win worldWindow) {
 		if d.offView || isCarried(*d.unit) || c.worldBuckets.isFactoryOccupant(d.index) || (d.unit.Model == "" && c.modelForUnit(*d.unit) == nil) {
 			continue
 		}
+		c.noteSpriteLook(d.unit)
 		jobs = append(jobs, d.index)
 	}
 	c.unitJobs = jobs
