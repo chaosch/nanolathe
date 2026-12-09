@@ -489,9 +489,13 @@ func (s *cachedGeometryStore) fill(c *Client, polys []screenPoly, width, height 
 	placeFaces(polys, originX, originY, 1)
 	s.vertices = resizeScratch(s.vertices, count)
 	s.g.Faces = s.faces
-	g := fillModelPacket(&s.g, s.vertices, polys, int32(width), int32(height), originX, originY, anchorX, anchorY, 1, keyPlane, drawlist.ModelFallbackNone, nil)
+	// The envelope is taken here, corner by corner, as the native lane is
+	// written: it is exactly retainedEnvelope's answer, and walking the finished
+	// faces for it afterwards would read every corner of the lane a second time.
+	g := fillModelPacketLane(&s.g, s.vertices, polys, int32(width), int32(height), originX, originY, anchorX, anchorY, 1, keyPlane, drawlist.ModelFallbackNone, nil, &s.env)
 	s.faces = g.Faces
 	g.Supersample = supersample
+	s.envelopeValid = true
 	return g
 }
 

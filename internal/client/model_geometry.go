@@ -49,6 +49,16 @@ func (c *Client) doubledPlacement(originX, originY, hx, hy int32, shearX bool) d
 }
 
 func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex, polys []screenPoly, width, height, originX, originY, anchorX, anchorY, scale int32, keyPlane bool, fallback drawlist.ModelFallbackReason, place *doubledPlacement) *drawlist.ModelGeometry {
+	return fillModelPacketLane(g, vertices, polys, width, height, originX, originY, anchorX, anchorY, scale, keyPlane, fallback, place, nil)
+}
+
+// fillModelPacketLane is fillModelPacket for a caller that also needs the
+// packet's envelope. The envelope is the retained box plus every corner, and
+// walking the finished faces for it is a second pass over the lane that the
+// corner writes already have in hand (retainedEnvelope measured 1.5% of the
+// frame). env, when not nil, is filled in place and is exactly what
+// retainedEnvelope would return for this packet.
+func fillModelPacketLane(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex, polys []screenPoly, width, height, originX, originY, anchorX, anchorY, scale int32, keyPlane bool, fallback drawlist.ModelFallbackReason, place *doubledPlacement, env *modelEnvelope) *drawlist.ModelGeometry {
 	*g = drawlist.ModelGeometry{
 		Eligible: fallback == drawlist.ModelFallbackNone,
 		Fallback: fallback,
@@ -57,6 +67,11 @@ func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex,
 		OriginX: originX, OriginY: originY,
 		AnchorX: anchorX, AnchorY: anchorY,
 		Scale: scale, KeyPlane: keyPlane,
+	}
+	if env != nil {
+		x0, y0 := -originX, -originY
+		x1, y1 := width-originX, height-originY
+		*env = modelEnvelope{minX: min(x0, x1), minY: min(y0, y1), maxX: max(x0, x1), maxY: max(y0, y1)}
 	}
 	count := 0
 	for i := range polys {
@@ -76,6 +91,7 @@ func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex,
 		verts := face.Vertices
 		// The placement mode is per draw, not per vertex, so the walk picks its
 		// variant once instead of branching on every corner.
+		tall := len(p.heights) >= n
 		switch {
 		case place != nil && place.exact:
 			ox, oy, hx, hy := 2*place.originX, 2*place.originY, place.hx, place.hy
@@ -83,6 +99,9 @@ func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex,
 				verts[j] = drawlist.ModelVertex{
 					X: ox + p.x2[j] + hx, Y: oy + p.y2[j] + hy, Key: key[j],
 					U: u[j], V: v[j], Shade: uint8(row[j]),
+				}
+				if tall {
+					verts[j].Height = p.heights[j]
 				}
 			}
 		case place != nil:
@@ -97,6 +116,9 @@ func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex,
 					X: x, Y: 2*(p.y[j]+oy) - odd + hy, Key: key[j],
 					U: u[j], V: v[j], Shade: uint8(row[j]),
 				}
+				if tall {
+					verts[j].Height = p.heights[j]
+				}
 			}
 		default:
 			for j := 0; j < n; j++ {
@@ -104,11 +126,15 @@ func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex,
 					X: p.x[j], Y: p.y[j], Key: key[j],
 					U: u[j], V: v[j], Shade: uint8(row[j]),
 				}
-			}
-		}
-		if len(p.heights) >= n {
-			for j := 0; j < n; j++ {
-				verts[j].Height = p.heights[j]
+				if tall {
+					verts[j].Height = p.heights[j]
+				}
+				if env != nil {
+					x := p.x[j] - originX
+					y := p.y[j] - originY
+					env.minX, env.minY = min(env.minX, x), min(env.minY, y)
+					env.maxX, env.maxY = max(env.maxX, x+1), max(env.maxY, y+1)
+				}
 			}
 		}
 		offset += n
