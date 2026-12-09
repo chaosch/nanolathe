@@ -423,11 +423,15 @@ func (s *cachedGeometryStore) retain(src *drawlist.ModelGeometry, frame uint64) 
 		return nil
 	}
 	// New faces invalidate both rebased copies. A packet this store filled
-	// itself (fill) is already in place.
-	s.native.valid, s.doubled.valid, s.envelopeValid = false, false, false
+	// itself (fill) is already in place, and its envelope was taken while the
+	// corners were written: replaceCachedGeometry hands the filled packet
+	// straight back here every rebuild, so clearing the envelope would make
+	// retainedModelExtent walk every corner of the lane again on the next frame.
+	s.native.valid, s.doubled.valid = false, false
 	if src == &s.g {
 		return src
 	}
+	s.envelopeValid = false
 	s.beginWrite(frame)
 	s.doubledHX, s.doubledHY = 0, 0
 	if !plainCachedPacket(src) || src.Supersample != nil && !plainCachedPacket(src.Supersample) {
