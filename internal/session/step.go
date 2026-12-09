@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/nanolathe-gg/nanolathe/internal/clock"
+	"github.com/nanolathe-gg/nanolathe/internal/cob"
 	"github.com/nanolathe-gg/nanolathe/internal/combat"
 	"github.com/nanolathe-gg/nanolathe/internal/construction"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
@@ -465,12 +466,18 @@ func (s *Session) stepUnitPhase(tick uint32) {
 		}
 		s.Movement.BeginTick(tick)
 	}
+	// The script drain runs on its own worker phase when more than one worker
+	// is admitted; one worker keeps retail's per-unit interleaving.
+	drainWorkers := scriptDrainWorkers()
 	// 2 one deterministic active unit-slot traversal ascending [01 §4.4][01 §6.1][INVARIANTS I1]
 	// Each active unit visited exactly once under researched rule; new/dead units follow same-tick visibility [01 §4.4] R-P0-04
 	if s.Units != nil {
 		ordersPump := &orders.Pump{World: s.Units}
 		s.markSubPhase("phase2-units/slot-walk", tick)
-		s.Units.VisitActiveSlots(func(v units.SlotVisit) {
+		// sweep carries one slot through a stage: stage 0 runs the wind
+		// callbacks, the weapon step and the script registration; stage 1 runs
+		// the acts that read the drain's result; stage 2 runs both interleaved.
+		sweep := func(v units.SlotVisit, stage int, vms *[]*cob.VM) {
 			s.markSubPhase("phase2-units/visit-gate", tick)
 			h := v.Handle
 			u := v.Unit
@@ -489,26 +496,38 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			// Step 2: general unit update. Its wind notification is outside the
 			// controller-1/2 work gate, and queues before weapons and the one
 			// normal COB drain below [04 R-MOV-03 §1][05 R-PROD-01 §3].
-			s.stepWindGeneratorCallbacks(u)
+			// Stage 1 owns only the acts that read the drain; the wind callback
+			// and the weapon step belong to stage 0 (or to interleaved stage 2).
+			if stage != 1 {
+				s.stepWindGeneratorCallbacks(u)
+			}
 			s.markSubPhase("phase2-units/wind", tick)
 			// weapon slot/service step per unit [06 §3][06 §4] — stable weapon index once-compiled [ON-04].
 			// Step 3 of [04 R-MOV-03 §1] runs "for an owner of controller 1 or
 			// 2 only"; the COB drain of step 4 is unconditional, so the else
 			// arm below still owns it for a remote-peer owner.
-			if work && s.Combat != nil && s.Catalog != nil && u != nil && u.Alive {
+			if work && s.Combat != nil && s.Catalog != nil && u != nil && u.Alive && stage != 1 {
 				s.Combat.StepWeaponsForUnit(u, tick, s.Units, s.Vis, s.World, s.Econ, s.Catalog, s.SimRNG(), s.CrtRNG())
 				// Exactly one normal delta-one COB drain follows the complete
 				// weapon update, including Fire/RockUnit starts [04 R-MOV-03 §1].
-				if vm := u.GetScript(); vm != nil {
+				if vm := u.GetScript(); vm != nil && stage == 2 {
 					vm.Drain(1)
 				}
 			} else if u != nil {
 				// No weapon service for this unit: the visit still owns the COB drain [04 §4.2]
-				if vm := u.GetScript(); vm != nil {
+				if vm := u.GetScript(); vm != nil && stage == 2 {
 					vm.Drain(1)
 				}
 			}
 			s.markSubPhase("phase2-units/weapons-cob", tick)
+			if stage == 0 {
+				// The worker phase drains this VM once every slot of the block
+				// has run its weapon step; registration keeps slot order.
+				if vm := u.GetScript(); vm != nil && vms != nil {
+					*vms = append(*vms, vm)
+				}
+				return
+			}
 			// Steps 5–8 follow the normal drain, including a death-latched
 			// unit's health-sample roll before finalization [04 R-MOV-03 §1].
 			s.Units.StepPostCOBStatus(h, tick)
@@ -715,7 +734,36 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			s.markSubPhase("phase2-units/movement", tick)
 			s.finalizePhase2Death(h, tick)
 			s.markSubPhase("phase2-units/finalize", tick)
-		})
+		}
+		if drainWorkers > 1 {
+			// The sweep walks contiguous slot blocks: inside one block the
+			// weapon steps run first, their drains run on the workers, then the
+			// acts that read those drains. Every script still drains in the same
+			// tick as its own weapon step, so no fire thread slips a tick, and
+			// across blocks retail's order is untouched.
+			var slots []units.SlotVisit
+			s.Units.VisitActiveSlots(func(v units.SlotVisit) { slots = append(slots, v) })
+			block := scriptDrainBlock()
+			for lo := 0; lo < len(slots); lo += block {
+				hi := lo + block
+				if hi > len(slots) {
+					hi = len(slots)
+				}
+				vms := make([]*cob.VM, 0, hi-lo)
+				for _, v := range slots[lo:hi] {
+					sweep(v, 0, &vms)
+				}
+				s.drainScriptsParallel(vms, drainWorkers)
+				// The host timer labels the segment that ENDS at a boundary, so
+				// the marker follows the drain to give its wall time its own band.
+				s.markSubPhase("phase2-units/scripts", tick)
+				for _, v := range slots[lo:hi] {
+					sweep(v, 1, nil)
+				}
+			}
+		} else {
+			s.Units.VisitActiveSlots(func(v units.SlotVisit) { sweep(v, 2, nil) })
+		}
 	}
 	if s.Movement != nil {
 		s.Movement.EndTick(tick)

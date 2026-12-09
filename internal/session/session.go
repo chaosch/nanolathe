@@ -139,6 +139,14 @@ type Session struct {
 	checkpointCombat    sessionCheckpointCombatBinding
 	checkpointAI        [pool.PlayerCount]sessionCheckpointAIManager
 
+	// scriptSideMu serialises COB side effects that reach session-owned storage
+	// while the parallel drain runs on more than one worker: the shared
+	// simulation stream, the explosion arena and the presentation queue.
+	scriptSideMu sync.Mutex
+	// scriptMovMu serialises script attach/drop, which rewrite the move
+	// service's occupancy tables from the drain workers.
+	scriptMovMu sync.Mutex
+
 	Gameplay gameplay.Mode
 	// Community is the resolved, session-owned feature table (DESIGN_COMMUNITY_PATCH §3).
 	Community community.Features

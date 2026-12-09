@@ -73,24 +73,42 @@ func fillModelPacket(g *drawlist.ModelGeometry, vertices []drawlist.ModelVertex,
 		face.Normal = p.normal
 		face.Material, face.Glint = p.material, p.glint
 		key, u, v, row := p.attr[spanKey], p.attr[spanU], p.attr[spanV], p.attr[spanRow]
-		for j := 0; j < n; j++ {
-			x, y := p.x[j], p.y[j]
-			if place != nil && place.exact {
-				x, y = 2*place.originX+p.x2[j]+place.hx, 2*place.originY+p.y2[j]+place.hy
-			} else if place != nil {
+		verts := face.Vertices
+		// The placement mode is per draw, not per vertex, so the walk picks its
+		// variant once instead of branching on every corner.
+		switch {
+		case place != nil && place.exact:
+			ox, oy, hx, hy := 2*place.originX, 2*place.originY, place.hx, place.hy
+			for j := 0; j < n; j++ {
+				verts[j] = drawlist.ModelVertex{
+					X: ox + p.x2[j] + hx, Y: oy + p.y2[j] + hy, Key: key[j],
+					U: u[j], V: v[j], Shade: uint8(row[j]),
+				}
+			}
+		case place != nil:
+			ox, oy, hx, hy := place.originX, place.originY, place.hx, place.hy
+			for j := 0; j < n; j++ {
 				odd := boolToInt32(p.oddHeight[j]) * place.oddPx
-				x = 2*(x+place.originX) + place.hx
+				x := 2*(p.x[j]+ox) + hx
 				if place.shearX {
 					x += odd
 				}
-				y = 2*(y+place.originY) - odd + place.hy
+				verts[j] = drawlist.ModelVertex{
+					X: x, Y: 2*(p.y[j]+oy) - odd + hy, Key: key[j],
+					U: u[j], V: v[j], Shade: uint8(row[j]),
+				}
 			}
-			face.Vertices[j] = drawlist.ModelVertex{
-				X: x, Y: y, Key: key[j],
-				U: u[j], V: v[j], Shade: uint8(row[j]),
+		default:
+			for j := 0; j < n; j++ {
+				verts[j] = drawlist.ModelVertex{
+					X: p.x[j], Y: p.y[j], Key: key[j],
+					U: u[j], V: v[j], Shade: uint8(row[j]),
+				}
 			}
-			if j < len(p.heights) {
-				face.Vertices[j].Height = p.heights[j]
+		}
+		if len(p.heights) >= n {
+			for j := 0; j < n; j++ {
+				verts[j].Height = p.heights[j]
 			}
 		}
 		offset += n

@@ -20,6 +20,11 @@ func (s *Session) SetFragmentMaterialResolver(resolver func(uint16, int, int, ui
 // history keeps geometry authoritative and independent of rendering
 // [DESIGN_UNITS_ORDERS_COB §3.3 "Shatter core API"][I6].
 func (sink *cobExplosionSink) AdmitShatter(request cob.ShatterExplosion) bool {
+	if sink.presentation != nil && sink.presentation.session != nil {
+		sink.presentation.session.scriptSideMu.Lock()
+		defer sink.presentation.session.scriptSideMu.Unlock()
+	}
+
 	if sink == nil || sink.presentation == nil || sink.presentation.session == nil {
 		return false
 	}

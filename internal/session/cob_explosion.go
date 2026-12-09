@@ -18,6 +18,11 @@ type cobExplosionSink struct{ presentation *cobPresentationSink }
 // The detached record retains the source slot only; publication later observes
 // that slot's current owner through RawUnitRecord [04 R-COB-04 §1, §2].
 func (s *cobExplosionSink) AdmitWholePiece(request cob.WholePieceExplosion) bool {
+	if s != nil && s.presentation != nil && s.presentation.session != nil {
+		s.presentation.session.scriptSideMu.Lock()
+		defer s.presentation.session.scriptSideMu.Unlock()
+	}
+
 	if s == nil || s.presentation == nil || s.presentation.session == nil || s.presentation.session.Units == nil {
 		return false
 	}
@@ -91,6 +96,11 @@ func (s *cobExplosionSink) AdmitWholePiece(request cob.WholePieceExplosion) bool
 // calculated player's established two-tick table timing keeps this record
 // drawable even when that presentation resolver is absent [04 R-COB-04 §4].
 func (s *cobExplosionSink) AdmitBitmap(request cob.BitmapExplosion) bool {
+	if s != nil && s.presentation != nil && s.presentation.session != nil {
+		s.presentation.session.scriptSideMu.Lock()
+		defer s.presentation.session.scriptSideMu.Unlock()
+	}
+
 	if s == nil || s.presentation == nil || s.presentation.session == nil ||
 		s.presentation.publication == nil || s.presentation.publication.effects == nil {
 		return false

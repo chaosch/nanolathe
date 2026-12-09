@@ -11,6 +11,8 @@
 package cob
 
 import (
+	"sync"
+
 	"github.com/nanolathe-gg/nanolathe/internal/model"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/rng"
@@ -100,6 +102,7 @@ type VM struct {
 	pieceBusy    []bool      // per-piece animation dirty/busy reduction [04 §4.6]
 	pieceFlags   []uint8     // per-piece draw/cache/shade/shadow flags [04 §4.3] — fallback for fixture VMs; production flags live on units.Unit.RenderPieceFlags [04 §"Piece flag polarity"]
 	simRng       *rng.Simulation
+	simMu        *sync.Mutex                       // serialises draws from a shared stream across parallel drains
 	portFuncs    map[Port]func(args []int32) int32 // legacy combined hook; nil means default 0 [04 §4.4]
 	portBindings map[Port]PortBinding              // explicit read/write hooks [04 R-COB-03 §1]
 	// Dense index over the engine port range (1..20). The maps above stay
@@ -2505,7 +2508,21 @@ func (v *VM) setStatic(idx int, val int32) {
 	v.statics[idx] = val
 }
 
+// BindSimulationMutex attaches the mutex guarding the shared simulation stream.
+// The parallel COB drain runs on several workers, so one shared stream must be
+// serialised; a nil mutex leaves draws unguarded.
+func (v *VM) BindSimulationMutex(mu *sync.Mutex) {
+	if v == nil {
+		return
+	}
+	v.simMu = mu
+}
+
 func (v *VM) simRandN(bound uint32) uint32 {
+	if v.simMu != nil {
+		v.simMu.Lock()
+		defer v.simMu.Unlock()
+	}
 	if v.simRng != nil {
 		return v.simRng.Uint32n(bound) // [01 §7.1] I4
 	}

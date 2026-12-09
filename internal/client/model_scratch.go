@@ -19,6 +19,8 @@ type modelScratch struct {
 	states      [][]compiledmodel.PieceState
 	stateNext   int
 	names       map[string]string
+	lastName    string // last resolved texture name
+	lastKey     string // memoized lowercase spelling of lastName
 	draws       []*presentationrender.DrawScratch
 	drawNext    int
 	drawGrows   int
@@ -486,7 +488,13 @@ func (c *Client) modelNameKey(name string) string {
 		return strings.ToLower(name)
 	}
 	s := &c.modelScratch
+	// The face walk replays one model's texture names back to back, so the last
+	// answer is usually the next answer; the table is the fallback.
+	if name == s.lastName {
+		return s.lastKey
+	}
 	if key, ok := s.names[name]; ok {
+		s.lastName, s.lastKey = name, key
 		return key
 	}
 	if s.names == nil {
@@ -494,5 +502,6 @@ func (c *Client) modelNameKey(name string) string {
 	}
 	key := strings.ToLower(name)
 	s.names[name] = key
+	s.lastName, s.lastKey = name, key
 	return key
 }

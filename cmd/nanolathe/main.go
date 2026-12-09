@@ -72,6 +72,9 @@ func newBattleSeedSource(opts Options) BattleSeedSource {
 // point can decide whether it must hand the process main thread to AppKit.
 func mainOptions(args []string, out io.Writer) (Options, int, bool) {
 	applyHeapTuning(out)
+	// Without a pinned percentage the collector sizes itself from physical
+	// memory and the live heap; see gcauto.go.
+	applyAutoHeapTuning(out)
 	opts, err := parseFlags(args, out)
 	if err != nil {
 		if errors.Is(err, ErrHelp) {

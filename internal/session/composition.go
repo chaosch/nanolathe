@@ -438,6 +438,11 @@ func (s *cobPresentationSink) emitSFXVectorProducer(ev cob.PresentationEvent) {
 }
 
 func (s *cobPresentationSink) EmitCOBEvent(ev cob.PresentationEvent) {
+	if s.session != nil {
+		s.session.scriptSideMu.Lock()
+		defer s.session.scriptSideMu.Unlock()
+	}
+
 	if s == nil || s.publication == nil || s.publication.events == nil {
 		return
 	}
@@ -680,6 +685,7 @@ func (s *Session) bindUnitCOBWith(fs vfs.FSOps, models unitModelResolver, u *uni
 		// Explode can run from Create, so its fixed-pool boundary must be bound
 		// before the VM enters that callback [04 R-COB-04 §1][R-CB-01 §4].
 		binding.VM.SetExplosionSink(explosionSink)
+		binding.VM.BindSimulationMutex(&s.scriptSideMu)
 		s.bindQueryPorts(binding, u)
 		// COB attach/drop carry a 16-bit unit identity. Bind this before Create
 		// so a Create callback sees the same carrier-owned mutation surface as
@@ -689,12 +695,19 @@ func (s *Session) bindUnitCOBWith(fs vfs.FSOps, models unitModelResolver, u *uni
 				if s.Movement == nil || s.Units == nil {
 					return
 				}
+				// Attach/drop rewrite the occupancy tables the sweep reads, and
+				// they arrive on the drain workers, so the move service takes
+				// them one at a time.
+				s.scriptMovMu.Lock()
+				defer s.scriptMovMu.Unlock()
 				s.Movement.ScriptAttachCargo(s.Units, u.Handle, pool.Handle(uint16(cargo)), int(piece), int(mode))
 			},
 			func(cargo int32) {
 				if s.Movement == nil || s.Units == nil {
 					return
 				}
+				s.scriptMovMu.Lock()
+				defer s.scriptMovMu.Unlock()
 				s.Movement.ScriptDropCargo(s.Units, u.Handle, pool.Handle(uint16(cargo)))
 			},
 			authority,

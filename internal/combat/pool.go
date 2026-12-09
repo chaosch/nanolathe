@@ -1,6 +1,7 @@
 package combat
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/nanolathe-gg/nanolathe/internal/community"
@@ -293,6 +294,9 @@ type Service struct {
 
 	events      func(Event)               // optional ordered combat event sink; nil-safe
 	pendingAims map[pendingKey]pendingAim // Aim dispatch tracking ON-04 [06 §3.3]
+	// pendingAimsMu guards pendingAims: its completions run on the drain
+	// workers, while dispatch and ForgetUnit run on the sweep thread.
+	pendingAimsMu sync.Mutex
 	// boxCentres memoises pieceVertexBoxCentre per (model, model piece). The
 	// value is a pure function of immutable loaded model data, so the memo
 	// changes nothing observable; it is read by key, never ranged [I1].
