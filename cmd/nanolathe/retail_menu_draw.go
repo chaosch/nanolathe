@@ -9,6 +9,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
 )
@@ -547,6 +548,22 @@ func (g *gameShell) drawRetailLabelGAF(c *client.Client, p *ui.Panel, gad gui.Ga
 		}
 		drawRetailGAFTextLit(c, font, line, x, y, int(r.W), pal, shade)
 	})
+}
+
+// hardLines splits a run at the hard breaks a translation carries: a Chinese
+// line is often wider than the English one the gadget was authored for, so the
+// catalogue may put "\n" where it must wrap no matter the gadget's height. The
+// run is translated here, once; the parts go to the painters as they are.
+func hardLines(text string) []string {
+	translated := i18n.T(text)
+	// Accept both spellings a catalogue may carry: a real line feed, and the
+	// two-character "\n" some entries were written with (which never reached a
+	// line break before).
+	translated = strings.NewReplacer(`\n`, "\n", `\r`, "\n").Replace(translated)
+	if !strings.Contains(translated, "\n") {
+		return nil
+	}
+	return strings.Split(translated, "\n")
 }
 
 // drawRetailLabelLines lays out the label painter's GAF branch
