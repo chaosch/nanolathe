@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"image"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -43,7 +45,44 @@ func (p *Panel) FocusEditor(index int) bool {
 	p.focus = index
 	p.editor.captured = index
 	p.editor.caret = len(text)
+	imeOwner.Store(p)
 	return true
+}
+
+// imeOwner is the panel that most recently captured an editor. The platform
+// text-input layer asks it where the caret is so the IME can place its
+// candidate window.
+var imeOwner atomic.Pointer[Panel]
+
+// EditorCaptured reports whether any panel currently captures an editor.
+func EditorCaptured() bool {
+	p := imeOwner.Load()
+	return p != nil && p.EditorCaptured()
+}
+
+// IMETarget reports the captured editor of the owning panel: its box in
+// logical pixels and the text either side of the caret.
+func IMETarget() (box image.Rectangle, before, after string, ok bool) {
+	if p := imeOwner.Load(); p != nil {
+		return p.IMETarget()
+	}
+	return image.Rectangle{}, "", "", false
+}
+
+// IMETarget reports the panel's captured editor box and the text either side
+// of the caret; ok is false when no editor is captured.
+func (p *Panel) IMETarget() (box image.Rectangle, before, after string, ok bool) {
+	if p == nil || p.Window == nil || p.editor.captured < 0 || p.editor.captured >= len(p.Window.Gadgets) {
+		return image.Rectangle{}, "", "", false
+	}
+	g := p.Window.Gadgets[p.editor.captured]
+	text := p.TextAt(p.editor.captured)
+	caret := p.editor.caret
+	if caret > len(text) {
+		caret = len(text)
+	}
+	box = image.Rect(int(g.Rect.X), int(g.Rect.Y), int(g.Rect.X+g.Rect.W), int(g.Rect.Y+g.Rect.H))
+	return box, text[:caret], text[caret:], true
 }
 
 // EditorCaptured reports whether a kind-3 editor owns the panel capture.

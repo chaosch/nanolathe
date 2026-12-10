@@ -23,6 +23,7 @@ type sampledInput struct {
 	pinches    []input.PinchEvent
 	keys       [input.KeyCount]bool
 	characters []rune
+	ime        bool
 	command    bool
 	clipboard  func() input.ClipboardText
 	timestamp  uint32
@@ -52,6 +53,14 @@ type sampledInput struct {
 // the scaled 30-Hz host clock supplied by app.
 func readInput(timestamp uint32) sampledInput {
 	cx, cy := ebiten.CursorPosition()
+	imeHandled := platformIMEState.update()
+	chars := ebiten.AppendInputChars(nil)
+	if platformIMEState.active {
+		// A Composer session owns the platform text input; its commits arrive
+		// through OnCommit, so the legacy character batch would double them.
+		chars = nil
+	}
+	chars = append(chars, platformIMEState.take()...)
 	sample := sampledInput{
 		x: int32(cx), y: int32(cy), timestamp: timestamp,
 		buttons: input.MouseButtons{
@@ -64,7 +73,8 @@ func readInput(timestamp uint32) sampledInput {
 			Ctrl:  ebiten.IsKeyPressed(ebiten.KeyControlLeft) || ebiten.IsKeyPressed(ebiten.KeyControlRight),
 			Alt:   ebiten.IsKeyPressed(ebiten.KeyAltLeft) || ebiten.IsKeyPressed(ebiten.KeyAltRight),
 		},
-		characters: ebiten.AppendInputChars(nil),
+		characters: chars,
+		ime:        imeHandled,
 		command:    runtime.GOOS == "darwin" && (ebiten.IsKeyPressed(ebiten.KeyMetaLeft) || ebiten.IsKeyPressed(ebiten.KeyMetaRight)),
 		clipboard:  readHostClipboard,
 		dropped:    droppedPaths(ebiten.DroppedFiles()),
@@ -164,18 +174,20 @@ func applyInputWith(in *input.State, sample sampledInput, clicks *doubleClickRec
 		switch {
 		case down && !wasHeld:
 			repeat.press(key, sample.timestamp)
-			if token, ok := sampledKeyToken(key, sample); ok {
-				if isPasteToken(token) && sample.clipboard != nil {
-					token.Clipboard = portableClipboardText(sample.clipboard())
+			if !sample.ime {
+				if token, ok := sampledKeyToken(key, sample); ok {
+					if isPasteToken(token) && sample.clipboard != nil {
+						token.Clipboard = portableClipboardText(sample.clipboard())
+					}
+					in.EnqueueToken(token)
 				}
-				in.EnqueueToken(token)
 			}
 		case down:
 			// A held editing key re-issues its token at the host repeat
 			// rate, translated with the modifiers of this service, the way a
 			// repeated key-down message was [07 §2]. Only keyRepeats keys
 			// are ever armed, and none of them is a paste token.
-			if repeat.due(key, sample.timestamp) {
+			if repeat.due(key, sample.timestamp) && !sample.ime {
 				if token, ok := sampledKeyToken(key, sample); ok {
 					in.EnqueueToken(token)
 				}

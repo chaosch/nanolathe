@@ -30,6 +30,7 @@ func (b *hostInputBuffer) add(sample sampledInput) {
 	p.modifiers.Alt = p.modifiers.Alt || sample.modifiers.Alt
 	p.keys[input.KeyShift], p.keys[input.KeyCtrl], p.keys[input.KeyAlt] = p.modifiers.Shift, p.modifiers.Ctrl, p.modifiers.Alt
 	p.command = p.command || sample.command
+	p.ime = p.ime || sample.ime
 	p.wheelX += sample.wheelX
 	p.wheelY += sample.wheelY
 	p.zoomWheelY += sample.zoomWheelY
