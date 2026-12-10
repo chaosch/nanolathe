@@ -21,6 +21,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/relay"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/survival"
@@ -918,16 +919,18 @@ func (g *gameShell) refreshOnlineRules(host bool) {
 	lowest := onlineLowestRulesStage(g.cs)
 	fixed := lowest == len(onlineRuleStages)-1
 	retailGreyGadget(p.Window, lobbyRules, !host || fixed)
-	help := onlineRulesHelp[stage]
+	// Each piece is translated on its own: the help line is assembled here, so
+	// the catalogue never sees the finished sentence as one key.
+	help := i18n.T(onlineRulesHelp[stage])
 	switch {
 	case !host:
-		help = "The host chose these rules. " + help
+		help = i18n.T("The host chose these rules. ") + help
 	case fixed:
-		help = "This mod plays only Modern rules. " + help
+		help = i18n.T("This mod plays only Modern rules. ") + help
 	case lowest > 0:
-		help = "Click for this mod's other rules. " + help
+		help = i18n.T("Click for this mod's other rules. ") + help
 	default:
-		help = "Click to change the rules. " + help
+		help = i18n.T("Click to change the rules. ") + help
 	}
 	p.SetHelp(lobbyRules, help)
 	p.SetHelp(lobbyRulesLabel, help)
