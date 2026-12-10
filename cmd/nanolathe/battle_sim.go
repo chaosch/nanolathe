@@ -148,7 +148,17 @@ func (b *battleSession) syncSimulationMode(cl *client.Client) {
 // applies, on the game goroutine, everything the synchronous step applied
 // inside or right after that batch (see the file comment).
 func (b *battleSession) joinSimulation(cl *client.Client) {
-	if b == nil || b.sim == nil {
+	if b == nil {
+		return
+	}
+	if b.sim == nil {
+		// Online and replay battles never run a simulation batch: the network
+		// publishes frames on its own cadence (syncSimulationMode holds
+		// want=false for them). The presentation audio edge and its client
+		// bindings still have to run once per host step, otherwise the client
+		// keeps draining the front-end buffer, its viewport stays 0x0, and no
+		// world cue or unit acknowledgement is ever played.
+		b.bindPresentationAudio(cl)
 		return
 	}
 	r := b.sim
@@ -193,9 +203,29 @@ func (b *battleSession) joinSimulation(cl *client.Client) {
 		r.followAfterBatch = nil
 		follow()
 	}
-	if cl != nil {
-		cl.TickPresentationAudio()
+	b.bindPresentationAudio(cl)
+}
+
+// bindPresentationAudio repoints the shell's client at this battle's published
+// state — the snapshot it drains, the audio owner committed events play
+// through, and the camera the positional viewport is derived from — then
+// advances the presentation audio edge for one host step. Every setter is
+// idempotent, so the synchronous batch path and the network path (which has no
+// simulation batch at all) can both call it once per step.
+func (b *battleSession) bindPresentationAudio(cl *client.Client) {
+	if b == nil || cl == nil {
+		return
 	}
+	if b.sess != nil {
+		cl.SetSnapshot(b.sess.Snapshot)
+		if b.sess.Audio != nil {
+			cl.SetAudioService(b.sess.Audio)
+		}
+	}
+	if b.cam != nil {
+		cl.SetCamera(b.cam)
+	}
+	cl.TickPresentationAudio()
 }
 
 // launchSimulation starts the batch this host step prepared. Until the join,

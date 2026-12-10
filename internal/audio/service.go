@@ -344,8 +344,14 @@ func (a *Service) playStaticPositional(alias string, pos [3]numeric.Fixed, anony
 		pan = ComputePan(pos, v)
 		volume = VolInView
 		gain = DistanceGain(pan, v)
-	} else {
+	} else if v.Width > 0 && v.Height > 0 {
 		volume = Attenuate(pos, v)
+	} else {
+		// A viewport that was never laid out derives right = left and maps
+		// every position but that exact corner onto the off-screen floor
+		// (-1585, about 1/40 volume, i.e. silence). Interface cues never
+		// consult the viewport, which is why only world audio vanished.
+		volume = VolInView
 	}
 	var sample *Sample
 	if anonymous {

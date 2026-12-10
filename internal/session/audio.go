@@ -230,7 +230,13 @@ func (s *Session) EmitPositional(alias string, pos [3]numeric.Fixed) (audio.Pan,
 }
 
 func (s *Session) emitPositional(alias string, pos [3]numeric.Fixed, isWater, anonymous bool) (audio.Pan, int32, bool) {
-	if s == nil || s.Audio == nil || strings.TrimSpace(alias) == "" || !s.IsAudibleAt(pos) {
+	if s == nil || s.Audio == nil || strings.TrimSpace(alias) == "" {
+		return audio.Pan{}, 0, false
+	}
+	// Online sessions carry the host's authoritative fog, which this client
+	// never fills in; the local gate would drop every world cue there while
+	// interface cues, which skip it, stay audible.
+	if s.onlineResults == nil && !s.IsAudibleAt(pos) {
 		return audio.Pan{}, 0, false
 	}
 	v := s.Audio.Viewport()
