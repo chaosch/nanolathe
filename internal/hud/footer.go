@@ -18,6 +18,7 @@ import (
 
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
@@ -335,7 +336,9 @@ func unitReadout(out *Footer, f *frame.Frame, cat *content.Catalog, viewer uint8
 		label = order.StateLabel
 	}
 	if label != "" {
-		out.Texts = append(out.Texts, FooterText{Anchor: AnchorMissionText, Text: label, Color: rawColor(FooterTextColor), Centered: true})
+		// Translate here, not at the pen: this caption is centred by measuring
+		// the string, so the measurement has to see the final Chinese width.
+		out.Texts = append(out.Texts, FooterText{Anchor: AnchorMissionText, Text: i18n.T(label), Color: rawColor(FooterTextColor), Centered: true})
 	}
 	secondaryField(out, f, cat, viewer, hover, order, own)
 }
