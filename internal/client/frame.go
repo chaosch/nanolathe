@@ -267,10 +267,10 @@ func (c *Client) TickPresentationAudio() {
 	if c == nil {
 		return
 	}
-	// Keep audio viewport in sync with camera for positional pan/attenuation [03 §8.3].
-	if c.cam != nil {
-		c.UpdateAudioViewportFromCamera()
-	}
+	// Keep the audio viewport in sync with the camera for positional pan and
+	// attenuation [03 §8.3]. The setter falls back to the client framebuffer
+	// when no camera took it, so a missing camera must not skip the step.
+	c.UpdateAudioViewportFromCamera()
 	c.TickAudio()
 }
 

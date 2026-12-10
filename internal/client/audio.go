@@ -244,7 +244,7 @@ func (c *Client) MessageLines() []frame.MessageLine {
 // a host extension, the scaled beam uses the same truncation policy.
 // Presentation-only [I6].
 func (c *Client) UpdateAudioViewportFromCamera() {
-	if c == nil || c.cam == nil {
+	if c == nil {
 		return
 	}
 	var mapW, mapH int32
@@ -253,21 +253,41 @@ func (c *Client) UpdateAudioViewportFromCamera() {
 		// formula consumes [03 R-AUD-01 §1].
 		mapW = c.terrain.CellW
 		mapH = c.terrain.CellH
-	} else if c.cam.MapW > 0 && c.cam.MapH > 0 {
+	} else if c.cam != nil && c.cam.MapW > 0 && c.cam.MapH > 0 {
 		mapW = c.cam.MapW / 16
 		mapH = c.cam.MapH / 16
 	} else {
 		mapW = int32(c.width / 16)
 		mapH = int32(c.height / 16)
 	}
-	beamW, beamH := c.cam.BattleView()
-	beamLeft, beamTop := c.cam.BattleViewOrigin()
+	var beamW, beamH, beamLeft, beamTop int32
+	if c.cam != nil {
+		beamW, beamH = c.cam.BattleView()
+		beamLeft, beamTop = c.cam.BattleViewOrigin()
+		if beamW == 0 || beamH == 0 {
+			// Retail has no framebuffer smaller than its chrome. Preserve a usable
+			// presentation-only tuple for tiny synthetic hosts, whose tests still
+			// need audio drain ordering, without changing any supported beam.
+			beamW, beamH = c.cam.EffectiveView()
+			beamLeft, beamTop = c.cam.X, c.cam.Z
+		}
+	}
 	if beamW == 0 || beamH == 0 {
-		// Retail has no framebuffer smaller than its chrome. Preserve a usable
-		// presentation-only tuple for tiny synthetic hosts, whose tests still
-		// need audio drain ordering, without changing any supported beam.
-		beamW, beamH = c.cam.EffectiveView()
-		beamLeft, beamTop = c.cam.X, c.cam.Z
+		// A battle installed on a client whose camera never took the host
+		// framebuffer published a zero viewport. DistanceBounds then yields a
+		// zero minDist/maxDist pair, DistanceGain holds its base level, and
+		// every positional cue played at one loudness however far its source
+		// stood. The client's own framebuffer is the last usable beam.
+		beamW, beamH = int32(c.width), int32(c.height)
+		if c.cam != nil {
+			beamLeft, beamTop = c.cam.X, c.cam.Z
+		}
+	}
+	if mapW <= 0 || mapH <= 0 {
+		mapW, mapH = beamW/16, beamH/16
+	}
+	if beamW < 16 || beamH < 16 || mapW <= 0 || mapH <= 0 {
+		return
 	}
 	v := audio.Viewport{
 		Left:      beamLeft,
