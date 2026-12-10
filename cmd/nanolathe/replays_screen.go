@@ -15,10 +15,12 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/replay"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/settings"
@@ -411,6 +413,23 @@ func (g *gameShell) replayMapLabel(name string) string {
 	return name
 }
 
+// replayClockText is the listing's time column. Retail spells the month in
+// English, so Chinese writes the same fields in its own words.
+func replayClockText(t time.Time) string {
+	if i18n.Language() == "chinese" {
+		return fmt.Sprintf("%d月%d日 %02d:%02d", int(t.Month()), t.Day(), t.Hour(), t.Minute())
+	}
+	return t.Format("Jan 2 15:04")
+}
+
+// replayStampText is the summary's full date row.
+func replayStampText(t time.Time) string {
+	if i18n.Language() == "chinese" {
+		return fmt.Sprintf("%d年%d月%d日 %02d:%02d", t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute())
+	}
+	return t.Format("2 Jan 2006 15:04")
+}
+
 // replayRowText is a list row: when the battle started and its map, named
 // mapName.
 func replayRowText(l replayListing, mapName string) string {
@@ -418,7 +437,7 @@ func replayRowText(l replayListing, mapName string) string {
 	if l.Err != nil {
 		name = "(unreadable file)"
 	}
-	return l.Started.Format("Jan 2 15:04") + "  " + name
+	return replayClockText(l.Started) + "  " + name
 }
 
 // replayKindText names what a replay records.
@@ -461,7 +480,7 @@ func replayPlayersText(l replayListing) string {
 		default:
 			name = fmt.Sprintf("Computer %d", i+1)
 		}
-		names = append(names, name)
+		names = append(names, i18n.T(name))
 	}
 	return strings.Join(names, ", ")
 }
@@ -476,7 +495,7 @@ func replaySummaryFields(l replayListing, selected bool, mapName string) map[str
 	if !selected {
 		return fields
 	}
-	fields["TIME"] = l.Started.Format("2 Jan 2006 15:04")
+	fields["TIME"] = replayStampText(l.Started)
 	if l.Err != nil {
 		fields["GAMETYPE"] = "Unreadable"
 		return fields
@@ -869,7 +888,7 @@ func (g *gameShell) confirmReplayDelete() {
 	if l.Err != nil {
 		what = "this unreadable replay file"
 	}
-	if err := g.showRetailMessage("Delete " + what + " from " + l.Started.Format("Jan 2 15:04") + "?"); err != nil {
+	if err := g.showRetailMessage("Delete " + what + " from " + replayClockText(l.Started) + "?"); err != nil {
 		reportRetailMessageError(err)
 		return
 	}
