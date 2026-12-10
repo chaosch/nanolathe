@@ -8,7 +8,6 @@ package main
 // with NANOLATHE_GC_PERCENT.
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"runtime/debug"
@@ -78,8 +77,6 @@ func runGCAutoTuner(out io.Writer, total int64) {
 		}
 		debug.SetGCPercent(percent)
 		current = percent
-		fmt.Fprintf(out, "nanolathe: gc: auto percent=%d live=%.2fGB target=%.2fGB\n",
-			percent, float64(live)/(1<<30), float64(gcAutoTarget(live, total))/(1<<30))
 	}
 }
 
