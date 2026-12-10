@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
@@ -35,7 +36,7 @@ func (p *Panel) FocusEditor(index int) bool {
 		return false
 	}
 	text := p.TextAt(index)
-	if len(text) > editorCapacity(gadget) {
+	if utf8.RuneCountInString(text) > editorCapacity(gadget) {
 		text = ""
 		p.states[index].text = text
 	}
@@ -117,12 +118,14 @@ func (p *Panel) ApplyEditorTokens(tokens []input.Token, measure func(string) int
 				p.states[index].text = text
 			case input.KeyBackspace:
 				if p.editor.caret > 0 {
-					text = text[:p.editor.caret-1] + text[p.editor.caret:]
-					p.editor.caret--
+					_, size := utf8.DecodeLastRuneInString(text[:p.editor.caret])
+					text = text[:p.editor.caret-size] + text[p.editor.caret:]
+					p.editor.caret -= size
 				}
 			case input.KeyDelete:
 				if p.editor.caret < len(text) {
-					text = text[:p.editor.caret] + text[p.editor.caret+1:]
+					_, size := utf8.DecodeRuneInString(text[p.editor.caret:])
+					text = text[:p.editor.caret] + text[p.editor.caret+size:]
 				}
 			case input.KeyHome:
 				p.editor.caret = 0
@@ -130,30 +133,37 @@ func (p *Panel) ApplyEditorTokens(tokens []input.Token, measure func(string) int
 				p.editor.caret = len(text)
 			case input.KeyLeft:
 				if p.editor.caret > 0 {
-					p.editor.caret--
+					_, size := utf8.DecodeLastRuneInString(text[:p.editor.caret])
+					p.editor.caret -= size
 				}
 			case input.KeyRight:
 				if p.editor.caret < len(text) {
-					p.editor.caret++
+					_, size := utf8.DecodeRuneInString(text[p.editor.caret:])
+					p.editor.caret += size
 				}
 			}
 		} else if token.Kind == input.TokenText {
-			// Ebiten gives locale-translated Unicode. Retail admits one byte. No
-			// Unicode-to-codepage conversion is established, so only the traced
-			// ASCII byte domain crosses this boundary [07 §2][07 R-WGT-01 §12].
-			if token.Rune < 0x20 || token.Rune > 0x7f {
-				continue // TODO(question): establish the retail codepage/IME mapping.
-			}
-			ch := byte(token.Rune)
-			if len(text) >= editorCapacity(gadget) || !editorAdmits(gadget, ch) {
+			// Ebiten gives locale-translated Unicode, IME composition included.
+			// Control characters stay out; printable text enters as UTF-8 so a
+			// Chinese IME result is one insertion, not a rejected byte
+			// [07 R-WGT-01 §12]. The authored byte filter applies to ASCII only.
+			r := token.Rune
+			if r < 0x20 || unicode.IsControl(r) || !unicode.IsPrint(r) {
 				continue
 			}
-			next := text[:p.editor.caret] + string(ch) + text[p.editor.caret:]
+			add := string(r)
+			if r <= 0x7f && !editorAdmits(gadget, byte(r)) {
+				continue
+			}
+			if utf8.RuneCountInString(text) >= editorCapacity(gadget) {
+				continue
+			}
+			next := text[:p.editor.caret] + add + text[p.editor.caret:]
 			if measure(next) > int(gadget.Rect.W)-4 {
 				continue
 			}
 			text = next
-			p.editor.caret++
+			p.editor.caret += len(add)
 		}
 		p.states[index].text = text
 		if token.Kind == input.TokenEdit && token.Key == input.KeyEscape {
