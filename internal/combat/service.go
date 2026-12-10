@@ -168,11 +168,20 @@ func (s *Service) ForgetUnit(h pool.Handle) {
 	if s == nil {
 		return
 	}
-	g := s.lockPendingAims()
-	for idx := 0; idx < NumSlots; idx++ {
-		delete(s.pendingAims, pendingKey{Unit: h, Slot: idx})
+	// ForgetUnit runs on the sweep thread and on the drain workers alike
+	// (a script that kills a unit reaches it from the drain). It must not be
+	// the first caller to allocate the guard: a worker allocating one while
+	// the sweep's first aim dispatch allocates another would park two locks
+	// on one table, and the completion that later takes the other lock would
+	// race the dispatch. A nil guard goes with a nil table, so a service that
+	// has never dispatched has nothing to delete.
+	if g := s.pendingAimsGuard; g != nil {
+		g.mu.Lock()
+		for idx := 0; idx < NumSlots; idx++ {
+			delete(s.pendingAims, pendingKey{Unit: h, Slot: idx})
+		}
+		g.mu.Unlock()
 	}
-	g.mu.Unlock()
 	delete(s.deathNotified, h)
 }
 

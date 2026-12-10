@@ -250,7 +250,14 @@ func (p *recordPool) helpers(want int) int {
 // path and the window's own render thread is mostly waiting on the device
 // while stage one runs.
 func recordPoolSize() int {
+	// The pool must not outgrow the scheduler. A process pinned to fewer Ps
+	// than cores gains nothing from participants the runtime would then run
+	// serially, and pays a handoff for every wake. GOMAXPROCS is that bound;
+	// the core count is the fallback when it has not been set.
 	n := runtime.NumCPU()
+	if g := runtime.GOMAXPROCS(0); g > 0 && g < n {
+		n = g
+	}
 	if n < 1 {
 		n = 1
 	}
