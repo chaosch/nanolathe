@@ -497,6 +497,26 @@ func (g *gameShell) drawRetailLabelFNT(c *client.Client, p *ui.Panel, gad gui.Ga
 	if p != nil {
 		window = p.Window
 	}
+	// Hard breaks run before the pen rules: both label branches honour the same
+	// catalogue spelling, so a translated label wraps here exactly as it does on
+	// the GAF branch, whatever font the window selected. Each line takes its own
+	// pen so centre and right attributes still land on the line, not the run.
+	if lines := hardLines(text); lines != nil {
+		step := int(font.Height)
+		if step <= 0 {
+			step = g.retailTextHeight()
+		}
+		gy := int(r.Y)
+		for i, line := range lines {
+			penX := retailLabelPenX(window, gad, r, client.MeasureText(font, line))
+			penY := gy + i*step
+			if gad.Attribs&8 != 0 {
+				c.UITextWidth(font, line, penX+1, penY+3, -1, g.guiColor(0))
+			}
+			c.UITextWidth(font, line, penX, penY, -1, color)
+		}
+		return
+	}
 	penX, gy := retailLabelPenX(window, gad, r, client.MeasureText(font, text)), int(r.Y)
 	if gad.Attribs&8 != 0 {
 		c.UITextWidth(font, text, penX+1, gy+3, -1, g.guiColor(0))
@@ -583,6 +603,16 @@ func hardLines(text string) []string {
 // the limit is dropped.
 func drawRetailLabelLines(window *gui.Window, gad gui.Gadget, r gui.Rect, text string, measure func(string) int, metric int, draw func(line string, x, y int)) {
 	x, y := retailLabelPenX(window, gad, r, measure(text)), int(r.Y)
+	// A translation may carry hard breaks of its own: Chinese is wider than the
+	// English the gadget was authored for, so the catalogue says where it has to
+	// wrap, and the gadget's height does not get a vote. Each line takes its own
+	// pen so centre and right attributes still land on the line, not the run.
+	if lines := hardLines(text); lines != nil {
+		for i, line := range lines {
+			draw(line, retailLabelPenX(window, gad, r, measure(line)), y+i*(metric+2))
+		}
+		return
+	}
 	if 2*metric < int(r.H)-1 {
 		for _, line := range retailLabelWrapLines(text, measure, int(r.W), int(r.H), metric+2) {
 			draw(line, x, y)
