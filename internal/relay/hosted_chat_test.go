@@ -65,8 +65,9 @@ func TestHostedMessageKindsAreFixed(t *testing.T) {
 	}
 }
 
-// Names and chat text are printable ASCII within their bounds; a name has no
-// < or > and no leading or trailing space (§12.2).
+// Names are printable ASCII within their bounds and a name has no < or > and
+// no leading or trailing space; chat text is printable UTF-8, so an IME line
+// passes while control bytes still fail (§12.2).
 func TestHostedNameAndChatCodecs(t *testing.T) {
 	for _, name := range []string{"", "Ann", "a b", "~!@#$%^&*()_+={}"} {
 		if err := ValidHostedName(name); err != nil {
@@ -78,12 +79,13 @@ func TestHostedNameAndChatCodecs(t *testing.T) {
 			t.Fatalf("accepted name %q", name)
 		}
 	}
-	for _, text := range []string{"x", " spaced ", "<b>not markup</b>", strings.Repeat("y", HostedMaxChatBytes)} {
+	for _, text := range []string{"x", " spaced ", "<b>not markup</b>", strings.Repeat("y", HostedMaxChatBytes),
+		strings.Repeat("中", 42), "你好，世界", "\xc3\xa9"} {
 		if err := ValidHostedChat(text); err != nil {
 			t.Fatalf("text %q: %v", text, err)
 		}
 	}
-	bad := []string{"", strings.Repeat("y", HostedMaxChatBytes+1), "a\x00b", "a\x7fb", "a\nb", "\xc3\xa9"}
+	bad := []string{"", strings.Repeat("y", HostedMaxChatBytes+1), "a\x00b", "a\x7fb", "a\nb", "\xff"}
 	for _, text := range bad {
 		if err := ValidHostedChat(text); err == nil {
 			t.Fatalf("accepted text %q", text)

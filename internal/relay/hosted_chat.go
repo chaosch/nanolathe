@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/nanolathe-gg/nanolathe/internal/netproto"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Display names and chat, hosted protocol version 8 (DESIGN_MULTIPLAYER
@@ -60,18 +62,36 @@ func ValidHostedName(name string) error {
 	return nil
 }
 
-// ValidHostedChat reports whether text may be a chat line: 1 to 128 bytes,
-// each printable ASCII (0x20..0x7E).
+// ValidHostedChat reports whether text may be a chat line: 1 to 128 bytes of
+// printable UTF-8. UTF-8 rather than ASCII lets an IME send Chinese, while the
+// byte bound keeps every relay frame the same size it always was.
 func ValidHostedChat(text string) error {
 	if len(text) == 0 || len(text) > HostedMaxChatBytes {
 		return hostedError("chat line", "1 to 128 bytes")
 	}
-	for i := 0; i < len(text); i++ {
-		if c := text[i]; c < 0x20 || c > 0x7e {
-			return hostedError("chat line", "printable ASCII")
+	if !utf8.ValidString(text) {
+		return hostedError("chat line", "valid UTF-8 text")
+	}
+	for _, r := range text {
+		if r < 0x20 || r == 0x7f || !unicode.IsPrint(r) {
+			return hostedError("chat line", "printable text")
 		}
 	}
 	return nil
+}
+
+// TruncateHostedChat cuts text to HostedMaxChatBytes without splitting a
+// UTF-8 sequence, so a long Chinese line loses its tail instead of being
+// refused whole.
+func TruncateHostedChat(text string) string {
+	if len(text) <= HostedMaxChatBytes {
+		return text
+	}
+	limit := HostedMaxChatBytes
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }
 
 // hostedChatRate is one sender's rate limit, a burst of hostedChatBurst
@@ -183,6 +203,7 @@ func (c *LocalClient) SendChat(recipients uint16, text string) error {
 	if recipients&^hostedRecipientMask != 0 {
 		return hostedError("chat recipients", "seats 0 to 9")
 	}
+	text = TruncateHostedChat(text)
 	if err := ValidHostedChat(text); err != nil {
 		return err
 	}
