@@ -705,6 +705,11 @@ const (
 	RadarDotsAttackable = 2
 )
 
+// MaxBuildDragGap bounds the empty cells a construction drag leaves between
+// neighbouring sites, so repeated gap keys cannot scatter a row across the
+// map (DESIGN_INTERFACE_HUD_INPUT §3.11).
+const MaxBuildDragGap = 8
+
 // Chrome scale preferences (DESIGN_INTERFACE_HUD_INPUT "Modern UI scale").
 const (
 	ChromeScaleAuto = 0
@@ -735,9 +740,19 @@ type Presentation struct {
 	NanoframePreview     int    `json:"nanoframePreview"` // 0 pulse, 1 full, 2 wire, 3 off (DESIGN_GPU_RENDERER §37).
 	QueuedOrderDrag      int    `json:"queuedOrderDrag"`
 	// BuildDrag lets a left drag while placing a structure lay a row, and
-	// Alt a grid, in the Enhanced renderer (DESIGN_INTERFACE_HUD_INPUT §3.11);
-	// off, each click places one site. On by default.
+	// Alt a grid, in the Enhanced renderer (DESIGN_INTERFACE_HUD_INPUT
+	// §3.11); off, each click places one site. On by default.
 	BuildDrag int `json:"buildDrag"`
+	// BuildGapWiderKey and BuildGapNarrowerKey change the empty cells kept
+	// between sites of a live construction drag (§3.11). They act only while
+	// that drag owns the pointer, take their Ctrl chords with them, and never
+	// join the shortcut key map, so they cannot displace a retail hotkey.
+	BuildGapWiderKey    string `json:"buildGapWiderKey"`
+	BuildGapNarrowerKey string `json:"buildGapNarrowerKey"`
+	// BuildDragGap is the starting empty cells between sites of the next
+	// construction drag; the gap keys write it back when a gesture ends
+	// (§3.11). Zero keeps footprints touching.
+	BuildDragGap int `json:"buildDragGap"`
 	// BuildRadial opens the cursor-centred two-level build menu on the
 	// middle button while a builder's page is selected
 	// (DESIGN_INTERFACE_HUD_INPUT §3.18). Off by default: the middle button
@@ -931,6 +946,7 @@ func DefaultPresentation() Presentation {
 		ZoomStyle: ZoomSmooth, ZoomLockPercent: ZoomLockDefaultPercent, StrategicIconStyle: StrategicIconsModern,
 		RadarDots:     RadarDotsVisible,
 		MexSnapRadius: -1, WreckSnapRadius: -1, BuildRotateKey: "/", ClickSnapOverrideKey: "alt", BuildRotationOverlay: 1, BuildDrag: 1,
+		BuildGapWiderKey: "x", BuildGapNarrowerKey: "z",
 		WaterSurface: DefaultEffectSwitch, WaterMotion: DefaultEffectSwitch, WaterFoam: DefaultEffectSwitch, HovercraftLandWash: DefaultEffectSwitch, WaterReflections: DefaultEffectSwitch,
 		ModelLight: DefaultEffectSwitch, GroundLight: DefaultEffectSwitch, GroundLightStrength: DefaultEffectStrength,
 		WeaponGlowStrength: DefaultEffectStrength, ExplosionGlowStrength: DefaultEffectStrength, NanoGlowStrength: DefaultEffectStrength,
@@ -981,6 +997,26 @@ func (p *Presentation) Normalize() {
 	}
 	if p.ClickSnapOverrideKey == "" {
 		p.ClickSnapOverrideKey = "alt"
+	}
+	// The two gap keys must stay distinct: one press cannot both widen and
+	// narrow the row. Hand edits fall back to the defaults, and a pair that
+	// collapses together becomes X and Z (interface §3.11).
+	if p.BuildGapWiderKey = strings.TrimSpace(p.BuildGapWiderKey); p.BuildGapWiderKey == "" {
+		p.BuildGapWiderKey = "x"
+	}
+	if p.BuildGapNarrowerKey = strings.TrimSpace(p.BuildGapNarrowerKey); p.BuildGapNarrowerKey == "" {
+		p.BuildGapNarrowerKey = "z"
+	}
+	if strings.EqualFold(p.BuildGapWiderKey, p.BuildGapNarrowerKey) {
+		p.BuildGapNarrowerKey = "z"
+	}
+	if strings.EqualFold(p.BuildGapWiderKey, p.BuildGapNarrowerKey) {
+		p.BuildGapWiderKey = "x"
+	}
+	if p.BuildDragGap < 0 {
+		p.BuildDragGap = 0
+	} else if p.BuildDragGap > MaxBuildDragGap {
+		p.BuildDragGap = MaxBuildDragGap
 	}
 
 	if p.Renderer != "classic" && p.Renderer != "modern" {

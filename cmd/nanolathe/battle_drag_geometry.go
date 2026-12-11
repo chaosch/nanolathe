@@ -15,15 +15,19 @@ type dragPoint struct{ x, z int32 }
 
 const dragBuildSiteLimit = 1024
 
-// dragBuildCells starts at the press anchor and stops before a footprint step
-// would pass the release anchor. Grid rows walk X first, then Z, in drag order.
-func dragBuildCells(start, end dragPoint, footX, footZ int32, grid bool) []dragPoint {
-	if footX <= 0 || footZ <= 0 {
+// dragBuildCells starts at the press anchor and stops before a step would
+// pass the release anchor. gapX and gapZ are empty cells kept between
+// neighbouring sites; both zero leaves footprints touching. Grid rows walk
+// X first, then Z, in drag order.
+func dragBuildCells(start, end dragPoint, footX, footZ, gapX, gapZ int32, grid bool) []dragPoint {
+	if footX <= 0 || footZ <= 0 || gapX < 0 || gapZ < 0 {
 		return nil
 	}
 	dx, dz := int64(end.x)-int64(start.x), int64(end.z)-int64(start.z)
 	ax, az := numeric.Abs(dx), numeric.Abs(dz)
-	fx, fz := int64(footX), int64(footZ)
+	// A step is the footprint plus the requested gap, so every loop below
+	// (grid cols and rows, row capacity, travel) spaces sites alike.
+	fx, fz := int64(footX)+int64(gapX), int64(footZ)+int64(gapZ)
 	if grid {
 		cols, rows := ax/fx+1, az/fz+1
 		capacity := min(min(cols, dragBuildSiteLimit)*min(rows, dragBuildSiteLimit), dragBuildSiteLimit)

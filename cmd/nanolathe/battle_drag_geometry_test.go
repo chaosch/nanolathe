@@ -32,7 +32,7 @@ func TestDragBuildFootprintSpacing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := dragBuildCells(tt.start, tt.end, tt.foot.x, tt.foot.z, tt.grid)
+			got := dragBuildCells(tt.start, tt.end, tt.foot.x, tt.foot.z, 0, 0, tt.grid)
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("cells = %v, want %v", got, tt.want)
 			}
@@ -40,9 +40,27 @@ func TestDragBuildFootprintSpacing(t *testing.T) {
 	}
 }
 
+// TestDragBuildGapSpacing locks the gap keys' geometry (§3.11): one empty
+// cell between a 2x2 footprint turns a step of two cells into three.
+func TestDragBuildGapSpacing(t *testing.T) {
+	got := dragBuildCells(dragPoint{0, 0}, dragPoint{9, 0}, 2, 2, 1, 1, false)
+	want := []dragPoint{{0, 0}, {3, 0}, {6, 0}, {9, 0}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("row with gap = %v, want %v", got, want)
+	}
+	got = dragBuildCells(dragPoint{0, 0}, dragPoint{5, 5}, 2, 2, 1, 1, true)
+	want = []dragPoint{{0, 0}, {3, 0}, {0, 3}, {3, 3}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("grid with gap = %v, want %v", got, want)
+	}
+	if got := dragBuildCells(dragPoint{}, dragPoint{4, 0}, 1, 1, -1, 0, false); got != nil {
+		t.Fatalf("negative gap = %v, want nil", got)
+	}
+}
+
 func TestDragBuildBoundAndWideCoordinates(t *testing.T) {
 	for _, grid := range []bool{false, true} {
-		got := dragBuildCells(dragPoint{math.MinInt32, math.MinInt32}, dragPoint{math.MaxInt32, math.MaxInt32}, 1, 1, grid)
+		got := dragBuildCells(dragPoint{math.MinInt32, math.MinInt32}, dragPoint{math.MaxInt32, math.MaxInt32}, 1, 1, 0, 0, grid)
 		if len(got) != dragBuildSiteLimit || got[0] != (dragPoint{math.MinInt32, math.MinInt32}) {
 			t.Fatalf("grid %v: limit or press anchor lost: %v", grid, got)
 		}
@@ -56,7 +74,7 @@ func TestDragBuildBoundAndWideCoordinates(t *testing.T) {
 			}
 		}
 	}
-	got := dragBuildCells(dragPoint{math.MinInt32, math.MinInt32}, dragPoint{math.MaxInt32, math.MaxInt32}, math.MaxInt32, math.MaxInt32, false)
+	got := dragBuildCells(dragPoint{math.MinInt32, math.MinInt32}, dragPoint{math.MaxInt32, math.MaxInt32}, math.MaxInt32, math.MaxInt32, 0, 0, false)
 	want := []dragPoint{{math.MinInt32, math.MinInt32}, {-1, -1}, {math.MaxInt32 - 1, math.MaxInt32 - 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("wide interpolation = %v, want %v", got, want)

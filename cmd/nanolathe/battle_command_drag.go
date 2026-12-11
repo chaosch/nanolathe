@@ -16,6 +16,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
@@ -61,8 +62,11 @@ type battleCommandDrag struct {
 	start, end     dragPoint
 	pressX, pressY int32
 	dragged, grid  bool
-	path           []dragPoint
-	sites          []dragBuildSite
+	// gap is the empty cells this gesture keeps between neighbouring sites,
+	// adjusted live by the two gap keys (interface §3.11).
+	gap   int32
+	path  []dragPoint
+	sites []dragBuildSite
 }
 
 func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseState, modifiers input.Modifiers) bool {
@@ -126,7 +130,8 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 	wx, _, wz := b.cursorWorld(mx, my)
 	p := dragPoint{int32(wx.Floor()), int32(wz.Floor())}
 	d := &battleCommandDrag{button: button, latch: state.Latch, product: state.BuildDef, builder: f.CommandPage.Builder,
-		selection: slices.Clone(f.Selection.Handles), start: p, end: p, pressX: mx, pressY: my, path: []dragPoint{p}, grid: modifiers.Alt}
+		selection: slices.Clone(f.Selection.Handles), start: p, end: p, pressX: mx, pressY: my, path: []dragPoint{p}, grid: modifiers.Alt,
+		gap: b.buildDragGap()}
 	if state.Latch == input.LatchMobileBuild {
 		b.updatePlacement(mx, my)
 		if def, ok := b.cat.Unit(d.product); ok {
@@ -153,6 +158,18 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 	cancelled := !ok || cl == nil || !cl.Enhanced() || !cl.IsFocused() || b.palettePointerOwned ||
 		state.Latch != d.latch || state.BuildDef != d.product || !slices.Equal(f.Selection.Handles, d.selection) ||
 		(d.product != "" && f.CommandPage.Builder != d.builder)
+	// The two gap keys belong to this capture: they widen or narrow the row
+	// while the button is still down, and no other consumer sees the press
+	// (interface §3.11).
+	wider, narrower := b.buildGapKeys()
+	if d.product != "" {
+		if step := dragGapStep(in, wider, narrower); step != 0 {
+			if next := min(max(d.gap+step, 0), settings.MaxBuildDragGap); next != d.gap {
+				d.gap = next
+				b.playUICue(cl, "MORE")
+			}
+		}
+	}
 	kbd := battleShortcutKeyboard(in)
 	if kbd.KeyDown(input.KeyEscape) || (d.button == input.MouseButtonLeft && mouse.Pressed(input.MouseButtonRight)) {
 		b.modernDrag = nil
@@ -171,7 +188,7 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 		return false
 	}
 	for key := input.Key(1); key < input.KeyCount; key++ {
-		if key != input.KeyShift && key != input.KeyAlt && key != input.KeyCtrl && in.Kbd.KeyDown(key) {
+		if key != input.KeyShift && key != input.KeyAlt && key != input.KeyCtrl && key != wider && key != narrower && in.Kbd.KeyDown(key) {
 			b.modernDrag = nil
 			state.PlaceCaptured = d.button == input.MouseButtonLeft && mouse.Held(d.button)
 			return false // The new command owns this sample, including its hotkey.
@@ -188,6 +205,10 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 	// A missing release edge (e.g. a focus transition) never commits stale work.
 	if !mouse.Released(d.button) {
 		return true
+	}
+	// Remember this gesture's spacing for the next one (§3.11).
+	if d.product != "" {
+		b.rememberBuildGap(d.gap)
 	}
 	// A refused short release issued nothing, and the armed latch survives it
 	// exactly as it does on the retail click path: [07 R-CAM-01 §14] step 3
@@ -277,6 +298,86 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 	return true
 }
 
+// buildGapKeys resolves the two keys players configure for a live
+// construction drag (§3.11). A hand-edited value that does not parse, or one
+// carrying Ctrl or Shift, falls back to X and Z.
+func (b *battleSession) buildGapKeys() (wider, narrower input.Key) {
+	p := b.hostPreferences()
+	return gapKey(p.BuildGapWiderKey, input.KeyX), gapKey(p.BuildGapNarrowerKey, input.KeyZ)
+}
+
+func gapKey(name string, fallback input.Key) input.Key {
+	if c, err := input.ParseChord(name); err == nil && !c.Ctrl && !c.Shift {
+		return c.Key
+	}
+	return fallback
+}
+
+// buildDragGap is the spacing a new gesture starts from, kept across
+// gestures in the presentation and bounded to the same range the gap keys
+// use.
+func (b *battleSession) buildDragGap() int32 {
+	return int32(min(max(b.hostPreferences().BuildDragGap, 0), settings.MaxBuildDragGap))
+}
+
+// rememberBuildGap writes a finished gesture's spacing back, so the next
+// drag starts where this one ended. A battle without a shell keeps it in the
+// host presentation for the run; a writable shell also saves it.
+func (b *battleSession) rememberBuildGap(gap int32) {
+	if b == nil {
+		return
+	}
+	value := int(min(max(gap, 0), settings.MaxBuildDragGap))
+	if b.hostPresentation != nil {
+		b.hostPresentation.BuildDragGap = value
+	}
+	if b.shell != nil && b.shell.presentation.BuildDragGap != value {
+		b.shell.presentation.BuildDragGap = value
+		b.shell.saveSettings()
+	}
+}
+
+// dragGapStep reads this frame's press edge of either gap key from the
+// keyboard, not from the shortcut token: the key map rewrites tokens and may
+// drop a retired retail key, which would end the drag instead of widening it.
+func dragGapStep(in *input.State, wider, narrower input.Key) int32 {
+	if in == nil || in.Kbd == nil || wider == narrower {
+		return 0
+	}
+	switch {
+	case in.Kbd.KeyDown(wider):
+		return 1
+	case in.Kbd.KeyDown(narrower):
+		return -1
+	}
+	return 0
+}
+
+// claimDragGapTokens drops a queued gap-key token while a construction drag
+// captures the pointer, so the key map can neither rewrite it into a hotkey
+// nor drop it as a retail key with no action. It runs before the key map
+// (battle.go), because a dropped token retires the drag before the capture
+// reads the press.
+//
+// A Ctrl-modified chord leaves with it: a drag owning X and Z means Ctrl+X,
+// Ctrl+Z and every other Ctrl combination on those keys reach no shortcut
+// while the drag lasts, exactly as the plain presses do (§3.11). Keys the
+// player configured instead keep their shortcuts outside a drag.
+func (b *battleSession) claimDragGapTokens(in *input.State) {
+	d := b.modernDrag
+	if d == nil || d.product == "" || in == nil {
+		return
+	}
+	wider, narrower := b.buildGapKeys()
+	for in.PendingTokens() > 0 {
+		c, ok := input.ChordOf(in.PeekTokens()[0])
+		if !ok || (c.Key != wider && c.Key != narrower) {
+			return
+		}
+		in.DiscardTokens(1)
+	}
+}
+
 func (b *battleSession) updateCommandDrag(cl *client.Client, mx, my int32, modifiers input.Modifiers) {
 	d := b.modernDrag
 	if d == nil {
@@ -287,6 +388,8 @@ func (b *battleSession) updateCommandDrag(cl *client.Client, mx, my int32, modif
 	wx, _, wz := b.cursorWorld(mx, my)
 	p := dragPoint{int32(wx.Floor()), int32(wz.Floor())}
 	d.end = p
+	// Alt is the retail grid modifier and the only one: the gap keys keep
+	// their own cards instead of a second modifier (§3.11).
 	d.grid = modifiers.Alt
 	if d.product != "" {
 		state := &b.battleState().Input
@@ -295,7 +398,7 @@ func (b *battleSession) updateCommandDrag(cl *client.Client, mx, my int32, modif
 		if !d.dragged {
 			end = d.start
 		}
-		cells := dragBuildCells(d.start, end, state.BuildFootX, state.BuildFootZ, d.grid)
+		cells := dragBuildCells(d.start, end, state.BuildFootX, state.BuildFootZ, d.gap, d.gap, d.grid)
 		reserved, complete := b.resourceReservations()
 		def, _ := b.cat.Unit(d.product)
 		d.facing = b.communityPlacementFacing(def)

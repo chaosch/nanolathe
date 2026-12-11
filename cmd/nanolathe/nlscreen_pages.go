@@ -1037,6 +1037,20 @@ func (s *nlScreen) groupCard(key, label string, pics []string, scene, text strin
 
 var nlSnapKeys = []string{"alt", "ctrl", "shift"}
 
+// nlGapKeys are the keys the two gap key cards offer. The pair must stay
+// distinct, so picking one moves the other card off it (interface §3.11).
+var nlGapKeys = []string{"x", "z", "c", "v", "b", "n", "-", "="}
+var nlGapKeySteps = []string{"X", "Z", "C", "V", "B", "N", "-", "="}
+
+func nlGapKeyIndex(key string) int {
+	for i, k := range nlGapKeys {
+		if strings.EqualFold(k, key) {
+			return i
+		}
+	}
+	return 0
+}
+
 func (s *nlScreen) controlCards() []nlCard {
 	presetSteps := make([]string, len(nlControlsPresets))
 	presetSubs := make([]string, len(nlControlsPresets))
@@ -1125,6 +1139,36 @@ func (s *nlScreen) controlCards() []nlCard {
 			set: func(d *nlDraft, v int) { d.pres.BuildDrag = v },
 			desc: func(*nlDraft, int) string {
 				return "Drag while placing a structure to lay a row of them; hold Alt to lay a grid. Shift appends, and a Shift row over queued sites takes them off."
+			},
+			scene:    func(*nlDraft, int) string { return "controls" },
+			enhanced: true,
+		},
+		{
+			key: "gapwide", label: "Gap wider key", pics: []string{"armsolar", "armmex"}, kind: nlStepper, steps: nlGapKeySteps,
+			get: func(d *nlDraft) int { return nlGapKeyIndex(d.pres.BuildGapWiderKey) },
+			set: func(d *nlDraft, v int) {
+				d.pres.BuildGapWiderKey = nlGapKeys[v]
+				if strings.EqualFold(d.pres.BuildGapWiderKey, d.pres.BuildGapNarrowerKey) {
+					d.pres.BuildGapNarrowerKey = nlGapKeys[(v+1)%len(nlGapKeys)]
+				}
+			},
+			desc: func(*nlDraft, int) string {
+				return "Press this key while dragging a build row or grid to leave one more empty cell between sites. It acts only during the drag, so it keeps its normal use elsewhere."
+			},
+			scene:    func(*nlDraft, int) string { return "controls" },
+			enhanced: true,
+		},
+		{
+			key: "gapnarrow", label: "Gap narrower key", pics: []string{"armmex", "armsolar"}, kind: nlStepper, steps: nlGapKeySteps,
+			get: func(d *nlDraft) int { return nlGapKeyIndex(d.pres.BuildGapNarrowerKey) },
+			set: func(d *nlDraft, v int) {
+				d.pres.BuildGapNarrowerKey = nlGapKeys[v]
+				if strings.EqualFold(d.pres.BuildGapNarrowerKey, d.pres.BuildGapWiderKey) {
+					d.pres.BuildGapWiderKey = nlGapKeys[(v+1)%len(nlGapKeys)]
+				}
+			},
+			desc: func(*nlDraft, int) string {
+				return "Press this key while dragging a build row or grid to remove one empty cell between sites, down to touching footprints. It acts only during the drag."
 			},
 			scene:    func(*nlDraft, int) string { return "controls" },
 			enhanced: true,

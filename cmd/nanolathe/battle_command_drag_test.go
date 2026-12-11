@@ -73,6 +73,151 @@ func TestCommandDragBuildReleaseAndGrid(t *testing.T) {
 	}
 }
 
+// dragKeyPress sends one held-frame press edge of key while the left button
+// stays down, so the drag's own keys can be tested.
+func dragKeyPress(b *battleSession, cl *client.Client, x, y int32, key input.Key, mods input.Modifiers) {
+	in := input.NewState()
+	in.Mouse.SetPosition(float32(x), float32(y))
+	in.Kbd.SetKey(input.KeyShift, mods.Shift)
+	in.Kbd.SetKey(input.KeyAlt, mods.Alt)
+	in.Kbd.SetKey(input.KeyCtrl, mods.Ctrl)
+	in.Kbd.SetKey(key, true)
+	in.Mouse.SetButton(input.MouseButtonLeft, true)
+	in.Mouse.ResetEdges()
+	b.handleInput(in, cl)
+}
+
+// TestCommandDragGapKeys locks the gap keys (§3.11): X widens the row by one
+// empty cell without ending the capture, and Z narrows it back.
+func TestCommandDragGapKeys(t *testing.T) {
+	b, cl, _, _ := resourceFixture(t, false)
+	b.armPlacement(b.cat.Units["armsolar"])
+	mods := input.Modifiers{Shift: true}
+	dragInput(b, cl, 300, 250, input.MouseButtonLeft, "press", mods)
+	dragInput(b, cl, 460, 250, input.MouseButtonLeft, "held", mods)
+	before := slices.Clone(b.modernDrag.sites)
+	if len(before) < 3 {
+		t.Fatalf("row too short: %+v", before)
+	}
+	dragKeyPress(b, cl, 460, 250, input.KeyX, mods)
+	d := b.modernDrag
+	if d == nil {
+		t.Fatal("the gap key ended the drag")
+	}
+	if d.gap != 1 || len(d.sites) >= len(before) {
+		t.Fatalf("gap %d with %d sites, before %d", d.gap, len(d.sites), len(before))
+	}
+	if step := d.sites[1].cell.x - d.sites[0].cell.x; step != b.battleState().Input.BuildFootX+1 {
+		t.Fatalf("step %d, want the footprint plus one cell", step)
+	}
+	dragKeyPress(b, cl, 460, 250, input.KeyZ, mods)
+	if b.modernDrag == nil || b.modernDrag.gap != 0 || len(b.modernDrag.sites) != len(before) {
+		t.Fatal("Z did not restore touching footprints")
+	}
+}
+
+// TestCommandDragCtrlKeepsTheRow keeps Alt as the only grid modifier: Ctrl
+// adds nothing, so a Ctrl drag still lays the plain row (§3.11).
+func TestCommandDragCtrlKeepsTheRow(t *testing.T) {
+	b, cl, _, _ := resourceFixture(t, false)
+	b.armPlacement(b.cat.Units["armsolar"])
+	mods := input.Modifiers{Ctrl: true}
+	dragInput(b, cl, 300, 250, input.MouseButtonLeft, "press", mods)
+	dragInput(b, cl, 460, 400, input.MouseButtonLeft, "held", mods)
+	d := b.modernDrag
+	if d == nil {
+		t.Fatal("Ctrl ended the drag")
+	}
+	if d.grid {
+		t.Fatalf("Ctrl started a grid: %+v", d.sites)
+	}
+	// A row follows the drag on its dominant axis and steps to the nearest
+	// cell on the other one, so it never repeats a cell the way grid rows do.
+	seen := map[dragPoint]bool{}
+	for _, site := range d.sites {
+		if seen[site.cell] {
+			t.Fatalf("Ctrl drag repeated a cell: %+v", d.sites)
+		}
+		seen[site.cell] = true
+	}
+}
+
+// TestCommandDragGapKeysSwallowShortcuts gives the gap keys the drag while
+// Shift or Alt is held: their plain presses and their Ctrl chords reach no
+// shortcut, and the row or grid survives (§3.11).
+func TestCommandDragGapKeysSwallowShortcuts(t *testing.T) {
+	for _, mods := range []input.Modifiers{{Shift: true}, {Alt: true}} {
+		name := "shift"
+		if mods.Alt {
+			name = "alt grid"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, cl, _, _ := resourceFixture(t, false)
+			b.armPlacement(b.cat.Units["armsolar"])
+			dragInput(b, cl, 300, 250, input.MouseButtonLeft, "press", mods)
+			dragInput(b, cl, 460, 400, input.MouseButtonLeft, "held", mods)
+			if b.modernDrag == nil || b.modernDrag.grid != mods.Alt {
+				t.Fatalf("modifiers %+v gave %+v", mods, b.modernDrag)
+			}
+			// Each letter arrives as the platform's Ctrl chord, a TokenEdit
+			// carrying Ctrl, the shape Ctrl+X and Ctrl+Z use.
+			for _, press := range []struct {
+				key  input.Key
+				want int32
+			}{{input.KeyX, 1}, {input.KeyZ, 0}} {
+				in := input.NewState()
+				in.Mouse.SetPosition(460, 400)
+				in.Kbd.SetKey(input.KeyShift, mods.Shift)
+				in.Kbd.SetKey(input.KeyAlt, mods.Alt)
+				in.Kbd.SetKey(input.KeyCtrl, true)
+				in.Kbd.SetKey(press.key, true)
+				in.Mouse.SetButton(input.MouseButtonLeft, true)
+				in.Mouse.ResetEdges()
+				in.EnqueueToken(input.Token{Kind: input.TokenEdit, Key: press.key, Ctrl: true})
+				b.claimDragGapTokens(in)
+				if in.PendingTokens() != 0 {
+					t.Fatalf("Ctrl+%c token survived the claim", 'a'+rune(press.key-input.KeyA))
+				}
+				b.handleInput(in, cl)
+				if b.modernDrag == nil {
+					t.Fatalf("Ctrl+%c ended the drag", 'a'+rune(press.key-input.KeyA))
+				}
+				if b.modernDrag.gap != press.want {
+					t.Fatalf("after Ctrl+%c gap %d, want %d", 'a'+rune(press.key-input.KeyA), b.modernDrag.gap, press.want)
+				}
+			}
+			dragInput(b, cl, 460, 400, input.MouseButtonLeft, "release", mods)
+		})
+	}
+}
+
+// TestCommandDragGapRemembered locks the spacing a gesture ends on as the
+// starting spacing of the next one (§3.11).
+func TestCommandDragGapRemembered(t *testing.T) {
+	b, cl, _, _ := resourceFixture(t, false)
+	prefs := settings.DefaultPresentation()
+	b.hostPresentation = &prefs
+	mods := input.Modifiers{Shift: true}
+	b.armPlacement(b.cat.Units["armsolar"])
+	dragInput(b, cl, 300, 250, input.MouseButtonLeft, "press", mods)
+	dragInput(b, cl, 460, 250, input.MouseButtonLeft, "held", mods)
+	dragKeyPress(b, cl, 460, 250, input.KeyX, mods)
+	dragKeyPress(b, cl, 460, 250, input.KeyX, mods)
+	if b.modernDrag == nil || b.modernDrag.gap != 2 {
+		t.Fatalf("two X presses did not reach gap 2: %+v", b.modernDrag)
+	}
+	dragInput(b, cl, 460, 250, input.MouseButtonLeft, "release", mods)
+	if b.hostPresentation.BuildDragGap != 2 {
+		t.Fatalf("release stored gap %d, want 2", b.hostPresentation.BuildDragGap)
+	}
+	b.armPlacement(b.cat.Units["armsolar"])
+	dragInput(b, cl, 300, 250, input.MouseButtonLeft, "press", mods)
+	if b.modernDrag == nil || b.modernDrag.gap != 2 {
+		t.Fatalf("next drag started at %+v, want gap 2", b.modernDrag)
+	}
+	dragInput(b, cl, 300, 250, input.MouseButtonLeft, "release", mods)
+}
+
 func TestCommandDragReservationsSkipAndFirstAcceptedReplaces(t *testing.T) {
 	b, cl, _, _ := resourceFixture(t, false)
 	b.armPlacement(b.cat.Units["armsolar"])

@@ -3946,8 +3946,9 @@ and movement still receive ordinary typed commands and apply existing gates.
 
 Left drag while placing a structure previews a straight row. Alt switches the
 preview to an axis-aligned rectangular grid, taking precedence over Shift range
-guides for the duration of construction capture. Anchors use the compiled footprint
-in map cells, starting at the press anchor. A row advances by one footprint on
+guides for the duration of construction capture. Ctrl is not a second grid
+modifier: the drag owns X and Z instead (§ below). Anchors use the compiled
+footprint in map cells, starting at the press anchor. A row advances by one footprint on
 its dominant normalized axis; the other axis follows the straight segment,
 rounded to the nearest cell, with half-cell ties toward the drag endpoint.
 Normalized axis ties choose X. A grid walks rows from the pressed corner toward
@@ -3961,6 +3962,21 @@ A click still uses the existing single-site path, on release in modern mode.
 card, §3.17) switches the construction row and grid off, so every press
 places one site through that path; move, repair and reclaim drags are
 unaffected.
+
+**Spacing a row or grid (requested input policy, 2026-12-11).** A row or grid
+can leave empty cells between sites. The step along an axis is the footprint
+plus the gap on that axis, so gap zero is the touching layout above. Two keys,
+set by the *Gap wider key* and *Gap narrower key* cards in *Options*, change
+the gap by one cell while the drag is held, from zero through
+`settings.MaxBuildDragGap` (8). No card sets the gap itself: a drag starts from
+the spacing the previous gesture ended on. The keys
+are read as physical edges during construction capture only, before the
+ordinary key map sees them, so a bound key keeps its normal use outside a drag
+and a rebind cannot cancel the drag. While the capture lasts those two keys are
+exclusive: their queued tokens leave the ring before translation, so Ctrl+X,
+Ctrl+Z and every other modifier combination on them reach no shortcut while
+Shift or Alt holds the gesture. The released gesture's gap is remembered in
+`presentation.buildDragGap`, so the next drag starts where the last one ended.
 
 **Cancelling queued sites with a Shift row (requested input policy,
 2026-09-28).** A player sweeps a row over queued sites to take them off, as

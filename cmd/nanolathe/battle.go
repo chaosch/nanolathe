@@ -1426,6 +1426,12 @@ func (b *battleSession) viewerStep(delta float64, cl *client.Client) {
 		if !unitInfoAtFrameStart && !tokenClaimed {
 			tokenClaimed = b.serviceZeroDragKey(in)
 		}
+		// A live construction drag owns its gap keys; take them out of the
+		// queue before the key map rewrites or drops them
+		// (battle_command_drag.go, interface §3.11).
+		if !tokenClaimed {
+			b.claimDragGapTokens(in)
+		}
 		// The player's key map rewrites the token everything below reads
 		// (keymap.go, DESIGN_INTERFACE_HUD_INPUT §3.6 "Rebinding").
 		if !tokenClaimed {
