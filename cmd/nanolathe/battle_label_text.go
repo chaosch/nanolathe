@@ -64,7 +64,7 @@ func labelTextHeight() int {
 // fill per pixel would cost the HUD stage a sprite for every texel.
 func drawLabelText(c *client.Client, text string, x, y int, colour byte, fill func(x, y, w, h int, colour byte)) {
 	face := labelFace()
-	if c == nil || face == nil || fill == nil {
+	if c == nil || face == nil {
 		return
 	}
 	for _, r := range text {
@@ -77,38 +77,5 @@ func drawLabelText(c *client.Client, text string, x, y int, colour byte, fill fu
 		}
 		drawLabelGlyph(c, g.Frame(), x, y, colour, fill)
 		x += int(g.Advance)
-	}
-}
-
-// drawLabelGlyph converts one glyph's opaque texels into row runs.
-func drawLabelGlyph(c *client.Client, f *formats.GAFFrame, x, y int, colour byte, fill func(x, y, w, h int, colour byte)) {
-	if f == nil || fill == nil {
-		return
-	}
-	width, height := int(f.Width), int(f.Height)
-	avail := len(f.Pixels)
-	if len(f.Transparent) < avail {
-		avail = len(f.Transparent)
-	}
-	for row := 0; row < height; row++ {
-		base := row * width
-		if base >= avail {
-			return
-		}
-		limit := min(width, avail-base)
-		run := -1
-		for col := 0; col < limit; col++ {
-			opaque := !f.Transparent[base+col]
-			switch {
-			case opaque && run < 0:
-				run = col
-			case !opaque && run >= 0:
-				fill(x+run, y+row, col-run, 1, colour)
-				run = -1
-			}
-		}
-		if run >= 0 {
-			fill(x+run, y+row, limit-run, 1, colour)
-		}
 	}
 }

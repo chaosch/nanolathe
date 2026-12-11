@@ -700,12 +700,15 @@ func (b *battleSession) drawInkGesture(c *client.Client, cur *frame.Frame) {
 func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour byte) {
 	width := b.inkWidth()
 	if s.Mode == session.InkText {
-		if len(s.Points) != 0 {
-			x, y := b.inkScreen(s.Points[0].X, s.Points[0].Y, s.Points[0].Z)
-			drawLabelText(c, s.Text, int(x), int(y)-labelTextHeight()/2, colour, func(px, py, pw, ph int, fill byte) {
-				c.UIFillRect(px, py, pw, ph, fill)
-			})
+		// A label keeps the dot the chord used to drop: the dot marks the point
+		// the line belongs to and the line sits beside it, so a long line never
+		// hides what it is pointing at.
+		if len(s.Points) == 0 {
+			return
 		}
+		x, y := b.inkScreen(s.Points[0].X, s.Points[0].Y, s.Points[0].Z)
+		b.drawDot(c, x, y, colour)
+		drawLabelText(c, s.Text, int(x)+width+inkTextGap, int(y)-labelTextHeight()/2, colour, 0, 0, screenW, screenH)
 		return
 	}
 	if s.Mode == session.InkDot {
