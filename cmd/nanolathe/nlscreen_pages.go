@@ -60,6 +60,7 @@ const (
 	nlSwitch                     // an Off/On throw switch
 	nlGroup                      // several related settings on one card
 	nlStepper                    // ◄ value ► with a notch per value
+	nlCycle                      // one button: each click advances and wraps
 	nlLayers                     // the three rule layers
 	nlHalves                     // big choices side by side
 	nlContent                    // the mod chooser
@@ -1042,6 +1043,15 @@ var nlSnapKeys = []string{"alt", "ctrl", "shift"}
 var nlGapKeys = []string{"x", "z", "c", "v", "b", "n", "-", "="}
 var nlGapKeySteps = []string{"X", "Z", "C", "V", "B", "N", "-", "="}
 
+// nlInkWidthSteps offers every map ink width the settings accept, in pixels.
+var nlInkWidthSteps = func() []string {
+	out := make([]string, settings.MaxMapInkWidth)
+	for i := range out {
+		out[i] = fmt.Sprintf("%d px", i+1)
+	}
+	return out
+}()
+
 func nlGapKeyIndex(key string) int {
 	for i, k := range nlGapKeys {
 		if strings.EqualFold(k, key) {
@@ -1138,7 +1148,7 @@ func (s *nlScreen) controlCards() []nlCard {
 			get: func(d *nlDraft) int { return d.pres.BuildDrag },
 			set: func(d *nlDraft, v int) { d.pres.BuildDrag = v },
 			desc: func(*nlDraft, int) string {
-				return "Drag while placing a structure to lay a row of them; hold Alt to lay a grid. Shift appends, and a Shift row over queued sites takes them off."
+				return "Drag while placing a structure to lay a row of them; hold Alt to lay a grid."
 			},
 			scene:    func(*nlDraft, int) string { return "controls" },
 			enhanced: true,
@@ -1169,6 +1179,27 @@ func (s *nlScreen) controlCards() []nlCard {
 			},
 			desc: func(*nlDraft, int) string {
 				return "Press this key while dragging a build row or grid to remove one empty cell between sites, down to touching footprints. It acts only during the drag."
+			},
+			scene:    func(*nlDraft, int) string { return "controls" },
+			enhanced: true,
+		},
+		{
+			key: "mapink", label: "Map ink", pics: []string{"armmark", "armrad"}, kind: nlHalves,
+			steps: []string{"Off", "On"}, subs: []string{"Chords keep their retail use", "Ctrl marks the map"},
+			get: func(d *nlDraft) int { return d.pres.MapInk },
+			set: func(d *nlDraft, v int) { d.pres.MapInk = v },
+			desc: func(*nlDraft, int) string {
+				return "With nothing selected, Ctrl-drag marks the map for your allies: Alt a rectangle, Shift a line, Ctrl+Alt a circle, Ctrl+double-click a dot anywhere. The right button erases. Marks wear your player colour, replay with the battle and never fade."
+			},
+			scene:    func(*nlDraft, int) string { return "controls" },
+			enhanced: true,
+		},
+		{
+			key: "inkwidth", label: "Ink width", pics: []string{"armmark", "armrad"}, kind: nlCycle, steps: nlInkWidthSteps,
+			get: func(d *nlDraft) int { return d.pres.MapInkWidth - 1 },
+			set: func(d *nlDraft, v int) { d.pres.MapInkWidth = v + 1 },
+			desc: func(*nlDraft, int) string {
+				return "The map ink stroke width in pixels; a solid dot is twice as wide. Applies to every new mark and to the live preview."
 			},
 			scene:    func(*nlDraft, int) string { return "controls" },
 			enhanced: true,

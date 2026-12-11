@@ -224,8 +224,87 @@ func TestInkPicksTheSameGroundAsTheGhost(t *testing.T) {
 	if !ok {
 		t.Fatal("no world point at rest zoom")
 	}
-	sx, _ := b.inkScreen(point.X, point.Y, point.Z)
-	if inkAbs(sx-320) > 2 {
-		t.Fatalf("stroke projects to %d, want 320 under the pointer", sx)
+	sx, sy := b.inkScreen(point.X, point.Y, point.Z)
+	if inkAbs(sx-320) > 2 || inkAbs(sy-260) > 2 {
+		t.Fatalf("stroke projects to (%d,%d), want (320,260) under the pointer", sx, sy)
+	}
+}
+
+// inkUnitPixel is a viewport pixel the picker resolves to a unit when the
+// fixture can offer one; the dot test aims there so "a dot lands on a unit
+// too" is exercised rather than assumed.
+func inkUnitPixel(b *battleSession) (int32, int32, bool) {
+	for y := int32(20); y < 460; y += 3 {
+		for x := int32(20); x < 620; x += 3 {
+			if target, _, _ := b.pickTarget(x, y); target != 0 {
+				return x, y, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// TestInkDotDropsAnywhere: Ctrl+double-click drops the solid dot under the
+// pointer — over a unit and with a selection up, both of which used to stop
+// it. A dot is an annotation, not a pick.
+func TestInkDotDropsAnywhere(t *testing.T) {
+	b, cl, _, _ := resourceFixture(t, false)
+	if !b.hasSelection() {
+		t.Fatal("fixture no longer starts with a selection; the test covers that case")
+	}
+	x, y := int32(320), int32(260)
+	if ux, uy, ok := inkUnitPixel(b); ok {
+		x, y = ux, uy
+	}
+	in := input.NewState()
+	in.Mouse.SetPosition(float32(x), float32(y))
+	in.Kbd.SetKey(input.KeyCtrl, true)
+	in.Kbd.ResetEdges()
+	if !in.EnqueuePointer(input.PointerEvent{
+		Kind: input.LeftDoubleClick, X: x, Y: y,
+		Modifiers: input.Modifiers{Ctrl: true}, Buttons: input.MouseButtons{Left: true}, Timestamp: 7,
+	}) || !in.PublishPointer() {
+		t.Fatal("publish the double-click record")
+	}
+	b.handleInput(in, cl)
+	got := pendingInk(b.sess)
+	if len(got) != 1 || got[0].Mode != session.InkDot || len(got[0].Points) != 1 {
+		t.Fatalf("queued %+v, want one solid dot", got)
+	}
+	want, _ := b.inkWorldPoint(x, y)
+	if got[0].Points[0] != want {
+		t.Fatalf("dot at %+v, want the pointer's own ground point %+v", got[0].Points[0], want)
+	}
+}
+
+// TestInkSettingTurnsTheGestureOff: the Controls page switch owns the whole
+// chord set; off, Ctrl-drag draws nothing.
+func TestInkSettingTurnsTheGestureOff(t *testing.T) {
+	b, cl, _, _ := resourceFixture(t, false)
+	prefs := b.hostPreferences()
+	prefs.MapInk = 0
+	b.hostPresentation = &prefs
+	b.shell = nil
+	if err := b.enqueueSelectionCommand(session.HumanCommand{Kind: session.HumanSelectionClear}); err != nil {
+		t.Fatal(err)
+	}
+	b.sess.Step(b.sess.Clock.ScaledAnchor + 1)
+	dragInput(b, cl, 300, 250, input.MouseButtonLeft, "press", input.Modifiers{Ctrl: true})
+	dragInput(b, cl, 360, 300, input.MouseButtonLeft, "held", input.Modifiers{Ctrl: true})
+	dragInput(b, cl, 360, 300, input.MouseButtonLeft, "release", input.Modifiers{Ctrl: true})
+	if got := pendingInk(b.sess); len(got) != 0 {
+		t.Fatalf("drew %d strokes with map ink off", len(got))
+	}
+}
+
+// TestInkScreenIgnoresStoredHeight: the picture is projected on the ground
+// plane, so a point that carries terrain height lands exactly where the same
+// point without it does. The height used to shear it up the screen by half.
+func TestInkScreenIgnoresStoredHeight(t *testing.T) {
+	b, _, _, _ := resourceFixture(t, false)
+	flatX, flatY := b.inkScreen(20<<16, 0, 10<<16)
+	highX, highY := b.inkScreen(20<<16, 8<<16, 10<<16)
+	if flatX != highX || flatY != highY {
+		t.Fatalf("height moved the mark: flat (%d,%d), high (%d,%d)", flatX, flatY, highX, highY)
 	}
 }

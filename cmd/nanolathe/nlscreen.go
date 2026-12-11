@@ -1772,6 +1772,8 @@ func (s *nlScreen) drawHero(screen *ebiten.Image, page nlPage, card *nlCard, idx
 		y = s.heroGroup(screen, card, x, y, a)
 	case nlStepper:
 		y = s.heroStepper(screen, card, v, x, y, a)
+	case nlCycle:
+		y = s.heroCycle(screen, card, v, x, y, a)
 	case nlLayers:
 		y = s.heroLayers(screen, card, v, x, y, a)
 	case nlHalves:
@@ -2456,6 +2458,52 @@ func (s *nlScreen) heroStepper(screen *ebiten.Image, card *nlCard, v int, x, y, 
 			screenkit.Ring(screen, cx, cy, 8*u, 1.5*u, alphaC(nlGreen, s.hits.HoverAmount(id)))
 		}
 		s.hits.Add(screenkit.Region{ID: id, Rect: screenkit.Rect{X: cx - 12*u, Y: cy - 12*u, W: 24 * u, H: 24 * u}, Disable: !enabled, Click: func() { s.setCard(*card, i) }})
+	}
+	return y + bh + 30*u
+}
+
+// heroCycle is one button per card: the readout is the whole control, and a
+// click steps to the next value and wraps. It suits a value whose neighbours
+// are all equally worth visiting, where the stepper's two arrows only add a
+// second way to do the same thing.
+func (s *nlScreen) heroCycle(screen *ebiten.Image, card *nlCard, v int, x, y, a float64) float64 {
+	u := s.u()
+	bh := 66 * u
+	enabled := s.cardUnavailable(*card) == ""
+	box := screenkit.Rect{X: x, Y: y, W: 330 * u, H: bh}
+	s.well(screen, box, a)
+	s.fonts.Display.Draw(screen, nlCardValueText(*card, &s.draft), box.X+box.W/2, box.Y+bh/2+14*u, screenkit.Style{Size: 29 * u, Tracking: 0.04, Top: alphaC(nlCream, a), Align: 1})
+	// The notches stay: they show where in the cycle the value sits, and a
+	// click on one still jumps straight there.
+	n := len(card.steps)
+	span := box.W - 40*u
+	for i := 0; i < n; i++ {
+		cx := box.X + 20*u
+		if n > 1 {
+			cx += span * float64(i) / float64(n-1)
+		}
+		cy := y + bh + 18*u
+		id := s.ui.id("notch-", card.key, i, -1)
+		lit := i == v
+		s.lamp(screen, cx, cy, 5*u, nlGreen, lit)
+		if !lit && s.hits.HoverAmount(id) > 0 {
+			screenkit.Ring(screen, cx, cy, 8*u, 1.5*u, alphaC(nlGreen, s.hits.HoverAmount(id)))
+		}
+		s.hits.Add(screenkit.Region{ID: id, Rect: screenkit.Rect{X: cx - 12*u, Y: cy - 12*u, W: 24 * u, H: 24 * u}, Disable: !enabled, Click: func() { s.setCard(*card, i) }})
+	}
+	if n > 0 {
+		id := s.ui.id("cycle-", card.key, -1, -1)
+		if hover := s.hits.HoverAmount(id); hover > 0 {
+			// Four thin edges: the readout is a button, so it lights its rim
+			// rather than lifting like a panel.
+			t := alphaC(nlGreen, 0.55*hover)
+			w := 2 * u
+			screenkit.Fill(screen, screenkit.Rect{X: box.X, Y: box.Y, W: box.W, H: w}, t)
+			screenkit.Fill(screen, screenkit.Rect{X: box.X, Y: box.Y + box.H - w, W: box.W, H: w}, t)
+			screenkit.Fill(screen, screenkit.Rect{X: box.X, Y: box.Y, W: w, H: box.H}, t)
+			screenkit.Fill(screen, screenkit.Rect{X: box.X + box.W - w, Y: box.Y, W: w, H: box.H}, t)
+		}
+		s.hits.Add(screenkit.Region{ID: id, Rect: box, Disable: !enabled, Click: func() { s.setCard(*card, (v+1)%n) }})
 	}
 	return y + bh + 30*u
 }

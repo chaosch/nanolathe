@@ -259,3 +259,41 @@ func TestSidecarRemovedTableUsesEntry(t *testing.T) {
 		t.Fatalf("resolved %+v, %v", resolved, err)
 	}
 }
+
+// TestNLScreenInkWidthIsOneCyclingButton: the map ink width is offered as a
+// single button that walks 1..16 px and wraps, not as a two-arrow stepper, and
+// the card reaches exactly the width the settings accept.
+func TestNLScreenInkWidthIsOneCyclingButton(t *testing.T) {
+	g := &gameShell{presentation: settings.DefaultPresentation()}
+	s := newNLScreen(func() *gameShell { return g })
+	s.draft.pres = settings.DefaultPresentation()
+	var card nlCard
+	for _, c := range s.controlCards() {
+		if c.key == "inkwidth" {
+			card = c
+			break
+		}
+	}
+	if card.key != "inkwidth" {
+		t.Fatal("the Controls page lost its Ink width card")
+	}
+	if card.kind != nlCycle {
+		t.Fatalf("Ink width uses kind %d, want the single cycling button", card.kind)
+	}
+	if len(card.steps) != settings.MaxMapInkWidth {
+		t.Fatalf("offered %d widths, want %d", len(card.steps), settings.MaxMapInkWidth)
+	}
+	for want := 1; want <= settings.MaxMapInkWidth; want++ {
+		card.set(&s.draft, want-1)
+		if got := s.draft.pres.MapInkWidth; got != want {
+			t.Fatalf("step %d wrote %d px", want, got)
+		}
+		if got := card.get(&s.draft); got != want-1 {
+			t.Fatalf("step %d reads back as %d", want, got)
+		}
+	}
+	// One more click from the last step wraps to the first.
+	if next := (card.get(&s.draft) + 1) % len(card.steps); next != 0 {
+		t.Fatalf("the cycle ends at %d instead of wrapping to 0", next)
+	}
+}

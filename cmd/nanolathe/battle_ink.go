@@ -3,12 +3,16 @@ package main
 // Allied map ink: the modifier-held drawing gesture and its two pictures.
 // A seat with nothing selected holds Ctrl to draw freehand, Alt for an
 // axis-aligned rectangle, Shift for a straight line and Ctrl+Alt for a
-// circle; Ctrl+double-click drops a solid dot. The strokes ride the command
-// stream as kind 48 and the eraser as kind 49, so every seat stores them in
-// the same tick and a replay reproduces them. Each client draws only the
-// strokes its economy row declares allied. The colour is the drawing seat's
-// player colour from the loaded presentation table, resolved from the frame's
-// logo byte; neither the colour nor the alliance filter is a payload field.
+// circle; Ctrl+double-click drops a solid dot anywhere, units included. The
+// Controls page owns a switch and the stroke width, so the whole set of
+// chords keeps its retail meaning when it is off. The strokes ride the
+// command stream as kind 48 and the eraser as kind 49, so every seat stores
+// them in the same tick and a replay reproduces them. Each client draws only
+// the strokes its economy row declares allied. The colour is the drawing
+// seat's player colour from the loaded presentation table, resolved from the
+// frame's logo byte; neither the colour nor the alliance filter is a payload
+// field. The battlefield picture is a smooth line or a disc over the composed
+// world; the radar draws no path at all, only its search and its lock.
 
 import (
 	"math"
@@ -16,9 +20,9 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
-	"github.com/nanolathe-gg/nanolathe/internal/hud"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 )
 
@@ -26,19 +30,34 @@ const (
 	// inkSamplePixels is the freehand sampling step: a pointer that moved
 	// less than this since the last point adds nothing.
 	inkSamplePixels = 4
-	// inkThick is the stroke width in pixels; inkDotExtent is the solid
-	// dot's side, twice the stroke.
-	inkThick     = 4
-	inkDotExtent = inkThick * 2
+	// inkFallbackWidth is the stroke width used before the shell's settings
+	// are readable — headless sessions and tests. The Controls page writes the
+	// real width, and a solid dot is twice as wide as the stroke.
+	inkFallbackWidth = 4
 	// inkHitRadius is how close the eraser must click to a stroke.
 	inkHitRadius = 6
-	// inkAlertTicks is the radar warning sweep's length: one and a half
-	// seconds at the simulation rate.
-	inkAlertTicks = 45
-	// inkRadarPoint is the radar block a stroke draws as.
-	inkRadarPoint = 3
+	// inkSearchTicks is how long the radar searches before it locks: one and
+	// a half seconds at the simulation rate.
+	inkSearchTicks = 45
+	// inkLockBlink is one phase of the locked radar blink, in ticks.
+	inkLockBlink = 4
+	// inkSearchRounds is how many times the radar gathers its bracket in
+	// before it settles, and inkLockNear/inkLockFar are the settled and
+	// starting bracket half-sizes in pixels.
+	inkSearchRounds = 3
+	inkLockNear     = 4
+	inkLockFar      = 16
+	// inkLingerTicks is how long a settled bracket holds after its blink
+	// ends, before the warning leaves the radar altogether.
+	inkLingerTicks = 90
 	// inkCircleChords is how many chords a drawn circle uses.
 	inkCircleChords = 48
+	// inkChimeAlias is the interface cue the radar lock plays: the retail
+	// radar contact chime, which reads as a lock rather than a button press.
+	inkChimeAlias = "RADAR2"
+	// inkChimeFallbackTicks keeps the lock blinking for two seconds when the
+	// cue's own length cannot be read.
+	inkChimeFallbackTicks = 60
 	// hudAlertLogicalColour is the warning sweep's logical palette entry: the
 	// GUI red the chrome already maps through the loaded palette.
 	hudAlertLogicalColour byte = 15
@@ -72,6 +91,11 @@ func (b *battleSession) serviceInk(in *input.State, mouse input.MouseState) bool
 	if b == nil || b.cam == nil || b.sess == nil || in == nil || in.Kbd == nil {
 		return false
 	}
+	// The Controls page owns the whole gesture: off, every chord below keeps
+	// its retail meaning.
+	if !b.inkEnabled() {
+		return false
+	}
 	// The modifiers are the live keyboard state, not the press event's: the
 	// shape follows the chord the player is actually holding while dragging.
 	kbd := in.Kbd
@@ -90,10 +114,23 @@ func (b *battleSession) serviceInk(in *input.State, mouse input.MouseState) bool
 		}
 		return true
 	}
-	if b.hasSelection() {
+	if b.classifyPointer(mx, my) != battlePointerViewport {
 		return false
 	}
-	if b.classifyPointer(mx, my) != battlePointerViewport {
+	// Ctrl+double-click drops a solid dot wherever the pointer is, a unit or
+	// bare ground alike, so it runs before the selection gate and before the
+	// unit gate: a dot is an annotation, not a pick.
+	if mods.Ctrl && !mods.Alt {
+		if event, ok := in.CurrentPointer(); ok && event.Kind == input.LeftDoubleClick {
+			if point, ok := b.inkWorldPoint(mx, my); ok {
+				b.submitInk(session.InkDot, []session.CommandPoint{point})
+			}
+			return true
+		}
+	}
+	// A selection keeps its own drag: Shift box-selects to add to it, and the
+	// ink must not eat that gesture (interface §3.19).
+	if b.hasSelection() {
 		return false
 	}
 	// The eraser: a right click on a stroke removes it, and holding the
@@ -115,16 +152,6 @@ func (b *battleSession) serviceInk(in *input.State, mouse input.MouseState) bool
 	b.ink.erasing = false
 	if !mods.Ctrl && !mods.Alt && !mods.Shift {
 		return false
-	}
-	// Ctrl+double-click drops a dot; the dot is the only gesture that does
-	// not open a drag.
-	if mods.Ctrl && !mods.Alt {
-		if event, ok := in.CurrentPointer(); ok && event.Kind == input.LeftDoubleClick {
-			if point, ok := b.inkWorldPoint(mx, my); ok {
-				b.submitInk(session.InkDot, []session.CommandPoint{point})
-			}
-			return true
-		}
 	}
 	if !m.Pressed(input.MouseButtonLeft) {
 		return false
@@ -285,7 +312,7 @@ func (b *battleSession) soundInkAlerts() {
 		if b.ink.sounded[stroke.ID] {
 			continue
 		}
-		if cur.Tick-stroke.Tick < inkAlertTicks {
+		if cur.Tick-stroke.Tick < inkSearchTicks {
 			continue
 		}
 		b.ink.sounded[stroke.ID] = true
@@ -299,28 +326,66 @@ func (b *battleSession) soundInkAlerts() {
 		}
 	}
 	if chime {
-		b.playUICue(nil, "RADAR2")
+		b.playUICue(nil, inkChimeAlias)
 	}
 }
 
-// inkWorldPoint is the world position under the pointer. The terrain height
-// comes from the same cursor query the build ghost uses, so a stroke lies on
-// the ground it was drawn over.
+// inkEnabled reports whether the Controls page turned the gesture on.
+func (b *battleSession) inkEnabled() bool {
+	return b != nil && b.hostPreferences().MapInk != 0
+}
+
+// inkWidth is the stroke width the Controls page selected, in pixels. A solid
+// dot is twice as wide.
+func (b *battleSession) inkWidth() int {
+	width := 0
+	if b != nil {
+		width = b.hostPreferences().MapInkWidth
+	}
+	if width <= 0 || width > settings.MaxMapInkWidth {
+		return inkFallbackWidth
+	}
+	return width
+}
+
+// inkWorldPoint is the world position under the pointer, on the ground plane.
+//
+// It is deliberately the camera inverse alone: no terrain query, no cell
+// snap. The camera inverse assumes height zero, and `inkScreen` projects the
+// same way, so the two are exact inverses and the stroke sits under the
+// pointer at every zoom. Routing the pick through the cursor query instead
+// carried the terrain height into the point, and the height then sheared the
+// projection by half its value — the vertical drift the mark showed on
+// rising ground. The pointer's own pixel restores the view origin the record
+// step removed, exactly as the build ghost does.
 func (b *battleSession) inkWorldPoint(mx, my int32) (session.CommandPoint, bool) {
-	if b == nil || b.cam == nil || b.sess == nil {
+	if b == nil || b.cam == nil {
 		return session.CommandPoint{}, false
 	}
-	// The renderer stores world points at beam position minus the view origin,
-	// and the camera inverse subtracts that origin again, so the pointer's own
-	// pixel restores it before the inverse runs — the same call the build
-	// ghost makes. Skipping it biases every stroke by one origin, and the bias
-	// grows with the live zoom.
 	wx, wz := b.cam.ScreenToWorld(mx+camera.OriginX, my+camera.OriginY)
-	px, py, pz, ok := b.sess.CursorToWorld(int32(wx>>16), int32(wz>>16))
-	if !ok {
-		return session.CommandPoint{X: wx, Z: wz}, true
+	return session.CommandPoint{X: wx, Y: 0, Z: wz}, true
+}
+
+// inkChimeTicks is how long the radar lock keeps blinking: the length of the
+// cue it just played, so the blink ends with the sound. A missing or unreadable
+// sample falls back to a fixed window rather than blinking forever.
+func (b *battleSession) inkChimeTicks() uint32 {
+	if b == nil || b.sess == nil || b.sess.Audio == nil {
+		return inkChimeFallbackTicks
 	}
-	return session.CommandPoint{X: px, Y: py, Z: pz}, true
+	sample, err := b.sess.Audio.Load(inkChimeAlias)
+	if err != nil || sample == nil || sample.SampleRate == 0 || sample.BlockAlign == 0 {
+		return inkChimeFallbackTicks
+	}
+	frames := uint64(len(sample.Data) / int(sample.BlockAlign))
+	ticks := frames * uint64(clockTicksPerSecond) / uint64(sample.SampleRate)
+	if ticks < uint64(inkSearchTicks) {
+		return inkSearchTicks
+	}
+	if ticks > 1<<20 {
+		return inkChimeFallbackTicks
+	}
+	return uint32(ticks)
 }
 
 func inkAbs(v int32) int32 {
@@ -482,51 +547,73 @@ func (b *battleSession) drawInkGesture(c *client.Client, cur *frame.Frame) {
 	}
 }
 
-// drawStroke paints one annotation in the given colour: the dot filled, the
-// rest as a thick line.
+// drawStroke paints one annotation in the given colour: the dot as a filled
+// disc twice the stroke width, everything else as a thick line of that width.
 func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour byte) {
+	width := b.inkWidth()
 	if s.Mode == session.InkDot {
 		for _, p := range s.Points {
 			x, y := b.inkScreen(p.X, p.Y, p.Z)
-			c.UIFillRect(int(x)-inkDotExtent/2, int(y)-inkDotExtent/2, inkDotExtent, inkDotExtent, colour)
+			inkDisc(c, x, y, width*2, colour)
 		}
 		return
 	}
 	for _, seg := range inkSegments(s) {
 		x0, y0 := b.inkScreen(seg[0].X, seg[0].Y, seg[0].Z)
 		x1, y1 := b.inkScreen(seg[1].X, seg[1].Y, seg[1].Z)
-		inkThickLine(c, x0, y0, x1, y1, inkThick, colour)
+		inkThickLine(c, x0, y0, x1, y1, width, colour)
 	}
 }
 
-// inkThickLine fills a thick segment: a square brush stepped along the line at
-// half its width, so the seam never opens.
+// inkDisc fills a circle of diameter d centred on (cx, cy) with one rectangle
+// per row: the executor only fills axis-aligned rectangles, and a square brush
+// would read as a box, not as a dot.
+func inkDisc(c *client.Client, cx, cy int32, d int, colour byte) {
+	if d <= 1 {
+		c.UIFillRect(int(cx), int(cy), 1, 1, colour)
+		return
+	}
+	r := float64(d) / 2
+	for row := 0; row < d; row++ {
+		fy := float64(row) + 0.5 - r
+		half := math.Sqrt(math.Max(0, r*r-fy*fy))
+		w := int(math.Round(half * 2))
+		if w <= 0 {
+			continue
+		}
+		c.UIFillRect(int(cx)-w/2, int(cy)-int(r)+row, w, 1, colour)
+	}
+}
+
+// inkThickLine fills a thick segment with a square brush stepped one pixel
+// along the line. A coarser step leaves the brush's corners standing out as a
+// row of blocks; one pixel keeps the edge smooth enough to read as a line.
 func inkThickLine(c *client.Client, x0, y0, x1, y1 int32, width int, colour byte) {
+	if width < 1 {
+		width = 1
+	}
 	half := int32(width / 2)
 	dx, dy := x1-x0, y1-y0
 	steps := inkAbs(dx)
 	if inkAbs(dy) > steps {
 		steps = inkAbs(dy)
 	}
-	step := int32(width / 2)
-	if step < 1 {
-		step = 1
-	}
-	if steps <= step {
+	if steps == 0 {
 		c.UIFillRect(int(x0)-int(half), int(y0)-int(half), width, width, colour)
 		return
 	}
-	for i := int32(0); i <= steps; i += step {
+	for i := int32(0); i <= steps; i++ {
 		x := x0 + dx*i/steps
 		y := y0 + dy*i/steps
 		c.UIFillRect(int(x)-int(half), int(y)-int(half), width, width, colour)
 	}
 }
 
-// drawInkRadar paints the annotations on the radar and sweeps a warning over
-// every fresh one: one horizontal and one vertical line race in from the
-// nearest radar edges and meet on the stroke, so an ally's call for attention
-// reads at a glance on the small map.
+// drawInkRadar searches the radar for every ally's fresh annotation and locks
+// onto it. The strokes themselves are never drawn on the small map — the
+// battlefield already carries them — only the warning: a bracket that gathers
+// in from well outside the spot, over and over, settles into the small
+// bracket, blinks while the lock cue plays, holds a moment and then goes away.
 func (b *battleSession) drawInkRadar(c *client.Client, cur *frame.Frame) {
 	if b == nil || c == nil || cur == nil || b.sess == nil || len(cur.Ink) == 0 {
 		return
@@ -550,115 +637,69 @@ func (b *battleSession) drawInkRadar(c *client.Client, cur *frame.Frame) {
 		return dst.X1 + rx*dstW/canvasW, dst.Y1 + ry*dstH/canvasH
 	}
 	viewer := b.sess.LocalOwner
-	alert := b.hud.paletteIndex(hudAlertLogicalColour)
+	chime := b.inkChimeTicks()
 	for _, stroke := range cur.Ink {
-		if !b.sess.InkVisibleTo(stroke.Owner, viewer) {
+		if !b.sess.InkVisibleTo(stroke.Owner, viewer) || len(stroke.Points) == 0 {
 			continue
 		}
+		// The target is the stroke's last point: where the drawing seat let
+		// go, which is also the dot's own position.
+		last := stroke.Points[len(stroke.Points)-1]
+		tx, ty := toScreen(int32(int16(int64(last.X)>>16)), int32(int16(int64(last.Z)>>16)))
+		// The warning wears the drawing seat's player colour, the same one the
+		// stroke has on the battlefield, so the radar says who is calling.
 		colour := b.inkColour(stroke.Owner, cur)
-		cells := inkRadarCells(stroke)
-		for _, cell := range cells {
-			sx, sy := toScreen(cell[0], cell[1])
-			c.UIFillRect(int(sx), int(sy), inkRadarPoint, inkRadarPoint, colour)
-		}
-		if len(cells) == 0 {
-			continue
-		}
 		age := cur.Tick - stroke.Tick
-		if age >= inkAlertTicks {
-			// Settled: a heavier block over the last cell, so the mark still
-			// reads once the sweep is over.
-			lx, ly := toScreen(cells[len(cells)-1][0], cells[len(cells)-1][1])
-			c.UIFillRect(int(lx)-1, int(ly)-1, inkRadarPoint+2, inkRadarPoint+2, colour)
-			continue
+		switch {
+		case age < inkSearchTicks:
+			drawInkGather(c, tx, ty, age, colour)
+		case age < inkSearchTicks+chime:
+			drawInkLock(c, tx, ty, age-inkSearchTicks, colour)
+		case age < inkSearchTicks+chime+inkLingerTicks:
+			// Settled and silent: the bracket holds, steady, until it goes.
+			drawInkBracket(c, tx, ty, inkLockNear, colour)
 		}
-		lx, ly := toScreen(cells[len(cells)-1][0], cells[len(cells)-1][1])
-		b.drawInkSweep(c, dst, [2]int32{lx, ly}, age, alert)
 	}
 }
 
-// drawInkSweep races the two edge lines onto the target and crosses them
-// there; the impact blinks for the rest of the window.
-func (b *battleSession) drawInkSweep(c *client.Client, dst hud.Rect, target [2]int32, age uint32, alert byte) {
-	if b == nil || c == nil {
+// drawInkGather is the radar looking: the bracket starts far out and snaps in
+// on the spot, three times in a row, each round easing in faster than it
+// leaves. No path is drawn — only the bracket says where to look.
+func drawInkGather(c *client.Client, tx, ty int32, age uint32, colour byte) {
+	per := uint32(inkSearchTicks / inkSearchRounds)
+	if per == 0 {
+		per = 1
+	}
+	f := float64(age%per) / float64(per)
+	ease := 1 - math.Pow(1-f, 2)
+	size := float64(inkLockFar) - float64(inkLockFar-inkLockNear)*ease
+	drawInkBracket(c, tx, ty, int32(math.Round(size)), colour)
+}
+
+// drawInkLock blinks the settled bracket on and off while the cue that
+// announced it plays.
+func drawInkLock(c *client.Client, tx, ty int32, since uint32, colour byte) {
+	if (since/inkLockBlink)%2 == 1 {
 		return
 	}
-	tx, ty := target[0], target[1]
-	t := float64(age) / float64(inkAlertTicks)
-	if t > 1 {
-		t = 1
-	}
-	// Cubic ease-out: most of the travel happens in the first frames.
-	e := 1 - math.Pow(1-t, 3)
-	midX := (dst.X1 + dst.X2) / 2
-	midY := (dst.Y1 + dst.Y2) / 2
-	var x0, y0 int32
-	if tx < midX {
-		x0 = dst.X1
-	} else {
-		x0 = dst.X2
-	}
-	if ty < midY {
-		y0 = dst.Y1
-	} else {
-		y0 = dst.Y2
-	}
-	hx := x0 + int32(float64(tx-x0)*e)
-	vy := y0 + int32(float64(ty-y0)*e)
-	// Two-pixel lines so the sweep reads on the small surface.
-	loX, hiX := hx, tx
-	if loX > hiX {
-		loX, hiX = hiX, loX
-	}
-	c.UIFillRect(int(loX), int(ty), int(hiX-loX)+1, 2, alert)
-	loY, hiY := vy, ty
-	if loY > hiY {
-		loY, hiY = hiY, loY
-	}
-	c.UIFillRect(int(tx), int(loY), 2, int(hiY-loY)+1, alert)
-	if t >= 1 {
-		// The impact: a blinking cross where the two lines met.
-		if (age/4)%2 == 0 {
-			c.UIFillRect(int(tx)-4, int(ty)-1, 9, 3, alert)
-			c.UIFillRect(int(tx)-1, int(ty)-4, 3, 9, alert)
-		}
-	}
+	drawInkBracket(c, tx, ty, inkLockNear, colour)
+	c.UIFillRect(int(tx), int(ty), 1, 1, colour)
 }
 
-// inkRadarCells is a stroke's radar cells in map coordinates.
-func inkRadarCells(s frame.InkStroke) [][2]int32 {
-	cell := func(p frame.InkPoint) [2]int32 {
-		return [2]int32{int32(int16(int64(p.X) >> 16)), int32(int16(int64(p.Z) >> 16))}
+// drawInkBracket is the four-corner reticle: a corner block at each corner of
+// a square of the given half-size, with arm sized to stay square at every
+// distance.
+func drawInkBracket(c *client.Client, tx, ty int32, size int32, colour byte) {
+	if size < 2 {
+		size = 2
 	}
-	switch s.Mode {
-	case session.InkDot:
-		out := make([][2]int32, 0, 1)
-		for _, p := range s.Points {
-			out = append(out, cell(p))
-		}
-		return out
-	case session.InkRect:
-		if len(s.Points) != 2 {
-			return [][2]int32{cell(s.Points[0])}
-		}
-		a, c := cell(s.Points[0]), cell(s.Points[1])
-		return [][2]int32{{a[0], a[1]}, {c[0], a[1]}, {c[0], c[1]}, {a[0], c[1]}, {a[0], a[1]}}
-	case session.InkCircle:
-		out := make([][2]int32, 0, 24)
-		for _, seg := range inkSegments(s) {
-			out = append(out, cell(seg[0]))
-		}
-		return out
-	case session.InkLine:
-		out := make([][2]int32, 0, len(s.Points))
-		for _, p := range s.Points {
-			out = append(out, cell(p))
-		}
-		return out
+	arm := int32(2)
+	if size >= inkLockNear*2 {
+		arm = 3
 	}
-	out := make([][2]int32, 0, len(s.Points))
-	for _, p := range s.Points {
-		out = append(out, cell(p))
-	}
-	return out
+	lo := size - arm + 1
+	c.UIFillRect(int(tx-size), int(ty-size), int(arm), int(arm), colour)
+	c.UIFillRect(int(tx+lo), int(ty-size), int(arm), int(arm), colour)
+	c.UIFillRect(int(tx-size), int(ty+lo), int(arm), int(arm), colour)
+	c.UIFillRect(int(tx+lo), int(ty+lo), int(arm), int(arm), colour)
 }

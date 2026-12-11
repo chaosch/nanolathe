@@ -710,6 +710,14 @@ const (
 // map (DESIGN_INTERFACE_HUD_INPUT §3.11).
 const MaxBuildDragGap = 8
 
+// Map ink defaults and bounds: the allied drawing gesture's stroke width in
+// pixels, written by the Controls page. A solid dot is twice that wide, and
+// the ceiling keeps a stroke readable without burying the battlefield.
+const (
+	DefaultMapInkWidth = 4
+	MaxMapInkWidth     = 16
+)
+
 // Chrome scale preferences (DESIGN_INTERFACE_HUD_INPUT "Modern UI scale").
 const (
 	ChromeScaleAuto = 0
@@ -753,6 +761,16 @@ type Presentation struct {
 	// construction drag; the gap keys write it back when a gesture ends
 	// (§3.11). Zero keeps footprints touching.
 	BuildDragGap int `json:"buildDragGap"`
+	// MapInk turns the allied map ink gesture on (DESIGN_INTERFACE_HUD_INPUT
+	// §3.19). On, a seat with an empty selection draws on the battlefield with
+	// Ctrl freehand, Alt an axis-aligned rectangle, Shift a straight line,
+	// Ctrl+Alt a circle, Ctrl+double-click a solid dot, and the right button
+	// rubs a stroke out. Off, every one of those chords keeps its retail
+	// meaning.
+	MapInk int `json:"mapInk"`
+	// MapInkWidth is the stroke width in pixels; a solid dot is twice as wide.
+	// Bounded by MaxMapInkWidth.
+	MapInkWidth int `json:"mapInkWidth"`
 	// BuildRadial opens the cursor-centred two-level build menu on the
 	// middle button while a builder's page is selected
 	// (DESIGN_INTERFACE_HUD_INPUT §3.18). Off by default: the middle button
@@ -947,6 +965,7 @@ func DefaultPresentation() Presentation {
 		RadarDots:     RadarDotsVisible,
 		MexSnapRadius: -1, WreckSnapRadius: -1, BuildRotateKey: "/", ClickSnapOverrideKey: "alt", BuildRotationOverlay: 1, BuildDrag: 1,
 		BuildGapWiderKey: "x", BuildGapNarrowerKey: "z",
+		MapInk: 1, MapInkWidth: DefaultMapInkWidth,
 		WaterSurface: DefaultEffectSwitch, WaterMotion: DefaultEffectSwitch, WaterFoam: DefaultEffectSwitch, HovercraftLandWash: DefaultEffectSwitch, WaterReflections: DefaultEffectSwitch,
 		ModelLight: DefaultEffectSwitch, GroundLight: DefaultEffectSwitch, GroundLightStrength: DefaultEffectStrength,
 		WeaponGlowStrength: DefaultEffectStrength, ExplosionGlowStrength: DefaultEffectStrength, NanoGlowStrength: DefaultEffectStrength,
@@ -1017,6 +1036,11 @@ func (p *Presentation) Normalize() {
 		p.BuildDragGap = 0
 	} else if p.BuildDragGap > MaxBuildDragGap {
 		p.BuildDragGap = MaxBuildDragGap
+	}
+	// A hand-edited width outside the readable band falls back to the
+	// default rather than clamping to an edge nobody asked for.
+	if p.MapInkWidth <= 0 || p.MapInkWidth > MaxMapInkWidth {
+		p.MapInkWidth = DefaultMapInkWidth
 	}
 
 	if p.Renderer != "classic" && p.Renderer != "modern" {

@@ -6567,3 +6567,54 @@ contact actions, including contextual right presses followed by pointer
 movement, with unchanged RNG/resource state before command application. Settings
 tests lock omitted/default/invalid values, persisted No dots and Attackable
 dots, mod layers and settings Apply.
+
+### 3.19 Optional allied map ink
+
+**Scope.** With map ink on and no unit selected, a player can draw a mark on
+the battlefield that every ally sees: Ctrl draws freehand, Alt an
+axis-aligned rectangle, Shift a straight line and Ctrl+Alt a circle, while
+Ctrl+double-click drops a solid dot. The right button rubs out the stroke
+under the pointer. Marks are an alliance aid, not a tactical order: they
+never move a unit, reveal terrain, block picking or alter the simulation.
+
+**Settings.** The whole gesture hangs off one Controls switch, `mapInk`, on by
+default; off, every chord above keeps its retail meaning. `mapInkWidth` is the
+stroke width in pixels, 1 to 16, default 4, and a solid dot is twice that
+wide. Both live on the Controls page beside Build drag, and both belong to the
+host presentation layer, not to the mission or a mod.
+
+**Picking.** A mark's world point is the camera inverse at the pointer's own
+pixel, with the view origin restored first, and it is taken on the ground
+plane: no terrain query and no cell snap. The picture projects the same way, so
+the mark sits under the pointer at every zoom and on every height, and the
+stored height is always zero. Ctrl+double-click runs before the selection and
+unit gates, because a dot is an annotation rather than a pick; a press that
+starts a drag still belongs to a unit it lands on, and while any unit is
+selected every chord except the dot yields to selection, so Shift keeps
+box-selecting to add.
+
+**Picture.** Strokes draw in the drawing seat's player colour, resolved from
+the same presentation table as the allied bars, and they draw over the composed
+world, hence over every fog state. A stroke is a smooth thick line of
+`mapInkWidth` pixels and a dot is a filled disc of twice that width; neither is
+a block brush. Marks never expire; the layer keeps the most recent 512.
+
+**Radar.** The small map never redraws the stroke path. A fresh mark is
+hunted: a four-corner bracket starts well outside the spot and snaps in on it,
+three rounds in a row, then settles into the small bracket, plays its cue once
+and blinks until that cue's own length runs out. The bracket then holds steady
+for a further 90 ticks before the warning leaves the radar altogether. Both
+the bracket and its blink wear the drawing seat's player colour, so the radar
+names who is calling.
+
+**Wire and replay.** A stroke is seat command 48 and its eraser command 49,
+both admitted online and in replay, both carrying alliance-checked visibility
+on every seat. A replay therefore shows the same marks, the same erasures and
+the same radar locks as the battle did.
+
+**Verification.** Lock the chord table, the setting on/off and width bounds,
+the pointer-to-ground projection at 1x, 2x and 0.5x including a raised terrain
+point, the dot landing over a unit with a selection up, Shift box-select
+winning over the ink, the eraser's nearest-stroke pick, the frame publication
+and replay round trip of strokes and erasures, and the radar search, lock and
+blink windows.
