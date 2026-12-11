@@ -3,6 +3,7 @@ package audio
 import (
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/rng"
 )
 
@@ -56,6 +57,9 @@ type Queue struct {
 	onPlay          func(alias string, slot Slot, unit pool.Handle)
 	onSpeech        func(line string)
 	onCaption       func(line string, slot Slot, unit pool.Handle)
+	positionOf      func(pool.Handle) ([3]numeric.Fixed, bool)
+	positionGate    func([3]numeric.Fixed) bool
+	lineAllowed     func(pool.Handle) bool
 	resolver        func(pool.Handle) (*Category, string, bool)
 	categories      map[pool.Handle]*Category
 	unitNames       map[pool.Handle]string
@@ -293,6 +297,27 @@ func (q *Queue) OnPlay(fn func(alias string, slot Slot, unit pool.Handle)) {
 	}
 }
 
+// SetPositionHooks installs the world-position lookup and audience gate the
+// queue applies to a resolved line. A unit that answered on a seat the
+// picture is not drawing must not print its caption there either; without the
+// hooks the queue behaves as before [03 §8.3].
+func (q *Queue) SetPositionHooks(positionOf func(pool.Handle) ([3]numeric.Fixed, bool), gate func([3]numeric.Fixed) bool) {
+	if q != nil {
+		q.positionOf, q.positionGate = positionOf, gate
+	}
+}
+
+// SetLineFilter installs the seat filter a resolved line must pass before its
+// caption is shown or its voice is played. A battle reports its own units:
+// switching commander in a playback must stop the previous seat's lines
+// instead of printing them forever. Chat announcements do not come through
+// this queue and stay visible [03 §8.3][07 R-HUD-03 §14.3].
+func (q *Queue) SetLineFilter(fn func(pool.Handle) bool) {
+	if q != nil {
+		q.lineAllowed = fn
+	}
+}
+
 // OnSpeech sets the speech-line sink.
 func (q *Queue) OnSpeech(fn func(line string)) {
 	if q != nil {
@@ -504,6 +529,12 @@ func (q *Queue) resolve(e Entry, now uint32, audible, showText bool) {
 			}
 			q.onPlay(alias, e.Slot, e.Unit)
 		}
+	}
+	// A line belongs to the seat that commands the answering unit. A playback
+	// drawing another commander must not print the recorded seat's reports;
+	// chat announcements never enter this queue and remain visible [03 §8.3].
+	if showText && e.Unit != 0 && q.lineAllowed != nil && !q.lineAllowed(e.Unit) {
+		showText = false
 	}
 	speechCrowding := int16(10) - int16(q.speechThreshold)
 	if showText && speechCrowding < int16(info.Priority) && q.speechEnabled {

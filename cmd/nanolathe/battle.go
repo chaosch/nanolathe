@@ -898,6 +898,21 @@ func installBattleClient(cl *client.Client, b *battleSession) {
 		applyBattleAudioOptions(b, s)
 		applyDamageBarsSetting(s)
 	}
+	// A replay answers each recorded positional cue for the seat the picture is
+	// drawn for, so switching commander must not keep the recorder's audio.
+	// Installation is the durable binding point; the per-step one in
+	// bindPresentationAudio only keeps a direct path current [03 §8.3].
+	if b.playback != nil && b.sess.Audio != nil {
+		b.sess.Audio.SetPositionGate(b.sess.AudibleAtPresentation)
+	}
+	// Unit voice lines answer from a world position, so they follow the
+	// camera and the seat gate instead of mixing like interface cues.
+	bindVoicePositions(b)
+	// A replay prints only chat from the seat it draws: the recorded seat's
+	// unit reports would otherwise stay on the message ring after a switch.
+	if b.playback != nil {
+		cl.SetSeatMessagesOnly(true)
+	}
 	// A shell already holds the startup settings block and may carry its live
 	// value into a new battle. A direct --map battle has no shell, so its one
 	// install-time settings read supplies the same bit.

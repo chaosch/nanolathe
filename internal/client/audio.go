@@ -146,6 +146,9 @@ func (c *Client) enqueueStatusEvents(ringTick uint32, events []frame.EventView) 
 	if c == nil {
 		return
 	}
+	// SetSeatMessagesOnly restricts the ring to chat and attributed lines. A
+	// replay bound to one commander installs it so the recorded seat's unit
+	// reports do not keep printing from another seat's view [07 R-HUD-03 §14].
 	// Insert may synchronously resolve an overflowing queue's tail. Its
 	// caption needs the current ageing origin before that callback runs
 	// [03 §8.3][07 R-HUD-03 §14.3].
@@ -172,11 +175,27 @@ func (c *Client) enqueueStatusEvents(ringTick uint32, events []frame.EventView) 
 			// real-speaker line plays the arrival cue [07 R-HUD-03 §14.4].
 			// This retained-event drain runs once per event; recording or
 			// replaying the draw list has no audio side effects [I6].
+			// A playback drawing one commander prints only chat and attributed
+			// lines: the speaker-less sentinel carries every build, spawn and
+			// status report, which belongs to the recorded seat. An ordinary
+			// battle keeps the retail ring unchanged.
+			if c.seatMessagesOnly && event.AnnounceSlot >= frame.PlayerRowSlots {
+				continue
+			}
 			accepted := c.messages.Append(event.StatusText, event.StatusClass, 0, event.AnnounceSlot, event.Tick)
 			if accepted && event.AnnounceSlot < frame.PlayerRowSlots && c.audioService != nil {
 				c.audioService.PlayUICue("MessageArrived")
 			}
 		}
+	}
+}
+
+// SetSeatMessagesOnly restricts the message ring to chat and attributed lines.
+// A replay bound to one commander installs it so the recorded seat's unit
+// reports do not keep printing from another seat's view [07 R-HUD-03 §14].
+func (c *Client) SetSeatMessagesOnly(on bool) {
+	if c != nil {
+		c.seatMessagesOnly = on
 	}
 }
 

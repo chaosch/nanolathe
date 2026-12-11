@@ -47,6 +47,9 @@ type Service struct {
 	ackOpportunity    uint64
 	hasAckOpportunity bool
 	intensity         battleIntensity
+	positionGate      func([3]numeric.Fixed) bool
+	voicePosition     func(pool.Handle) ([3]numeric.Fixed, bool)
+	lineAllowed       func(pool.Handle) bool
 }
 
 // streamTimer uses the host's existing presentation deadline convention. Slots
@@ -125,8 +128,14 @@ func (a *Service) installPlayback() {
 	if a == nil || a.Queue == nil || a.playbackInstalled {
 		return
 	}
-	a.Queue.OnPlay(func(alias string, _ Slot, _ pool.Handle) {
+	a.Queue.OnPlay(func(alias string, _ Slot, unit pool.Handle) {
 		if a == nil || alias == "" {
+			return
+		}
+		// A voice line belongs to the seat commanding its unit. A playback
+		// drawing another commander must not hear the recorded seat's
+		// acknowledgements, builds or reclaims [03 §8.3].
+		if a.lineAllowed != nil && unit != 0 && !a.lineAllowed(unit) {
 			return
 		}
 		// A unit voice line is the loader's mode 1 [R-AUD-01 §1]: it is read
@@ -141,6 +150,20 @@ func (a *Service) installPlayback() {
 		sample := a.loadVoiceLine(alias)
 		if sample == nil {
 			return
+		}
+		// A queued voice belongs to the unit that answered. Mixing it as an
+		// interface cue left every acknowledgement, build report and reclaim
+		// line at one loudness from any camera and audible through any seat.
+		// Place it in the world when the host can supply its unit, and let the
+		// replay seat gate judge it like any other world cue [03 §8.3].
+		if a.voicePosition != nil && unit != 0 {
+			if pos, ok := a.voicePosition(unit); ok {
+				if a.positionGate != nil && !a.positionGate(pos) {
+					return
+				}
+				playRegistered(sample, VolumeFromAttenuation(VolInView)*a.positionalGain(pos), a.positionalPan(pos))
+				return
+			}
 		}
 		// Mode-1 voices use the same base attenuation as interface cues
 		// [03 R-AUD-01 §1]; FX gain is applied once by the backend.
@@ -258,7 +281,16 @@ func (a *Service) DrainEvents(committedTick uint32, events []framepkg.EventView)
 			}
 			if ev.AudioAudible {
 				if ev.AudioPositional {
-					a.playStaticPositional(ev.Sound, [3]numeric.Fixed{ev.X, ev.Y, ev.Z}, ev.AudioAnonymous)
+					pos := [3]numeric.Fixed{ev.X, ev.Y, ev.Z}
+					// A recorded event carries the audience verdict of the seat
+					// that recorded it. Replaying the file as another commander
+					// must re-judge it against the seat the player is looking
+					// through, or the previous seat's acknowledgements, builds
+					// and reclaims stay audible from the new one [03 §8.3].
+					if a.positionGate != nil && !a.positionGate(pos) {
+						continue
+					}
+					a.playStaticPositional(ev.Sound, pos, ev.AudioAnonymous)
 				} else {
 					// Trigger celebration is a published by-name cue [08 R-TRIG-01 §8].
 					a.PlayUICue(ev.Sound)
@@ -278,6 +310,69 @@ func (a *Service) Frame() uint32 {
 		return 0
 	}
 	return a.frame
+}
+
+// SetVoicePosition supplies the world position of the unit a queued voice
+// belongs to. Without it a voice line is mixed like an interface cue, which
+// hides its distance and its seat from the player [03 R-AUD-01 §1][03 §8.3].
+func (a *Service) SetVoicePosition(fn func(pool.Handle) ([3]numeric.Fixed, bool)) {
+	if a != nil {
+		a.voicePosition = fn
+		if a.Queue != nil {
+			a.Queue.SetPositionHooks(a.voicePosition, a.positionGate)
+		}
+	}
+}
+
+// SetLineFilter installs the seat filter for queued unit lines: a line whose
+// unit belongs to a seat the picture is not drawing is neither played nor
+// printed. Chat announcements do not pass through the queue [03 §8.3].
+func (a *Service) SetLineFilter(fn func(pool.Handle) bool) {
+	if a != nil {
+		a.lineAllowed = fn
+		if a.Queue != nil {
+			a.Queue.SetLineFilter(fn)
+		}
+	}
+}
+
+// positionalGain is the distance factor a world position contributes under the
+// retained viewport, matching the 3-D cue branch. Mono keeps its base level.
+func (a *Service) positionalGain(pos [3]numeric.Fixed) float64 {
+	if a == nil {
+		return 1
+	}
+	v := a.viewport
+	if v.SoundMode == SoundMode3D {
+		return DistanceGain(ComputePan(pos, v), v)
+	}
+	return 1
+}
+
+// positionalPan is the stereo placement for a world position, zero unless the
+// 3-D placement policy owns this viewport.
+func (a *Service) positionalPan(pos [3]numeric.Fixed) float64 {
+	if a == nil {
+		return 0
+	}
+	v := a.viewport
+	if v.SoundMode != SoundMode3D || v.Width == 0 {
+		return 0
+	}
+	return PanFloat(ComputePan(pos, v), v)
+}
+
+// SetPositionGate installs a presentation-side audience filter consulted before
+// a committed positional event is played. Replay binds it to the session's
+// current viewing seat so a recorded event cannot outlive the seat that heard
+// it when the player switches sides [03 §8.3]. Presentation-only [I6].
+func (a *Service) SetPositionGate(fn func([3]numeric.Fixed) bool) {
+	if a != nil {
+		a.positionGate = fn
+		if a.Queue != nil {
+			a.Queue.SetPositionHooks(a.voicePosition, a.positionGate)
+		}
+	}
 }
 
 // SetViewport records the presentation viewport positional cues are attenuated

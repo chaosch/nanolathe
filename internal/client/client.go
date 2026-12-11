@@ -571,6 +571,9 @@ type Client struct {
 	messages          frame.MessageRing
 	messageLines      []frame.MessageLine // MessageLines' storage, reused per draw
 	messageEventsTick uint32
+	// seatMessagesOnly drops speaker-less system lines from a playback drawing
+	// one commander: only chat and attributed lines print there [07 R-HUD-03 §14].
+	seatMessagesOnly bool
 	// captionsDeferred holds the captions the audio queue resolves while a
 	// batch runs on the simulation goroutine; DeferCaptions(false) appends
 	// them to the ring in order at the join (§13.13).

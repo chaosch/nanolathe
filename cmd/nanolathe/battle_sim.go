@@ -220,6 +220,13 @@ func (b *battleSession) bindPresentationAudio(cl *client.Client) {
 		cl.SetSnapshot(b.sess.Snapshot)
 		if b.sess.Audio != nil {
 			cl.SetAudioService(b.sess.Audio)
+			// A replay must judge each recorded positional cue against the seat
+			// currently being watched, not the seat that recorded the file: the
+			// other side's acknowledgements, builds and reclaims would otherwise
+			// stay audible after the player switches view [03 §8.3].
+			if b.playback != nil {
+				b.sess.Audio.SetPositionGate(b.sess.AudibleAtPresentation)
+			}
 		}
 	}
 	if b.cam != nil {

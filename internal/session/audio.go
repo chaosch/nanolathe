@@ -193,6 +193,34 @@ func (s *Session) IsAudibleAt(pos [3]numeric.Fixed) bool {
 	return s.Vis.AudiblePoint(visibility.PlayerID(local), pos[0], pos[1], pos[2])
 }
 
+// AudibleAtPresentation is the replay audience gate: it answers for the seat
+// the picture is currently drawn for, not the seat the file was recorded by.
+// A playback that draws another commander must not keep hearing the recorded
+// seat's acknowledgements, builds and reclaims, so this reads the same
+// perspective the unit channel publishes through. Revealing the whole map
+// admits everything, as a revealed picture shows every source [03 §8.3].
+func (s *Session) AudibleAtPresentation(pos [3]numeric.Fixed) bool {
+	if s == nil || s.Vis == nil {
+		return false
+	}
+	viewer, reveal := s.publicationPerspective()
+	if reveal {
+		return true
+	}
+	return s.Vis.AudiblePoint(visibility.PlayerID(viewer), pos[0], pos[1], pos[2])
+}
+
+// AudibleSeat is the seat whose picture the presentation currently draws: the
+// overridden playback viewer when one is set, otherwise the simulation's
+// viewing owner. Unit lines and their captions follow this seat.
+func (s *Session) AudibleSeat() uint8 {
+	if s == nil {
+		return 0
+	}
+	viewer, _ := s.publicationPerspective()
+	return viewer
+}
+
 // PositionalPan returns the retail viewport-relative pan for a world pos
 // [03 §8.3] when stereo capable: dx = px - ((w/2)<<4) - left and dy = top +
 // ((h/2)<<4) + (py>>1) - pz with half-height shear. Presentation-only [I4].
