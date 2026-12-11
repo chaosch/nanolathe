@@ -58,13 +58,15 @@ const (
 	inkGatherMinReach = 96.0
 	// inkGatherSpacing is the slice of a round between neighbouring triangles.
 	inkGatherSpacing = 0.15
-	// inkArrowStep, inkArrowTail and inkArrowHalf shape the wedge: tail blocks
-	// four pixels apart, inkArrowTail of them, half a pixel of half-width per
-	// tail pixel. That is a 16 by 6 pixel dart, slender enough to read as a
-	// heading.
-	inkArrowStep = 4
-	inkArrowTail = 4
-	inkArrowHalf = 1
+	// inkArrowLength and inkArrowWidth size the wedge: a solid dart 32 pixels
+	// long and 16 across its tail, twice as long as it is wide. The earlier
+	// six-pixel shapes read as tacks rather than as a dart flying in.
+	inkArrowLength = 32
+	inkArrowWidth  = 16
+	// inkArrowMinScale is how small a wedge shrinks by the time it reaches the
+	// spot. A dart the same size all the way in reads flat; shrinking it as it
+	// closes makes the trains look like they are coming from far away.
+	inkArrowMinScale = 0.3
 	// inkLingerTicks is how long the bracket keeps blinking after its cue
 	// ends, before the warning leaves the radar altogether: ten seconds at the
 	// 30 Hz command clock, long enough to look at after the cue has passed.
@@ -743,7 +745,9 @@ func drawInkGather(c *client.Client, tx, ty int32, screenW, screenH int32, age u
 			}
 			// The apex points at the spot, so the wedge reads as flying in
 			// rather than away: the bearing is reversed here, not in inkArrow.
-			inkArrow(c, float64(tx)+ux*r, float64(ty)+uy*r, -ux, -uy, inkArrowTail, colour)
+			// It shrinks as it closes, so the far ones are the big ones.
+			scale := inkArrowMinScale + (1-inkArrowMinScale)*(r/reach)
+			inkArrow(c, float64(tx)+ux*r, float64(ty)+uy*r, -ux, -uy, scale, colour)
 		}
 	}
 }
@@ -769,19 +773,31 @@ func inkScreenReach(x, y, ux, uy float64, playW, playH int32) float64 {
 	return reach
 }
 
-// inkArrow is a small solid wedge whose apex sits at (x, y) and points along
-// (ux, uy), with its tail trailing the other way. It is deliberately slender —
-// four pixels of length for every pixel of half-width — because a squat
-// triangle at this size reads as a blob rather than as a direction.
-func inkArrow(c *client.Client, x, y float64, ux, uy float64, size int, colour byte) {
+// inkArrow is a solid wedge: its apex sits at (x, y) and points along (ux, uy),
+// the tail widening behind it to inkArrowWidth. Rows run two pixels apart along
+// the bearing with the half-width growing linearly, which is the plain isosceles
+// dart the brief sketched — long, narrow, and wide enough to be seen crossing a
+// whole screen.
+func inkArrow(c *client.Client, x, y float64, ux, uy float64, scale float64, colour byte) {
 	nx, ny := -uy, ux
-	for i := 0; i <= size; i++ {
-		bx := x - ux*float64(i*inkArrowStep)
-		by := y - uy*float64(i*inkArrowStep)
-		half := i * inkArrowHalf / inkArrowStep
-		for k := -half; k <= half; k++ {
-			px := bx + nx*float64(k*2)
-			py := by + ny*float64(k*2)
+	if scale > 1 {
+		scale = 1
+	} else if scale < inkArrowMinScale {
+		scale = inkArrowMinScale
+	}
+	reach := float64(inkArrowLength) * scale
+	half := float64(inkArrowWidth) * scale / 2
+	for back := 0.0; back <= reach; back += 2 {
+		span := half * back / reach
+		bx := x - ux*back
+		by := y - uy*back
+		if span < 1 {
+			c.UIFillRect(int(bx)-1, int(by)-1, 2, 2, colour)
+			continue
+		}
+		for k := -span; k <= span; k += 2 {
+			px := bx + nx*k
+			py := by + ny*k
 			c.UIFillRect(int(px)-1, int(py)-1, 2, 2, colour)
 		}
 	}
