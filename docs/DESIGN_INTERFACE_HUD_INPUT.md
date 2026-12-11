@@ -6603,19 +6603,31 @@ box-selecting to add.
 the same presentation table as the allied bars, and they draw over the composed
 world, hence over every fog state. A stroke is a smooth thick line of
 `mapInkWidth` pixels and a dot is a filled disc of twice that width; neither is
-a block brush. Marks never expire; the layer keeps the most recent 512,
+a block brush. Every mark is ringed in one pixel of black — the stroke pass runs
+two pixels wider first, the dot is drawn as a disc two pixels wider first — so
+the seat colour reads on grass, rock and metal alike instead of dissolving into
+the terrain. Marks never expire; the layer keeps the most recent 512,
 annotation and label alike, and the oldest whole mark goes.
 
 **Labels.** The label's editor is the chat line the shell already has, so the
 platform IME attaches to it and a seat can type its own script; nothing about
-the label reaches the chat log. The line and the label are drawn on the same
-smallest in-game face, the line's caret spanning that face's height, so what is
-typed is the size of what lands. The label takes the seat's player colour by
-filling each run of opaque texels rather than blitting the frame, whose pixels
-are palette indices. A label is one byte string of at most 96 bytes, cut on a
-rune boundary, and it sits on the ground plane like a stroke. Escape or a right
-press closes the line and puts nothing down; with no chat window in the GUI set
-the chord falls back to the dot immediately.
+the label reaches the chat log. Text is drawn on the in-game index face `tiny`,
+the only face whose texels are a plain coverage mask — a texel is ink or
+nothing — which is what lets a label carry the seat colour. The pre-rendered
+faces (`small`, `normal`) bake their own grey levels and cannot be tinted at
+all. A ground label is that mask at twice the face size, filled with the
+drawing seat's colour and ringed in one destination pixel of black: the whole
+line is stamped one pixel up, down, left and right in black before the coloured
+pass, so a glyph's ring never eats the ink of the glyph beside it. The label
+keeps the anchor dot the chord used to drop, and the text sits to the right of
+that dot, vertically centred on it, so a long line never hides the point it
+marks. The typed line uses the same face, colour and ring — darkened to a single
+scale step only when the chat row is too short to hold the full size — and the
+caret spans that line's height, so what is typed is what lands. A label is one
+byte string of at most 96 bytes, cut on a rune boundary, and it sits on the
+ground plane like a stroke. Escape or a right press closes the line and puts
+nothing down; with no chat window in the GUI set the chord falls back to the dot
+immediately.
 
 **Radar.** The small map never redraws the stroke path. A fresh mark is
 hunted: eight bearings each send a train of six small triangles flying in on the
@@ -6644,6 +6656,8 @@ point, the dot landing over a unit with a selection up, Shift box-select
 winning over the ink, the eraser's nearest-stroke pick at every wheel factor — it picks in the space
 the marks are projected in, not in the presented pixels, which only agreed at
 one factor, the label's editor round trip for a typed line, an empty line and a
-cancel, the label's byte limit keeping whole runes, the frame publication
+cancel, the label's byte limit keeping whole runes, the label mask being the
+face's own ink at twice the size and filled with the seat colour, the frame
+publication
 and replay round trip of strokes, labels and erasures, and the radar search,
 lock and blink windows.

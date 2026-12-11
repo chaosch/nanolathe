@@ -1,9 +1,11 @@
 package main
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
+	"github.com/nanolathe-gg/nanolathe/internal/film"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
@@ -174,5 +176,91 @@ func TestInkEraseWorksAtEveryZoom(t *testing.T) {
 		if !b.eraseInkAt(px, py) {
 			t.Fatalf("zoom %d: the eraser missed the line under (%d,%d)", z, px, py)
 		}
+	}
+}
+
+// TestInkLabelMaskIsTheFaceAtDoubleSize: a ground label is the index face's own
+// ink, blown up by the ground scale, filled with the seat colour and nothing
+// else. The mask is what makes the seat colour possible at all, so the texels
+// must be the face's and not a re-rasterized line.
+func TestInkLabelMaskIsTheFaceAtDoubleSize(t *testing.T) {
+	film.EnableCJK()
+	face := labelFace()
+	if face == nil {
+		t.Fatal("no label face")
+	}
+	g, _ := face.Glyph('A')
+	if g == nil || g.W <= 0 || len(g.Levels) == 0 {
+		t.Fatal("the label face has no A")
+	}
+	const seat = byte(12)
+	entry, ok := labelGlyphAt(face, 'A', seat, inkLabelScale)
+	if !ok {
+		t.Fatal("no tinted glyph")
+	}
+	if got, want := int(entry.frame.Width), g.W*inkLabelScale; got != want {
+		t.Fatalf("glyph is %d wide, want %d", got, want)
+	}
+	if got, want := int(entry.frame.Height), g.H*inkLabelScale; got != want {
+		t.Fatalf("glyph is %d tall, want %d", got, want)
+	}
+	if got, want := entry.advance, int(math.Round(g.Advance))*inkLabelScale; got != want {
+		t.Fatalf("advance %d, want %d", got, want)
+	}
+	// One face texel becomes an inkLabelScale square of the seat colour; no
+	// other texel carries anything.
+	ink := 0
+	src := g.Levels[0]
+	for ty := 0; ty < g.H; ty++ {
+		for tx := 0; tx < g.W; tx++ {
+			if src.GrayAt(tx+2, ty+2).Y != 0 {
+				ink++
+			}
+		}
+	}
+	opaque := 0
+	for i, px := range entry.frame.Pixels {
+		if entry.frame.Transparent[i] {
+			if px != 0 {
+				t.Fatalf("texel %d is transparent but carries %d", i, px)
+			}
+			continue
+		}
+		opaque++
+		if px != seat {
+			t.Fatalf("texel %d carries %d, want the seat colour %d", i, px, seat)
+		}
+	}
+	if want := ink * inkLabelScale * inkLabelScale; opaque != want {
+		t.Fatalf("%d opaque texels, want %d", opaque, want)
+	}
+	ring, ok := labelGlyphAt(face, 'A', inkOutlineColour, inkLabelScale)
+	if !ok {
+		t.Fatal("no outline glyph")
+	}
+	if ring.frame.Width != entry.frame.Width || ring.frame.Height != entry.frame.Height {
+		t.Fatal("the outline glyph is not the same shape as the fill")
+	}
+	for i := range ring.frame.Pixels {
+		if ring.frame.Transparent[i] {
+			continue
+		}
+		if ring.frame.Pixels[i] != inkOutlineColour {
+			t.Fatalf("outline texel %d carries %d", i, ring.frame.Pixels[i])
+		}
+	}
+}
+
+// TestInkLabelMeasureDoubles: the caret, the scroll position and the text box
+// all measure the line at the scale it is drawn, so the typed line and the
+// ground label stay the same width.
+func TestInkLabelMeasureDoubles(t *testing.T) {
+	film.EnableCJK()
+	single := labelTextWidthAt("RUSH 中路", 1)
+	if got, want := labelTextWidth("RUSH 中路"), single*inkLabelScale; got != want {
+		t.Fatalf("ground width %d, want %d", got, want)
+	}
+	if got, want := labelTextHeight(), labelTextHeightAt(1)*inkLabelScale; got != want {
+		t.Fatalf("ground height %d, want %d", got, want)
 	}
 }

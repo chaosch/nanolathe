@@ -65,6 +65,11 @@ type retailBattleHUD struct {
 	talkWin     *gui.Window
 	talkPanel   *ui.Panel
 	talkBuilt   bool
+	// inkLabelLine marks the chat line as a map label editor rather than a chat
+	// message, and inkLabelColour is the seat colour that line previews in — the
+	// same colour the label lands in.
+	inkLabelLine   bool
+	inkLabelColour byte
 	exitWin     *gui.Window
 	confirmWin  *gui.Window
 	restartWin  *gui.Window

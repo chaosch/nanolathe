@@ -93,6 +93,7 @@ func (b *battleSession) closeTalk() {
 	b.hud.talkPanel.SetText("TALK", "")
 	b.hud.talkPanel.ResetPress()
 	b.chat.active, b.chat.inkText = false, false
+	b.hud.inkLabelLine = false
 	b.chat.resetHistoryRecall()
 	b.developer.quickkeysDisabled = false
 }

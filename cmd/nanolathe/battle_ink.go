@@ -88,6 +88,15 @@ const (
 	// hudAlertLogicalColour is the warning sweep's logical palette entry: the
 	// GUI red the chrome already maps through the loaded palette.
 	hudAlertLogicalColour byte = 15
+	// inkOutlineColour is the palette entry the face generator writes for black
+	// ink, so an outline drawn here matches an authored one. Every annotation —
+	// stroke, dot and label — is ringed with it so the seat colour reads on any
+	// terrain instead of dissolving into it.
+	inkOutlineColour byte = 79
+	// inkTextGap is how far a label's first glyph sits from the dot that marks
+	// its point. The dot is two stroke widths across, so the gap clears its ring
+	// and the glyph's own ring with room to spare.
+	inkTextGap = 6
 )
 
 // battleInk is the open drawing gesture. No other consumer sees a frame of it:
@@ -338,6 +347,10 @@ func (b *battleSession) beginInkLine(cl *client.Client, point session.CommandPoi
 	b.chat.active, b.chat.ownsFrame = true, true
 	b.chat.inkText, b.chat.inkPoint = true, point
 	b.chat.resetHistoryRecall()
+	// The line previews in the colour the label will land in: the same seat
+	// colour the picture resolves from the frame's logo byte.
+	cur, _ := b.currentSnapshot()
+	b.hud.inkLabelLine, b.hud.inkLabelColour = true, b.inkColour(b.sess.LocalOwner, cur)
 	if b.dragScrollActive {
 		b.endDragScroll(cl)
 	}
@@ -697,8 +710,11 @@ func (b *battleSession) drawInkGesture(c *client.Client, cur *frame.Frame) {
 
 // drawStroke paints one annotation in the given colour: the dot as a filled
 // disc twice the stroke width, everything else as a thick line of that width.
+// Every shape is ringed first and filled second, so the black outline of one
+// segment never cuts into the fill of the segment it meets.
 func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour byte) {
 	width := b.inkWidth()
+	screenW, screenH := c.Size()
 	if s.Mode == session.InkText {
 		// A label keeps the dot the chord used to drop: the dot marks the point
 		// the line belongs to and the line sits beside it, so a long line never
@@ -714,15 +730,29 @@ func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour b
 	if s.Mode == session.InkDot {
 		for _, p := range s.Points {
 			x, y := b.inkScreen(p.X, p.Y, p.Z)
-			inkDisc(c, x, y, width*2, colour)
+			b.drawDot(c, x, y, colour)
 		}
 		return
 	}
-	for _, seg := range inkSegments(s) {
+	segments := inkSegments(s)
+	for _, seg := range segments {
 		x0, y0 := b.inkScreen(seg[0].X, seg[0].Y, seg[0].Z)
 		x1, y1 := b.inkScreen(seg[1].X, seg[1].Y, seg[1].Z)
-		inkThickLine(c, x0, y0, x1, y1, width, colour)
+		inkThickLine(c, x0, y0, x1, y1, b.inkWidth()+2, inkOutlineColour)
 	}
+	for _, seg := range segments {
+		x0, y0 := b.inkScreen(seg[0].X, seg[0].Y, seg[0].Z)
+		x1, y1 := b.inkScreen(seg[1].X, seg[1].Y, seg[1].Z)
+		inkThickLine(c, x0, y0, x1, y1, b.inkWidth(), colour)
+	}
+}
+
+// drawDot paints the anchor dot of a stroke or a label in the seat colour over a
+// black disc, so the two read as one mark with a one-pixel ring.
+func (b *battleSession) drawDot(c *client.Client, x, y int32, colour byte) {
+	d := b.inkWidth() * 2
+	inkDisc(c, x, y, d+2, inkOutlineColour)
+	inkDisc(c, x, y, d, colour)
 }
 
 // inkDisc fills a circle of diameter d centred on (cx, cy) with one rectangle

@@ -276,13 +276,23 @@ func (h *retailBattleHUD) drawGUIWindowState(c *client.Client, window *gui.Windo
 			line := metric
 			if window == h.talkWin {
 				// The chat line uses the label face, and so does the label it
-				// puts on the ground, so what is typed matches what lands.
-				// The caret spans that line rather than the GAF face's.
-				measure, line = labelTextWidth, labelTextHeight()
+				// puts on the ground, so what is typed matches what lands. The
+				// face is an index mask, so it is filled with the seat colour and
+				// ringed in black exactly as the ground label is; the scale drops
+				// only as far as the row forces it, so a short chat row still
+				// fits the line it types.
+				scale := inkLabelScale
+				for scale > 1 && labelTextHeightAt(scale) > int(r.H) {
+					scale--
+				}
+				ink := h.inkLabelColour
+				if !h.inkLabelLine {
+					ink = color
+				}
+				measure = func(s string) int { return labelTextWidthAt(s, scale) }
+				line = labelTextHeightAt(scale)
 				paint = func(text string, x, y, width int) {
-					drawLabelText(c, text, x, y, color, func(px, py, pw, ph int, fill byte) {
-						clipFill(c, px, py, pw, ph, fill, clip)
-					})
+					drawLabelTextAt(c, text, x, y, ink, scale, int(clip.X), int(clip.Y), int(clip.W), int(clip.H))
 				}
 			}
 			drawTextEditorState(c, panel, i, gad, r, text, measure, line, 0, h.guiColor(9),
