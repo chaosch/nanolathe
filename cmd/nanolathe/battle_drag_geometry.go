@@ -17,8 +17,10 @@ const dragBuildSiteLimit = 1024
 
 // dragBuildCells starts at the press anchor and stops before a step would
 // pass the release anchor. gapX and gapZ are empty cells kept between
-// neighbouring sites; both zero leaves footprints touching. Grid rows walk
-// X first, then Z, in drag order.
+// neighbouring sites; both zero leaves footprints touching. A grid is walked
+// along its longer side, boustrophedon: the builder finishes a line and starts
+// the next one from the end it just reached, so it never crosses the grid to
+// come back.
 func dragBuildCells(start, end dragPoint, footX, footZ, gapX, gapZ int32, grid bool) []dragPoint {
 	if footX <= 0 || footZ <= 0 || gapX < 0 || gapZ < 0 {
 		return nil
@@ -32,8 +34,26 @@ func dragBuildCells(start, end dragPoint, footX, footZ, gapX, gapZ int32, grid b
 		cols, rows := ax/fx+1, az/fz+1
 		capacity := min(min(cols, dragBuildSiteLimit)*min(rows, dragBuildSiteLimit), dragBuildSiteLimit)
 		points := make([]dragPoint, 0, capacity)
-		for row := int64(0); row < rows && len(points) < dragBuildSiteLimit; row++ {
-			for col := int64(0); col < cols && len(points) < dragBuildSiteLimit; col++ {
+		// Walk the longer side: a drag wider than it is tall is built row by
+		// row, a taller one column by column, so the builder spends its time
+		// on the long lines and changes course only at their ends.
+		lines, per, alongX := rows, cols, true
+		if rows > cols {
+			lines, per, alongX = cols, rows, false
+		}
+		for line := int64(0); line < lines && len(points) < dragBuildSiteLimit; line++ {
+			// Serpentine: odd lines are emitted backwards, so each one begins
+			// where the previous one stopped.
+			reverse := line%2 == 1
+			for i := int64(0); i < per && len(points) < dragBuildSiteLimit; i++ {
+				at := i
+				if reverse {
+					at = per - 1 - i
+				}
+				col, row := at, line
+				if !alongX {
+					col, row = line, at
+				}
 				points = append(points, dragPoint{
 					x: int32(int64(start.x) + dragSigned(col*fx, dx)),
 					z: int32(int64(start.z) + dragSigned(row*fz, dz)),

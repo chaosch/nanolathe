@@ -25,8 +25,10 @@ func TestDragBuildFootprintSpacing(t *testing.T) {
 		{"normalized X dominates", dragPoint{}, dragPoint{6, 8}, dragPoint{2, 4}, false, []dragPoint{{0, 0}, {2, 3}, {4, 5}, {6, 8}}},
 		{"half toward end", dragPoint{2, 3}, dragPoint{6, 4}, dragPoint{2, 2}, false, []dragPoint{{2, 3}, {4, 4}, {6, 4}}},
 		{"reverse half toward end", dragPoint{6, 4}, dragPoint{2, 3}, dragPoint{2, 2}, false, []dragPoint{{6, 4}, {4, 3}, {2, 3}}},
-		{"grid row order", dragPoint{1, 2}, dragPoint{6, 6}, dragPoint{2, 3}, true, []dragPoint{{1, 2}, {3, 2}, {5, 2}, {1, 5}, {3, 5}, {5, 5}}},
-		{"reverse grid row order", dragPoint{6, 6}, dragPoint{1, 2}, dragPoint{2, 3}, true, []dragPoint{{6, 6}, {4, 6}, {2, 6}, {6, 3}, {4, 3}, {2, 3}}},
+		{"grid snakes back", dragPoint{1, 2}, dragPoint{6, 6}, dragPoint{2, 3}, true, []dragPoint{{1, 2}, {3, 2}, {5, 2}, {5, 5}, {3, 5}, {1, 5}}},
+		{"reverse grid snakes back", dragPoint{6, 6}, dragPoint{1, 2}, dragPoint{2, 3}, true, []dragPoint{{6, 6}, {4, 6}, {2, 6}, {2, 3}, {4, 3}, {6, 3}}},
+		{"grid walks the tall side", dragPoint{0, 0}, dragPoint{2, 6}, dragPoint{2, 2}, true, []dragPoint{{0, 0}, {0, 2}, {0, 4}, {0, 6}, {2, 6}, {2, 4}, {2, 2}, {2, 0}}},
+		{"grid three rows turn twice", dragPoint{0, 0}, dragPoint{8, 4}, dragPoint{2, 2}, true, []dragPoint{{0, 0}, {2, 0}, {4, 0}, {6, 0}, {8, 0}, {8, 2}, {6, 2}, {4, 2}, {2, 2}, {0, 2}, {0, 4}, {2, 4}, {4, 4}, {6, 4}, {8, 4}}},
 		{"zero footprint rejected", dragPoint{}, dragPoint{8, 8}, dragPoint{0, 2}, false, nil},
 		{"negative footprint rejected", dragPoint{}, dragPoint{8, 8}, dragPoint{2, -1}, true, nil},
 	}
@@ -49,7 +51,7 @@ func TestDragBuildGapSpacing(t *testing.T) {
 		t.Fatalf("row with gap = %v, want %v", got, want)
 	}
 	got = dragBuildCells(dragPoint{0, 0}, dragPoint{5, 5}, 2, 2, 1, 1, true)
-	want = []dragPoint{{0, 0}, {3, 0}, {0, 3}, {3, 3}}
+	want = []dragPoint{{0, 0}, {3, 0}, {3, 3}, {0, 3}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("grid with gap = %v, want %v", got, want)
 	}
