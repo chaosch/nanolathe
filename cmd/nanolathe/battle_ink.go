@@ -15,6 +15,7 @@ package main
 // world; the radar draws no path at all, only its search and its lock.
 
 import (
+	"log"
 	"math"
 	"unicode/utf8"
 

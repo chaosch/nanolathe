@@ -265,15 +265,29 @@ func (h *retailBattleHUD) drawGUIWindowState(c *client.Client, window *gui.Windo
 					return retailGAFTextWidth(h.modalFont, s)
 				}
 				return client.MeasureText(fallback, s)
-			}, metric, 0, h.guiColor(9),
+			}
+			paint := func(text string, x, y, width int) {
+				if h.modalFont != nil {
+					drawRetailGAFTextClipped(c, h.modalFont, text, x, y, width, int(clip.X), int(clip.Y), int(clip.W), int(clip.H))
+				} else {
+					c.UITextWidthClipped(fallback, text, x, y, width, color, int(clip.X), int(clip.Y), int(clip.W), int(clip.H))
+				}
+			}
+			line := metric
+			if window == h.talkWin {
+				// The chat line uses the label face, and so does the label it
+				// puts on the ground, so what is typed matches what lands.
+				// The caret spans that line rather than the GAF face's.
+				measure, line = labelTextWidth, labelTextHeight()
+				paint = func(text string, x, y, width int) {
+					drawLabelText(c, text, x, y, color, func(px, py, pw, ph int, fill byte) {
+						clipFill(c, px, py, pw, ph, fill, clip)
+					})
+				}
+			}
+			drawTextEditorState(c, panel, i, gad, r, text, measure, line, 0, h.guiColor(9),
 				func(x, y, w, height int, fill byte) { clipFill(c, x, y, w, height, fill, clip) },
-				func(text string, x, y, width int) {
-					if h.modalFont != nil {
-						drawRetailGAFTextClipped(c, h.modalFont, text, x, y, width, int(clip.X), int(clip.Y), int(clip.W), int(clip.H))
-					} else {
-						c.UITextWidthClipped(fallback, text, x, y, width, color, int(clip.X), int(clip.Y), int(clip.W), int(clip.H))
-					}
-				})
+				paint)
 			continue
 		}
 		flash := uint16(0)
