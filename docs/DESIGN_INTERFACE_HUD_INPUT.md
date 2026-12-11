@@ -6577,7 +6577,9 @@ dots, mod layers and settings Apply.
 the battlefield that every ally sees: Ctrl draws freehand, Alt an
 axis-aligned rectangle, Shift a straight line and Ctrl+Alt a circle, while
 Ctrl+double-click drops a solid dot. The right button rubs out the stroke
-under the pointer. Marks are an alliance aid, not a tactical order: they
+under the pointer, and Shift+right-click does the same while a selection is
+held, where the bare button belongs to the selection. Marks are an alliance
+aid, not a tactical order: they
 never move a unit, reveal terrain, block picking or alter the simulation.
 
 **Settings.** The whole gesture hangs off one Controls switch, `mapInk`, on by
@@ -6619,6 +6621,8 @@ on every seat. A replay therefore shows the same marks, the same erasures and
 the same radar locks as the battle did.
 
 **Verification.** Lock the chord table, the setting on/off and width bounds,
+Shift+right-click erasing through a held selection while the bare button does
+not, the search reaching the edge of the play area,
 the pointer-to-ground projection at 1x, 2x and 0.5x including a raised terrain
 point, the dot landing over a unit with a selection up, Shift box-select
 winning over the ink, the eraser's nearest-stroke pick, the frame publication

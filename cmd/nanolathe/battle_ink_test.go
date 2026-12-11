@@ -1,9 +1,11 @@
 package main
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
+	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
@@ -306,5 +308,82 @@ func TestInkScreenIgnoresStoredHeight(t *testing.T) {
 	highX, highY := b.inkScreen(20<<16, 8<<16, 10<<16)
 	if flatX != highX || flatY != highY {
 		t.Fatalf("height moved the mark: flat (%d,%d), high (%d,%d)", flatX, flatY, highX, highY)
+	}
+}
+
+// TestInkGatherCrossesTheBattlefield: the warning trains start at the edge of
+// the play area, so a spot in a radar corner still gets trains from far across
+// the game view, while the bearings that leave the corner at once are dropped.
+func TestInkGatherCrossesTheBattlefield(t *testing.T) {
+	const w, h = int32(1280), int32(720)
+	// A spot in the bottom-right corner, where the radar sits.
+	x, y := 1180.0, 640.0
+	if got := inkScreenReach(x, y, -1, 0, w, h); got != x {
+		t.Fatalf("bearing to the left reached %v, want %v", got, x)
+	}
+	if got := inkScreenReach(x, y, 0, -1, w, h); got != y {
+		t.Fatalf("bearing up reached %v, want %v", got, y)
+	}
+	// A diagonal bearing stops at whichever wall it meets first: the bottom
+	// wall here, 800 pixels out, not the right one at 1966.
+	if got := inkScreenReach(x, y, -0.6, -0.8, w, h); math.Abs(got-800) > 1 {
+		t.Fatalf("diagonal reached %v, want 800", got)
+	}
+	// Hard against the corner the outward bearings leave at once, and
+	// inkGatherMinReach drops them.
+	if got := inkScreenReach(1270, 700, 1, 0, w, h); got >= inkGatherMinReach {
+		t.Fatalf("bearing out of the corner reached %v, want under %v", got, inkGatherMinReach)
+	}
+}
+
+// TestShiftRightClickErases: Shift+right-click is the eraser that works while a
+// selection is held, where a bare right-click is still the selection's own
+// gesture (interface §3.19).
+func TestShiftRightClickErases(t *testing.T) {
+	// A bare right-click with a selection is the selection's, not the eraser's.
+	b, cl, _, _ := resourceFixture(t, false)
+	if !b.hasSelection() {
+		t.Fatal("fixture no longer starts with a selection; the test covers that case")
+	}
+	x, y := int32(320), int32(260)
+	dropDot := func(b *battleSession, cl *client.Client) {
+		in := input.NewState()
+		in.Mouse.SetPosition(float32(x), float32(y))
+		in.Kbd.SetKey(input.KeyCtrl, true)
+		in.Kbd.ResetEdges()
+		if !in.EnqueuePointer(input.PointerEvent{
+			Kind: input.LeftDoubleClick, X: x, Y: y,
+			Modifiers: input.Modifiers{Ctrl: true}, Buttons: input.MouseButtons{Left: true}, Timestamp: 7,
+		}) || !in.PublishPointer() {
+			t.Fatal("publish the double-click record")
+		}
+		b.handleInput(in, cl)
+		b.sess.Step(b.sess.Clock.ScaledAnchor + 1)
+	}
+	dropDot(b, cl)
+	f, ok := b.currentSnapshot()
+	if !ok || len(f.Ink) == 0 {
+		t.Fatal("the dot did not reach the frame")
+	}
+	dragInput(b, cl, x, y, input.MouseButtonRight, "press", input.Modifiers{})
+	if got := pendingInkErase(b.sess); len(got) != 0 {
+		t.Fatalf("bare right-click queued %d erases, want none", len(got))
+	}
+
+	// Shift+right-click erases it even though the selection is still held.
+	want := f.Ink[0]
+	dragInput(b, cl, x, y, input.MouseButtonRight, "press", input.Modifiers{Shift: true})
+	got := pendingInkErase(b.sess)
+	if len(got) != 1 {
+		t.Fatalf("queued %d erases, want one", len(got))
+	}
+	if got[0].Owner != want.Owner || got[0].ID != want.ID {
+		t.Fatalf("erase names (%d,%d), want the dot (%d,%d)", got[0].Owner, got[0].ID, want.Owner, want.ID)
+	}
+	dragInput(b, cl, x, y, input.MouseButtonRight, "release", input.Modifiers{Shift: true})
+	// A click that misses every stroke draws nothing and erases nothing.
+	dragInput(b, cl, 5, 5, input.MouseButtonRight, "press", input.Modifiers{Shift: true})
+	if got := pendingInkErase(b.sess); len(got) != 1 {
+		t.Fatalf("a missing click queued %d erases, want the one already made", len(got))
 	}
 }

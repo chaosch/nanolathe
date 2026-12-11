@@ -47,12 +47,27 @@ const (
 	inkLockNear     = 4
 	// inkGatherDirs and inkGatherArrows shape the search itself: eight
 	// bearings, each carrying a short train of little triangles that fly in on
-	// the spot from across the whole radar.
-	inkGatherDirs   = 8
-	inkGatherArrows = 3
-	// inkLingerTicks is how long a settled bracket holds after its blink
-	// ends, before the warning leaves the radar altogether.
-	inkLingerTicks = 90
+	// the spot from the edge of the battlefield.
+	inkGatherDirs = 8
+	// Six triangles per bearing: three left the sweep looking like scattered
+	// specks once it crossed the whole screen.
+	inkGatherArrows = 6
+	// inkGatherMinReach drops the bearings that leave the screen almost at once;
+	// they would flash on the spot instead of crossing the view.
+	inkGatherMinReach = 96.0
+	// inkGatherSpacing is the slice of a round between neighbouring triangles.
+	inkGatherSpacing = 0.15
+	// inkArrowStep, inkArrowTail and inkArrowHalf shape the wedge: tail blocks
+	// four pixels apart, inkArrowTail of them, half a pixel of half-width per
+	// tail pixel. That is a 16 by 6 pixel dart, slender enough to read as a
+	// heading.
+	inkArrowStep = 4
+	inkArrowTail = 4
+	inkArrowHalf = 1
+	// inkLingerTicks is how long the bracket keeps blinking after its cue
+	// ends, before the warning leaves the radar altogether: ten seconds at the
+	// 30 Hz command clock, long enough to look at after the cue has passed.
+	inkLingerTicks = 300
 	// inkCircleChords is how many chords a drawn circle uses.
 	inkCircleChords = 48
 	// inkChimeAlias is the interface cue the radar lock plays: the retail
@@ -128,6 +143,15 @@ func (b *battleSession) serviceInk(in *input.State, mouse input.MouseState) bool
 			if point, ok := b.inkWorldPoint(mx, my); ok {
 				b.submitInk(session.InkDot, []session.CommandPoint{point})
 			}
+			return true
+		}
+	}
+	// Shift+right-click rubs out the annotation under the pointer. It is the
+	// one eraser a held selection does not shadow, so it runs before the gate
+	// below; a click that misses every stroke is left to the game's own
+	// Shift+right command rather than swallowed.
+	if mods.Shift && m.Pressed(input.MouseButtonRight) {
+		if b.eraseInkAt(mx, my) {
 			return true
 		}
 	}
@@ -655,23 +679,28 @@ func (b *battleSession) drawInkRadar(c *client.Client, cur *frame.Frame) {
 		age := cur.Tick - stroke.Tick
 		switch {
 		case age < inkSearchTicks:
-			// Start past the far corner of the radar: the train crosses the
-			// whole surface before it lands.
-			drawInkGather(c, tx, ty, math.Hypot(float64(dstW), float64(dstH))*0.5, age, colour)
-		case age < inkSearchTicks+chime:
-			drawInkLock(c, tx, ty, age-inkSearchTicks, colour)
-		case age < inkSearchTicks+chime+inkLingerTicks:
-			// Settled and silent: the bracket holds, steady, until it goes.
-			drawInkBracket(c, tx, ty, inkLockNear, colour)
+			// The trains start at the edge of the battlefield, not at the edge
+			// of the radar box: the warning has to cross the game view to pull
+			// the eye there. The screen, not the play area, gives that edge —
+			// the play area is the map's own size in world pixels.
+			drawInkGather(c, tx, ty, viewW, viewH, age, colour)
+		default:
+			// Locked: the bracket blinks through the cue and keeps blinking
+			// until the warning leaves, so a mark cannot be missed by looking
+			// away for a second.
+			if age < inkSearchTicks+chime+inkLingerTicks {
+				drawInkLock(c, tx, ty, age-inkSearchTicks, colour)
+			}
 		}
 	}
 }
 
 // drawInkGather is the radar looking: eight bearings each send a train of
 // little triangles flying in on the spot, blinking as they travel, three
-// rounds over. The trains start outside the radar so the eye follows them
-// across the whole surface; nothing traces the bearing itself.
-func drawInkGather(c *client.Client, tx, ty int32, reach float64, age uint32, colour byte) {
+// rounds over. Every train starts where its bearing leaves the screen, so the
+// triangles sweep the whole battlefield and not just the radar box; nothing
+// traces the bearing itself.
+func drawInkGather(c *client.Client, tx, ty int32, screenW, screenH int32, age uint32, colour byte) {
 	per := uint32(inkSearchTicks / inkSearchRounds)
 	if per == 0 {
 		per = 1
@@ -680,6 +709,12 @@ func drawInkGather(c *client.Client, tx, ty int32, reach float64, age uint32, co
 	for d := 0; d < inkGatherDirs; d++ {
 		angle := 2 * math.Pi * float64(d) / float64(inkGatherDirs)
 		ux, uy := math.Cos(angle), math.Sin(angle)
+		reach := inkScreenReach(float64(tx), float64(ty), ux, uy, screenW, screenH)
+		// A bearing the radar corner leaves almost at once would only flash on
+		// the spot, which is what the brief is not about.
+		if reach < inkGatherMinReach {
+			continue
+		}
 		for j := 0; j < inkGatherArrows; j++ {
 			// Each arrow in a train trails the one ahead by a fixed slice of
 			// the round, so several are on screen at once and they arrive in
@@ -700,9 +735,32 @@ func drawInkGather(c *client.Client, tx, ty int32, reach float64, age uint32, co
 			if (age/2+uint32(d)+uint32(j))%2 == 1 {
 				continue
 			}
-			inkArrow(c, float64(tx)+ux*r, float64(ty)+uy*r, ux, uy, 1, colour)
+			// The apex points at the spot, so the wedge reads as flying in
+			// rather than away: the bearing is reversed here, not in inkArrow.
+			inkArrow(c, float64(tx)+ux*r, float64(ty)+uy*r, -ux, -uy, inkArrowTail, colour)
 		}
 	}
+}
+
+// inkScreenReach returns how far the ray leaving (x, y) along (ux, uy) runs
+// before it leaves a play area of playW by playH. Zero means it starts outside
+// or is degenerate.
+func inkScreenReach(x, y, ux, uy float64, playW, playH int32) float64 {
+	reach := math.Inf(1)
+	if ux > 0 {
+		reach = math.Min(reach, (float64(playW)-x)/ux)
+	} else if ux < 0 {
+		reach = math.Min(reach, (0-x)/ux)
+	}
+	if uy > 0 {
+		reach = math.Min(reach, (float64(playH)-y)/uy)
+	} else if uy < 0 {
+		reach = math.Min(reach, (0-y)/uy)
+	}
+	if math.IsInf(reach, 1) || reach < 0 {
+		return 0
+	}
+	return reach
 }
 
 // inkArrow is a small solid triangle whose apex points along (ux, uy): one
