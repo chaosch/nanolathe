@@ -349,6 +349,9 @@ func (h *retailBattleHUD) drawMinimap(c *client.Client, b *battleSession, cur *f
 		}
 	}
 	h.drawSurvivalMinimap(c, cur.Survival, layout, dst, playW, playH)
+	// The allied ink layer rides the radar surface, with its warning pulse
+	// over a fresh annotation (battle_ink.go).
+	b.drawInkRadar(c, cur)
 }
 
 // detailRadar returns the magnified radar service for scale, building its

@@ -86,9 +86,12 @@ var ErrSeatCommandNoWireForm = errors.New("nanolathe: seat command has no wire f
 // The command schema versions this build encodes and decodes (§7.4.1).
 // netproto.CommandSchemaVersion is the newest and the one this build speaks.
 const (
+	seatMaxInkPoints = 256
+
 	seatSchemaV1 uint16 = 1
 	seatSchemaV2 uint16 = 2
 	seatSchemaV3 uint16 = 3
+	seatSchemaV4 uint16 = 4
 )
 
 // seatAreaEntryMinBytes and seatActorMinBytes are the smallest encodings of
@@ -240,6 +243,11 @@ func seatCodecKind(sc seatCodec, k SeatCommandKind) string {
 			return "economy activity controls from command schema version 3"
 		}
 		return ""
+	case SeatInk, SeatInkErase:
+		if sc.version < seatSchemaV4 {
+			return "map ink annotations from command schema version 4"
+		}
+		return ""
 	case SeatShootAll:
 		return fmt.Sprintf("a kind with a version-%d payload; this number is reserved for a later schema", sc.version)
 	}
@@ -322,6 +330,29 @@ func checkSeatWire(sc seatCodec, c *SeatCommand) error {
 		}
 		if why := validCount(p.Count, online); why != "" {
 			return fail("factoryBuild.count", why)
+		}
+	case SeatInk:
+		p := &c.Ink
+		switch p.Mode {
+		case InkStroke, InkLine, InkRect, InkDot, InkCircle:
+		default:
+			return fail("ink.mode", "an ink mode 1..5")
+		}
+		if len(p.Points) == 0 || len(p.Points) > seatMaxInkPoints {
+			return fail("ink.points", fmt.Sprintf("1..%d points", seatMaxInkPoints))
+		}
+		if p.Mode == InkDot && len(p.Points) != 1 {
+			return fail("ink.points", "a dot's single point")
+		}
+		if p.Mode != InkDot && len(p.Points) < 2 {
+			return fail("ink.points", "two or more points for a stroke, line or rectangle")
+		}
+		if (p.Mode == InkLine || p.Mode == InkRect || p.Mode == InkCircle) && len(p.Points) != 2 {
+			return fail("ink.points", "a line's, rectangle's or circle's two points")
+		}
+	case SeatInkErase:
+		if c.InkErase.ID == 0 {
+			return fail("inkErase.id", "the stroke identity the owner assigned, 1 or more")
 		}
 	case SeatCancelProduction:
 		return checkWireRef(sc, "cancelProduction.unit", c.CancelProduction.Unit, false)
@@ -624,6 +655,15 @@ func writeSeatCommand(w *netproto.Writer, context CommandContext, c *SeatCommand
 		writeWireRef(w, c.FactoryBuild.Builder)
 		w.Key(c.FactoryBuild.Product)
 		w.S32(c.FactoryBuild.Count)
+	case SeatInk:
+		w.U8(c.Ink.Mode)
+		w.U16(uint16(len(c.Ink.Points)))
+		for _, p := range c.Ink.Points {
+			writeWirePoint(w, p)
+		}
+	case SeatInkErase:
+		w.U8(c.InkErase.Owner)
+		w.U32(c.InkErase.ID)
 	case SeatCancelProduction:
 		writeWireRef(w, c.CancelProduction.Unit)
 	case SeatStockpile:
@@ -814,6 +854,18 @@ func readSeatCommand(r *netproto.Reader, sc seatCodec) SeatCommand {
 		c.FactoryBuild.Builder = readWireRef(r)
 		c.FactoryBuild.Product = r.Key()
 		c.FactoryBuild.Count = r.S32()
+	case SeatInk:
+		p := &c.Ink
+		p.Mode = r.U8()
+		if n := r.Count16(seatMaxInkPoints, 3); n > 0 {
+			p.Points = make([]CommandPoint, n)
+			for i := range p.Points {
+				p.Points[i] = readWirePoint(r)
+			}
+		}
+	case SeatInkErase:
+		c.InkErase.Owner = r.U8()
+		c.InkErase.ID = r.U32()
 	case SeatCancelProduction:
 		c.CancelProduction.Unit = readWireRef(r)
 	case SeatStockpile:

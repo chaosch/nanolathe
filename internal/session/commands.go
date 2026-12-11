@@ -32,11 +32,33 @@ const HumanDeveloperSpawn HumanCommandKind = 46
 // HumanEconomyActivity is an issuer-owned temporary activity control.
 const HumanEconomyActivity HumanCommandKind = 47
 
+// HumanInk is the allied map annotation: a stroke, line, rectangle, circle or
+// dot the issuing seat draws on the world for its allies. It is presentation
+// only and no simulation phase reads it.
+const HumanInk HumanCommandKind = 48
+
+// HumanInkErase removes one annotation from the shared layer by its owner and
+// stroke identity.
+const HumanInkErase HumanCommandKind = 49
+
 // HumanEconomyActivityCommand pauses until an explicit resume.
 // The selected activity controls both resources.
 type HumanEconomyActivityCommand struct {
 	Activity economy.Activity
 	Pause    bool
+}
+
+// HumanInkCommand is one drawn annotation. Mode is one of the Ink* wire
+// numbers; Points are world positions in drawing order.
+type HumanInkCommand struct {
+	Mode   uint8
+	Points []CommandPoint
+}
+
+// HumanInkEraseCommand names one annotation: the owner's stroke identity.
+type HumanInkEraseCommand struct {
+	Owner uint8
+	ID    uint32
 }
 
 const (
@@ -376,6 +398,8 @@ type HumanCommand struct {
 	Sequence           uint64
 	DueTick            uint32
 	Kind               HumanCommandKind
+	Ink                HumanInkCommand
+	InkErase           HumanInkEraseCommand
 	Selection          HumanSelectionCommand
 	Order              HumanOrderCommand
 	Stop               HumanStopCommand
@@ -1534,6 +1558,10 @@ func (s *Session) applyBoundPlayerCommand(b *boundCommand, tick uint32) bool {
 		s.SetGameplay(c.Gameplay)
 	case HumanNoShake:
 		s.ToggleNoShake()
+	case HumanInk:
+		s.applyInk(c.Ink, b.issuer, tick)
+	case HumanInkErase:
+		s.eraseInk(c.InkErase, b.issuer, tick)
 	case HumanSpawn:
 		s.applySpawnCommand(c.Spawn, b.issuer, tick)
 	case HumanDeveloperSpawn:

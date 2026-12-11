@@ -55,7 +55,10 @@ type battleSession struct {
 	preview                                bool
 	hostPresentation                       *settings.Presentation
 	incomeMinimized, incomePointerCaptured bool
-	developer                              battleDeveloperState
+	// ink is the open allied-drawing gesture and the eraser's state
+	// (battle_ink.go).
+	ink       battleInk
+	developer battleDeveloperState
 	// Host diagnostic request/result state; synchronous writes serialize captures.
 	debugCaptureBusy  bool
 	debugCaptureBase  string // empty uses the user's Desktop

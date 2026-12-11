@@ -276,6 +276,12 @@ func (k *replayConversion) convert(c *HumanCommand) (SeatCommand, error) {
 		out.MobileBuild = MobileBuildPayload{Product: content.CanonicalKey(p.Product), Position: CommandPoint{X: p.WX, Y: p.WY, Z: p.WZ},
 			Facing: uint8(p.Facing), Queued: p.Queued, AppendOnly: p.AppendOnly}
 		out.MobileBuild.Builder, err = k.unit(c.refs.unit)
+	case HumanInk:
+		out.Kind = SeatInk
+		out.Ink = InkPayload{Mode: c.Ink.Mode, Points: append([]CommandPoint(nil), c.Ink.Points...)}
+	case HumanInkErase:
+		out.Kind = SeatInkErase
+		out.InkErase = InkErasePayload{Owner: c.InkErase.Owner, ID: c.InkErase.ID}
 	case HumanFactoryBuild:
 		// A refused factory request records its product as written in the
 		// rejection's text, so only the canonical spelling is the same.

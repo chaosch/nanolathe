@@ -158,6 +158,21 @@ func seatWireLayouts() []seatWireCase {
 			wire:    cat(47, 2, 1), since: seatSchemaV3})
 	}
 
+	for _, context := range []CommandContext{OnlineCommand, SinglePlayerReplay} {
+		cases = append(cases, seatWireCase{name: "ink stroke", context: context,
+			command: SeatCommand{Kind: SeatInk, Ink: InkPayload{Mode: InkStroke, Points: []CommandPoint{{X: 1, Z: 1}, {X: -1, Z: -1}}}},
+			wire:    cat(48, 1, 2, 2, 0, 2, 1, 0, 1), since: seatSchemaV4})
+		cases = append(cases, seatWireCase{name: "ink dot", context: context,
+			command: SeatCommand{Kind: SeatInk, Ink: InkPayload{Mode: InkDot, Points: []CommandPoint{{X: 1, Z: 1}}}},
+			wire:    cat(48, 4, 1, 2, 0, 2), since: seatSchemaV4})
+		cases = append(cases, seatWireCase{name: "ink circle", context: context,
+			command: SeatCommand{Kind: SeatInk, Ink: InkPayload{Mode: InkCircle, Points: []CommandPoint{{X: 4, Z: 4}, {X: 4, Z: 10}}}},
+			wire:    cat(48, 5, 2, 8, 0, 8, 8, 0, 20), since: seatSchemaV4})
+		cases = append(cases, seatWireCase{name: "ink erase", context: context,
+			command: SeatCommand{Kind: SeatInkErase, InkErase: InkErasePayload{Owner: 3, ID: 258}},
+			wire:    cat(49, 3, 0x82, 0x02), since: seatSchemaV4})
+	}
+
 	sharing("share metal", SeatCommand{Kind: SeatShareMetal, ShareMetal: ShareMetalPayload{On: true}}, cat(35, 1))
 	sharing("share energy off", SeatCommand{Kind: SeatShareEnergy}, cat(36, 0))
 	sharing("share mapping", SeatCommand{Kind: SeatShareMapping, ShareMapping: ShareMappingPayload{On: true}}, cat(37, 1))
@@ -285,7 +300,12 @@ func checkSeatDecodeEverywhere(t testing.TB, payload []byte) bool {
 		if ok2 != (ok3 && !activity) || ok2 && !sameSeatCommand(v2, v3) {
 			t.Fatalf("payload %x in context %d: version 2 accepted %v (%+v), version 3 accepted %v (%+v)", payload, context, ok2, v2, ok3, v3)
 		}
-		accepted = accepted || ok3
+		v4, ok4 := decodeSeatChecked(t, seatSchemaV4, context, payload)
+		inkKind := ok4 && (v4.Kind == SeatInk || v4.Kind == SeatInkErase)
+		if ok3 != (ok4 && !inkKind) || ok3 && !sameSeatCommand(v3, v4) {
+			t.Fatalf("payload %x in context %d: version 3 accepted %v (%+v), version 4 accepted %v (%+v)", payload, context, ok3, v3, ok4, v4)
+		}
+		accepted = accepted || ok4
 	}
 	return accepted
 }
@@ -338,8 +358,8 @@ func TestSeatCommandWireLayouts(t *testing.T) {
 // entry points, which speak netproto.CommandSchemaVersion. Older versions
 // refuse exactly the kinds added after them.
 func TestSeatCommandNewVersionsKeepEarlierPayloads(t *testing.T) {
-	if netproto.CommandSchemaVersion != seatSchemaV3 {
-		t.Fatalf("this build speaks command schema version %d, want 3", netproto.CommandSchemaVersion)
+	if netproto.CommandSchemaVersion != seatSchemaV4 {
+		t.Fatalf("this build speaks command schema version %d, want 4", netproto.CommandSchemaVersion)
 	}
 	for _, c := range seatWireLayouts() {
 		got, err := EncodeSeatCommand(c.context, c.command)

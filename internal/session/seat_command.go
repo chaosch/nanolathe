@@ -81,6 +81,8 @@ const (
 	SeatShootAll           SeatCommandKind = 45 // D, cheat, reserved: no payload
 	SeatDeveloperSpawn     SeatCommandKind = 46 // R: authorized local developer submission
 	SeatEconomyActivity    SeatCommandKind = 47 // S, Modern, schema 3
+	SeatInk                SeatCommandKind = 48 // D, online, schema 4
+	SeatInkErase           SeatCommandKind = 49 // D, online, schema 4
 	SeatGameplay           SeatCommandKind = 255
 )
 
@@ -373,6 +375,33 @@ type EconomyActivityPayload struct {
 	Pause    bool
 }
 
+// InkPayload is kind 48: one map annotation an allied seat sees on the world
+// and on the radar. Mode picks how the points join (inkStroke, inkLine,
+// inkRect, inkDot); the colour and the alliance filter are presentation, so
+// neither is a payload field. Points are world positions in drawing order and
+// a dot carries exactly one.
+type InkPayload struct {
+	Mode   uint8
+	Points []CommandPoint
+}
+
+// The ink modes of kind 48. They are wire numbers.
+const (
+	InkStroke uint8 = 1 // freehand polyline
+	InkLine   uint8 = 2 // one straight segment between the first and last point
+	InkRect   uint8 = 3 // an axis-aligned world rectangle, first point to opposite corner
+	InkDot    uint8 = 4 // one filled dot at the single point
+	InkCircle uint8 = 5 // a circle: the first point is the centre, the second sets the radius
+)
+
+// InkErasePayload is kind 49: one annotation removed from the shared layer,
+// named by its owner and that owner's stroke identity. A seat erases its own
+// strokes and its allies'.
+type InkErasePayload struct {
+	Owner uint8
+	ID    uint32
+}
+
 // GameplayPayload is kind 255, a single-player replay record; online it is
 // lobby-only.
 type GameplayPayload struct {
@@ -419,6 +448,8 @@ type SeatCommand struct {
 	SharedVictory      SharedVictoryPayload
 	Gameplay           GameplayPayload
 	EconomyActivity    EconomyActivityPayload
+	Ink                InkPayload
+	InkErase           InkErasePayload
 }
 
 // clone deep-copies the variable payload storage, so a caller may reuse its
@@ -435,6 +466,9 @@ func (c SeatCommand) clone() SeatCommand {
 	c.SelfDestruct.Actors = cloneRefs(c.SelfDestruct.Actors)
 	c.CancelQueuedMove.Actors = cloneRefs(c.CancelQueuedMove.Actors)
 	c.ShareGift.Actors = cloneRefs(c.ShareGift.Actors)
+	if c.Ink.Points != nil {
+		c.Ink.Points = append([]CommandPoint(nil), c.Ink.Points...)
+	}
 	return c
 }
 

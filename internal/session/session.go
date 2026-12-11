@@ -142,6 +142,11 @@ type Session struct {
 	// scriptSideMu serialises COB side effects that reach session-owned storage
 	// while the parallel drain runs on more than one worker: the shared
 	// simulation stream, the explosion arena and the presentation queue.
+	// ink is the allied map annotation layer: presentation state written only
+	// by admitted ink commands and read only by publication, so no simulation
+	// phase and no checksum depends on it.
+	ink inkLayer
+
 	scriptSideMu sync.Mutex
 	// scriptMovMu serialises script attach/drop, which rewrite the move
 	// service's occupancy tables from the drain workers.

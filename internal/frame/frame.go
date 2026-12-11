@@ -1096,6 +1096,24 @@ type SurvivalApproach struct {
 	Angle uint16
 }
 
+// InkPoint is one world position of a map annotation. Y is the terrain height
+// the drawing seat captured, so a stroke follows the ground it was drawn on.
+type InkPoint struct {
+	X, Y, Z numeric.Fixed
+}
+
+// InkStroke is one allied map annotation as presentation sees it: the owning
+// player, the stroke's identity within that player's layer (the eraser names
+// it), the mode the points join in, the points in drawing order and the tick
+// it was drawn on, which starts the radar's warning sweep.
+type InkStroke struct {
+	Owner  uint8
+	ID     uint32
+	Mode   uint8
+	Points []InkPoint
+	Tick   uint32
+}
+
 // SurvivalStatus is one tick's Survival director state: the wave the phase
 // refers to, the phase, whole seconds to the phase's end and the attacker's
 // live units.
@@ -1316,6 +1334,9 @@ type Frame struct {
 	// Survival is the Survival director's committed state for the HUD
 	// (docs/DESIGN_SURVIVAL.md §9); zero outside Survival.
 	Survival SurvivalStatus
+	// Ink is the allied map annotation layer of this tick: every stroke the
+	// player's allies drew and have not outlived.
+	Ink []InkStroke
 	// Players is the ten player slots' live per-tick rows, indexed by slot,
 	// slot 0..9 ascending [07 R-HUD-04 §1][I1]. Every slot is written every
 	// tick; an absent record publishes its zero value with Present false.
@@ -1485,6 +1506,7 @@ func (f *Frame) Reset() {
 	f.ShakeAmpX = 0
 	f.ShakeAmpY = 0
 	f.Survival = SurvivalStatus{}
+	f.Ink = f.Ink[:0]
 	f.Sharing = SharingView{}
 	f.Selection = SelectionView{Handles: f.Selection.Handles}
 	f.CommandPage = CommandPageView{

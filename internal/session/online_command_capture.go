@@ -54,6 +54,12 @@ func (s *Session) CaptureOnlineCommand(c HumanCommand) (SeatCommand, error) {
 				out.Order.Targets[i] = CommandTarget{Target: c.refs.targets[i], Position: position}
 			}
 		}
+	case HumanInk:
+		out.Kind = SeatInk
+		out.Ink = InkPayload{Mode: c.Ink.Mode, Points: append([]CommandPoint(nil), c.Ink.Points...)}
+	case HumanInkErase:
+		out.Kind = SeatInkErase
+		out.InkErase = InkErasePayload{Owner: c.InkErase.Owner, ID: c.InkErase.ID}
 	case HumanStop:
 		out.Kind, out.Stop = SeatStop, StopPayload{Actors: c.refs.actors}
 	case HumanActivation:
