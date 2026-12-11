@@ -769,15 +769,17 @@ func inkScreenReach(x, y, ux, uy float64, playW, playH int32) float64 {
 	return reach
 }
 
-// inkArrow is a small solid triangle whose apex points along (ux, uy): one
-// block at the tip and a widening row behind it, all in the two-pixel brush the
-// rest of the ink uses.
+// inkArrow is a small solid wedge whose apex sits at (x, y) and points along
+// (ux, uy), with its tail trailing the other way. It is deliberately slender —
+// four pixels of length for every pixel of half-width — because a squat
+// triangle at this size reads as a blob rather than as a direction.
 func inkArrow(c *client.Client, x, y float64, ux, uy float64, size int, colour byte) {
 	nx, ny := -uy, ux
 	for i := 0; i <= size; i++ {
-		bx := x - ux*float64(i*2)
-		by := y - uy*float64(i*2)
-		for k := -i; k <= i; k++ {
+		bx := x - ux*float64(i*inkArrowStep)
+		by := y - uy*float64(i*inkArrowStep)
+		half := i * inkArrowHalf / inkArrowStep
+		for k := -half; k <= half; k++ {
 			px := bx + nx*float64(k*2)
 			py := by + ny*float64(k*2)
 			c.UIFillRect(int(px)-1, int(py)-1, 2, 2, colour)
