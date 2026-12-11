@@ -70,6 +70,10 @@ func (b *battleSession) takeOverReplay(v replayPerspective, cl *client.Client) e
 	if err != nil {
 		return err
 	}
+	// The continuation's common GAF is a fresh side asset, and takeover commits
+	// no battle candidate, so nothing else labels its command captions. Apply
+	// the running interface language here, before the client installs the HUD.
+	relabelCommandButtons(nextHUD.windowContext.content, nextHUD.common)
 	var origin *save.SidecarOnlineReplay
 	if b.sess.OnlineCommandContext() {
 		// Read before the handoff, which keeps no copy of the room.
