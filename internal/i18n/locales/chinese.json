@@ -1885,5 +1885,10 @@
   "unknown from the {}": "{}未知部队",
   "min cloak": "显形",
   "maneuver": "机动",
-  "attack runlength": "折返"
+  "attack runlength": "折返",
+  "Defence": "防御",
+  "Factories": "工厂",
+  "Misc": "其它",
+  "{} to build": "可建 {} 座",
+  "page {} of {}  -  wheel": "第 {} / {} 页  -  滚轮"
 }

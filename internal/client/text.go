@@ -81,6 +81,94 @@ func MeasureText(fnt *formats.FNT, text string) int { // [02 §7][03 §7.1]
 	return width
 }
 
+// MeasureTextLocalized returns the advance of one line of UI text in the face
+// the renderer actually draws it with: the CJK atlas while the UI language
+// needs CJK, the bitmap FNT otherwise. MeasureText walks bytes and looks each
+// byte up in the FNT, so it cannot size a CJK string; callers that centre or
+// fit localized text must use this instead.
+func MeasureTextLocalized(fnt *formats.FNT, text string) int {
+	if fnt == nil || len(text) == 0 {
+		return 0
+	}
+	if !i18n.I18nLanguageNeedCJK() || !hasNonASCII(text) {
+		return MeasureText(fnt, text)
+	}
+	face := cjkMeasureFace(fnt)
+	if face == nil {
+		// The atlas is not loaded, so nothing will be drawn; keep a rune-
+		// based width anyway so the surrounding layout does not collapse.
+		width := 0
+		for _, r := range text {
+			if r == 0x0A || r == 0x00 {
+				break
+			}
+			if r < 0x80 {
+				width += MeasureText(fnt, string(r))
+			} else {
+				width += int(fnt.Height)
+			}
+		}
+		return width
+	}
+	width := 0.0
+	for _, r := range text {
+		if r == 0x0A || r == 0x00 {
+			break
+		}
+		if g, ok := face.Glyphs[string(r)]; ok {
+			width += g.Advance
+		} else {
+			width += 8 // the GPU pass advances 8 for a glyph the atlas lacks
+		}
+	}
+	return int(width + 0.5)
+}
+
+// hasNonASCII reports whether text needs the CJK atlas at all; a pure ASCII
+// caption keeps the bitmap FNT the rest of the interface draws with.
+func hasNonASCII(text string) bool {
+	for _, r := range text {
+		if r >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+// cjkMeasureFace is the face the GPU text pass draws with: it picks the tier
+// from the same 40% top padding gpurender's CJKGlyphs uses, so a measured
+// width matches the drawn run. The CPU blit keeps its own 20% layout below.
+func cjkMeasureFace(fnt *formats.FNT) *film.AtlasFace {
+	if fnt == nil {
+		return nil
+	}
+	const gpuPaddingTopRatio = 0.40
+	availH := int(float64(fnt.Height) * (1 - gpuPaddingTopRatio))
+	if availH < 1 {
+		availH = 1
+	}
+	return film.TextFaceInGame(PickTier(availH).Name)
+}
+
+// cjkTextLayout returns the atlas face and the vertical padding the CJK
+// renderer uses for one FNT line. Measurement and drawing share it, so a
+// centred CJK caption keeps the metrics the draw pass uses.
+func cjkTextLayout(fnt *formats.FNT) (face *film.AtlasFace, padTop, padBottom, availH int) {
+	if fnt == nil {
+		return nil, 0, 0, 0
+	}
+	const paddingTopRatio = 0.20
+	const paddingBottomRatio = 0.0
+	baseH := float64(fnt.Height)
+	padTop = int(baseH * paddingTopRatio)
+	padBottom = int(baseH * paddingBottomRatio)
+	availH = int(baseH) - padTop - padBottom
+	if availH < 1 {
+		availH = 1
+	}
+	return film.TextFaceInGame(PickTier(availH).Name), padTop, padBottom, availH
+}
+
 // TextBufferBytes is the most bytes the retail truncate-to-width step keeps:
 // the 300-byte stack buffer is filled by a bounded copy of at most 299 bytes,
 // and a longer string is cut to 299 before the width loop begins [03
@@ -211,21 +299,13 @@ func drawTextClippedCJK(frame []uint8, width, height int, fnt *formats.FNT, text
 		return
 	}
 
-	CJKPaddingTopRatio := 0.20
-	CJKPaddingBottomRatio := 0.0
-	baseH := float64(fnt.Height)
-	padTop := int(baseH * CJKPaddingTopRatio)
-	padBottom := int(baseH * CJKPaddingBottomRatio)
-	availH := int(baseH) - padTop - padBottom
-	if availH < 1 {
-		availH = 1
-	}
-
-	tier := PickTier(availH)
-	face := film.TextFaceInGame(tier.Name)
+	// The face and vertical padding come from the same layout the measuring
+	// pass uses (cjkTextLayout), so centred and fitted text agrees.
+	face, padTop, _, availH := cjkTextLayout(fnt)
 	if face == nil {
 		return
 	}
+	tier := PickTier(availH)
 
 	// 2.宽度截断
 	if maxWidth > 0 {

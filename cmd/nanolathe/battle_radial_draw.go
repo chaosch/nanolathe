@@ -28,6 +28,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
 	"github.com/nanolathe-gg/nanolathe/internal/hud"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 )
 
@@ -421,7 +422,7 @@ func radialShadowText(c *client.Client, fnt *formats.FNT, text string, cx, y int
 	if fnt == nil || text == "" {
 		return
 	}
-	x := cx - client.MeasureText(fnt, text)/2
+	x := cx - client.MeasureTextLocalized(fnt, text)/2
 	c.UITextWidth(fnt, text, x+1, y+1, 1<<15, shadow)
 	c.UITextWidth(fnt, text, x, y, 1<<15, color)
 }
@@ -440,7 +441,7 @@ func (h *retailBattleHUD) radialCaptionFor(b *battleSession) radialCaption {
 	items := s.pageItems()
 	if s.hoverItem >= 0 && s.hoverItem < len(items) && b.cat != nil {
 		if def, ok := b.cat.Unit(items[s.hoverItem]); ok && def != nil {
-			title := def.Name
+			title := hud.UnitName(def)
 			if title == "" {
 				title = def.UnitName
 			}
@@ -454,13 +455,19 @@ func (h *retailBattleHUD) radialCaptionFor(b *battleSession) radialCaption {
 	}
 	if gi >= 0 && gi < len(s.groups) {
 		g := s.groups[gi]
-		detail := fmt.Sprintf("%d to build", len(g.Products))
+		detail := i18n.T(fmt.Sprintf("%d to build", len(g.Products)))
 		if pages := s.pages(); pages > 1 && gi == s.groupIndex() {
-			detail = fmt.Sprintf("page %d of %d  -  wheel", s.page+1, pages)
+			detail = i18n.T(fmt.Sprintf("page %d of %d  -  wheel", s.page+1, pages))
 		}
-		return radialCaption{title: g.Category.Label(), detail: detail}
+		return radialCaption{title: radialCategoryLabel(g.Category), detail: detail}
 	}
-	return radialCaption{title: "Build"}
+	return radialCaption{title: i18n.T("Build")}
+}
+
+// radialCategoryLabel is the bucket caption in the UI language. Label() stays
+// the English key the catalog and the radial's own docs use.
+func radialCategoryLabel(c hud.RadialCategory) string {
+	return i18n.T(c.Label())
 }
 
 func (h *retailBattleHUD) drawBuildRadial(c *client.Client, b *battleSession) {
@@ -555,14 +562,14 @@ func (h *retailBattleHUD) drawBuildRadial(c *client.Client, b *battleSession) {
 	plateW, plateH, lineH := 0, 0, 0
 	if title != nil {
 		lineH = int(title.Height)
-		plateW = client.MeasureText(title, caption.title)
+		plateW = client.MeasureTextLocalized(title, caption.title)
 		plateH = lineH + 4
 		switch {
 		case caption.cost:
 			plateW = max(plateW, radialCostWidth(title, caption))
 			plateH += lineH
 		case caption.detail != "":
-			plateW = max(plateW, client.MeasureText(detail, caption.detail))
+			plateW = max(plateW, client.MeasureTextLocalized(detail, caption.detail))
 			plateH += int(detail.Height) + 1
 		}
 		plateW += plateH // the pill's round ends
@@ -628,7 +635,7 @@ func (h *retailBattleHUD) drawBuildRadial(c *client.Client, b *battleSession) {
 		if len(g.Products) == 0 {
 			continue
 		}
-		pic := h.radialProductFrame(h.radialProductName(b, g.Products[0]), s.builderName, s.builderPages)
+		pic := h.radialProductFrame(g.Products[0], s.builderName, s.builderPages)
 		tone := 0
 		if shown >= 0 && gi != shown && gi != s.hoverCat {
 			tone = radialDimIcon
@@ -643,7 +650,7 @@ func (h *retailBattleHUD) drawBuildRadial(c *client.Client, b *battleSession) {
 			}
 			radialArc(c, x, y, radialCatIcon/2+0.5, 0, 360, edge)
 		} else if detail != nil {
-			radialShadowText(c, detail, g.Category.Label(), x, y-int(detail.Height)/2, st.text, st.outline)
+			radialShadowText(c, detail, radialCategoryLabel(g.Category), x, y-int(detail.Height)/2, st.text, st.outline)
 		}
 	}
 
@@ -665,7 +672,7 @@ func (h *retailBattleHUD) drawBuildRadial(c *client.Client, b *battleSession) {
 		if hovered {
 			tone = radialLightItem
 		}
-		pic := h.radialProductFrame(h.radialProductName(b, it.product), s.builderName, s.builderPages)
+		pic := h.radialProductFrame(it.product, s.builderName, s.builderPages)
 		half := it.size / 2
 		if disc := h.radialDisc(pic, it.size, tone); disc != nil {
 			c.UIBlit(disc, x-half, y-half)
@@ -707,14 +714,14 @@ func radialCost(c *client.Client, fnt *formats.FNT, caption radialCaption, cx, y
 		x += radialSwatch + 5
 		c.UITextWidth(fnt, part.text, x+1, y+1, 1<<15, st.outline)
 		c.UITextWidth(fnt, part.text, x, y, 1<<15, part.color)
-		x += client.MeasureText(fnt, part.text) + radialCostGap
+		x += client.MeasureTextLocalized(fnt, part.text) + radialCostGap
 	}
 }
 
 // radialCostWidth is the cost line's width as radialCost lays it out.
 func radialCostWidth(fnt *formats.FNT, caption radialCaption) int {
 	m, e := strconv.Itoa(caption.metal), strconv.Itoa(caption.energy)
-	return 2*(radialSwatch+5) + client.MeasureText(fnt, m) + radialCostGap + client.MeasureText(fnt, e)
+	return 2*(radialSwatch+5) + client.MeasureTextLocalized(fnt, m) + radialCostGap + client.MeasureTextLocalized(fnt, e)
 }
 
 const (
@@ -737,13 +744,13 @@ func radialPillShade(c *client.Client, pal *palette.Tables, x, y, w, h, level in
 	}
 }
 
-// radialProductName is the catalog's unit name for a product, the key the
-// gadget art is authored under.
 func (h *retailBattleHUD) radialProductName(b *battleSession, product string) string {
 	if b != nil && b.cat != nil {
-		if def, ok := b.cat.Unit(product); ok && def != nil && def.UnitName != "" {
-			return def.UnitName
+		if def, ok := b.cat.Unit(product); ok && def != nil {
+			if name := hud.UnitName(def); name != "" {
+				return name
+			}
 		}
 	}
-	return product
+	return hud.UnitNameByKey(product)
 }
