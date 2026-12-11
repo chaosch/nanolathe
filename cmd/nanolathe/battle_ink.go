@@ -41,12 +41,15 @@ const (
 	inkSearchTicks = 45
 	// inkLockBlink is one phase of the locked radar blink, in ticks.
 	inkLockBlink = 4
-	// inkSearchRounds is how many times the radar gathers its bracket in
-	// before it settles, and inkLockNear/inkLockFar are the settled and
-	// starting bracket half-sizes in pixels.
+	// inkSearchRounds is how many times the radar gathers before it settles,
+	// and inkLockNear is the settled bracket's half-size in pixels.
 	inkSearchRounds = 3
 	inkLockNear     = 4
-	inkLockFar      = 16
+	// inkGatherDirs and inkGatherArrows shape the search itself: eight
+	// bearings, each carrying a short train of little triangles that fly in on
+	// the spot from across the whole radar.
+	inkGatherDirs   = 8
+	inkGatherArrows = 3
 	// inkLingerTicks is how long a settled bracket holds after its blink
 	// ends, before the warning leaves the radar altogether.
 	inkLingerTicks = 90
@@ -652,7 +655,9 @@ func (b *battleSession) drawInkRadar(c *client.Client, cur *frame.Frame) {
 		age := cur.Tick - stroke.Tick
 		switch {
 		case age < inkSearchTicks:
-			drawInkGather(c, tx, ty, age, colour)
+			// Start past the far corner of the radar: the train crosses the
+			// whole surface before it lands.
+			drawInkGather(c, tx, ty, math.Hypot(float64(dstW), float64(dstH))*0.5, age, colour)
 		case age < inkSearchTicks+chime:
 			drawInkLock(c, tx, ty, age-inkSearchTicks, colour)
 		case age < inkSearchTicks+chime+inkLingerTicks:
@@ -662,18 +667,58 @@ func (b *battleSession) drawInkRadar(c *client.Client, cur *frame.Frame) {
 	}
 }
 
-// drawInkGather is the radar looking: the bracket starts far out and snaps in
-// on the spot, three times in a row, each round easing in faster than it
-// leaves. No path is drawn — only the bracket says where to look.
-func drawInkGather(c *client.Client, tx, ty int32, age uint32, colour byte) {
+// drawInkGather is the radar looking: eight bearings each send a train of
+// little triangles flying in on the spot, blinking as they travel, three
+// rounds over. The trains start outside the radar so the eye follows them
+// across the whole surface; nothing traces the bearing itself.
+func drawInkGather(c *client.Client, tx, ty int32, reach float64, age uint32, colour byte) {
 	per := uint32(inkSearchTicks / inkSearchRounds)
 	if per == 0 {
 		per = 1
 	}
 	f := float64(age%per) / float64(per)
-	ease := 1 - math.Pow(1-f, 2)
-	size := float64(inkLockFar) - float64(inkLockFar-inkLockNear)*ease
-	drawInkBracket(c, tx, ty, int32(math.Round(size)), colour)
+	for d := 0; d < inkGatherDirs; d++ {
+		angle := 2 * math.Pi * float64(d) / float64(inkGatherDirs)
+		ux, uy := math.Cos(angle), math.Sin(angle)
+		for j := 0; j < inkGatherArrows; j++ {
+			// Each arrow in a train trails the one ahead by a fixed slice of
+			// the round, so several are on screen at once and they arrive in
+			// file.
+			step := f - float64(j)*0.26
+			if step <= 0 {
+				continue
+			}
+			if step > 1 {
+				step = 1
+			}
+			// Ease in: slow at the rim, quick onto the spot.
+			ease := step * step
+			r := reach * (1 - ease)
+			if r < 1 {
+				continue
+			}
+			if (age/2+uint32(d)+uint32(j))%2 == 1 {
+				continue
+			}
+			inkArrow(c, float64(tx)+ux*r, float64(ty)+uy*r, ux, uy, 1, colour)
+		}
+	}
+}
+
+// inkArrow is a small solid triangle whose apex points along (ux, uy): one
+// block at the tip and a widening row behind it, all in the two-pixel brush the
+// rest of the ink uses.
+func inkArrow(c *client.Client, x, y float64, ux, uy float64, size int, colour byte) {
+	nx, ny := -uy, ux
+	for i := 0; i <= size; i++ {
+		bx := x - ux*float64(i*2)
+		by := y - uy*float64(i*2)
+		for k := -i; k <= i; k++ {
+			px := bx + nx*float64(k*2)
+			py := by + ny*float64(k*2)
+			c.UIFillRect(int(px)-1, int(py)-1, 2, 2, colour)
+		}
+	}
 }
 
 // drawInkLock blinks the settled bracket on and off while the cue that

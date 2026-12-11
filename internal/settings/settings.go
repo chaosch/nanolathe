@@ -956,6 +956,20 @@ type Presentation struct {
 	AutosaveMinutes int `json:"autosaveMinutes"`
 }
 
+// buildGapKeys are the six letters the two gap cards offer. The pair must stay
+// distinct; Normalize also drops anything an older build or a hand edit left
+// outside the set.
+var buildGapKeys = []string{"x", "z", "c", "v", "b", "n"}
+
+func buildGapKeyAllowed(key string) bool {
+	for _, k := range buildGapKeys {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
 // DefaultPresentation selects the modern executor with a 60 FPS cap and every
 // Enhanced effect on.
 func DefaultPresentation() Presentation {
@@ -1031,6 +1045,14 @@ func (p *Presentation) Normalize() {
 	}
 	if strings.EqualFold(p.BuildGapWiderKey, p.BuildGapNarrowerKey) {
 		p.BuildGapWiderKey = "x"
+	}
+	// The cards offer six letters; a hand edit that left an older choice
+	// behind falls back rather than showing one key and acting on another.
+	if !buildGapKeyAllowed(p.BuildGapWiderKey) {
+		p.BuildGapWiderKey = "x"
+	}
+	if !buildGapKeyAllowed(p.BuildGapNarrowerKey) || strings.EqualFold(p.BuildGapNarrowerKey, p.BuildGapWiderKey) {
+		p.BuildGapNarrowerKey = "z"
 	}
 	if p.BuildDragGap < 0 {
 		p.BuildDragGap = 0

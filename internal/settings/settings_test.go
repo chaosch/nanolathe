@@ -886,3 +886,28 @@ func TestNicknameStoredAndKept(t *testing.T) {
 		t.Fatalf("a hand-edited bad name loads as %q: %v", s.Nickname, err)
 	}
 }
+
+// TestBuildGapKeysComeFromTheOfferedSet: the two gap cards offer six letters,
+// so a stored choice outside that set — an older build's dash, or a hand edit —
+// falls back to the defaults instead of showing one key and acting on another.
+func TestBuildGapKeysComeFromTheOfferedSet(t *testing.T) {
+	p := DefaultPresentation()
+	p.BuildGapWiderKey, p.BuildGapNarrowerKey = "-", "="
+	p.Normalize()
+	if p.BuildGapWiderKey != "x" || p.BuildGapNarrowerKey != "z" {
+		t.Fatalf("kept %q/%q, want the defaults x/z", p.BuildGapWiderKey, p.BuildGapNarrowerKey)
+	}
+	p = DefaultPresentation()
+	p.BuildGapWiderKey, p.BuildGapNarrowerKey = "c", "v"
+	p.Normalize()
+	if p.BuildGapWiderKey != "c" || p.BuildGapNarrowerKey != "v" {
+		t.Fatalf("dropped a valid pair: %q/%q", p.BuildGapWiderKey, p.BuildGapNarrowerKey)
+	}
+	// Ink width is bounded on the same pass.
+	p = DefaultPresentation()
+	p.MapInkWidth = 99
+	p.Normalize()
+	if p.MapInkWidth != DefaultMapInkWidth {
+		t.Fatalf("kept width %d, want the default %d", p.MapInkWidth, DefaultMapInkWidth)
+	}
+}

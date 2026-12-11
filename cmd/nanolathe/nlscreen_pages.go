@@ -1040,8 +1040,8 @@ var nlSnapKeys = []string{"alt", "ctrl", "shift"}
 
 // nlGapKeys are the keys the two gap key cards offer. The pair must stay
 // distinct, so picking one moves the other card off it (interface §3.11).
-var nlGapKeys = []string{"x", "z", "c", "v", "b", "n", "-", "="}
-var nlGapKeySteps = []string{"X", "Z", "C", "V", "B", "N", "-", "="}
+var nlGapKeys = []string{"x", "z", "c", "v", "b", "n"}
+var nlGapKeySteps = []string{"X", "Z", "C", "V", "B", "N"}
 
 // nlInkWidthSteps offers every map ink width the settings accept, in pixels.
 var nlInkWidthSteps = func() []string {
@@ -1148,7 +1148,7 @@ func (s *nlScreen) controlCards() []nlCard {
 			get: func(d *nlDraft) int { return d.pres.BuildDrag },
 			set: func(d *nlDraft, v int) { d.pres.BuildDrag = v },
 			desc: func(*nlDraft, int) string {
-				return "Drag while placing a structure to lay a row of them; hold Alt to lay a grid."
+				return "Drag while placing a structure to lay a row of them; hold Alt to lay a grid. Shift appends, and a Shift row over queued sites takes them off."
 			},
 			scene:    func(*nlDraft, int) string { return "controls" },
 			enhanced: true,
