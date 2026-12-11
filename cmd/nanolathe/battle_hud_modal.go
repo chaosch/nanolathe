@@ -260,7 +260,7 @@ func (h *retailBattleHUD) drawGUIWindowState(c *client.Client, window *gui.Windo
 		}
 		if gad.Kind == gui.KindTextBox {
 			color := h.guiColor(byte(panel.FlashRow(i)))
-			drawTextEditorState(c, panel, i, gad, r, text, func(s string) int {
+			measure := func(s string) int {
 				if h.modalFont != nil {
 					return retailGAFTextWidth(h.modalFont, s)
 				}

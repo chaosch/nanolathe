@@ -6576,7 +6576,8 @@ dots, mod layers and settings Apply.
 **Scope.** With map ink on and no unit selected, a player can draw a mark on
 the battlefield that every ally sees: Ctrl draws freehand, Alt an
 axis-aligned rectangle, Shift a straight line and Ctrl+Alt a circle, while
-Ctrl+double-click drops a solid dot. The right button rubs out the stroke
+Ctrl+double-click asks for the pointer's ground point — the chat line opens and
+what is typed lands there as a label; confirmed empty, it drops a solid dot. The right button rubs out the stroke
 under the pointer, and Shift+right-click does the same while a selection is
 held, where the bare button belongs to the selection. Marks are an alliance
 aid, not a tactical order: they
@@ -6602,7 +6603,19 @@ box-selecting to add.
 the same presentation table as the allied bars, and they draw over the composed
 world, hence over every fog state. A stroke is a smooth thick line of
 `mapInkWidth` pixels and a dot is a filled disc of twice that width; neither is
-a block brush. Marks never expire; the layer keeps the most recent 512.
+a block brush. Marks never expire; the layer keeps the most recent 512,
+annotation and label alike, and the oldest whole mark goes.
+
+**Labels.** The label's editor is the chat line the shell already has, so the
+platform IME attaches to it and a seat can type its own script; nothing about
+the label reaches the chat log. The line and the label are drawn on the same
+smallest in-game face, the line's caret spanning that face's height, so what is
+typed is the size of what lands. The label takes the seat's player colour by
+filling each run of opaque texels rather than blitting the frame, whose pixels
+are palette indices. A label is one byte string of at most 96 bytes, cut on a
+rune boundary, and it sits on the ground plane like a stroke. Escape or a right
+press closes the line and puts nothing down; with no chat window in the GUI set
+the chord falls back to the dot immediately.
 
 **Radar.** The small map never redraws the stroke path. A fresh mark is
 hunted: eight bearings each send a train of six small triangles flying in on the
@@ -6618,9 +6631,9 @@ colour, so the radar names who is calling. The triangles are drawn as small
 solid wedges in the same two-pixel brush as the stroke, so the effect reads in
 the interface's own scale rather than as a smooth vector shape.
 
-**Wire and replay.** A stroke is seat command 48 and its eraser command 49,
-both admitted online and in replay, both carrying alliance-checked visibility
-on every seat. A replay therefore shows the same marks, the same erasures and
+**Wire and replay.** A stroke is seat command 48, its eraser command 49 and a
+label command 50, all admitted online and in replay, all carrying
+alliance-checked visibility on every seat. A replay therefore shows the same marks, the same erasures and
 the same radar locks as the battle did.
 
 **Verification.** Lock the chord table, the setting on/off and width bounds,
@@ -6628,6 +6641,9 @@ Shift+right-click erasing through a held selection while the bare button does
 not, the search reaching the edge of the play area,
 the pointer-to-ground projection at 1x, 2x and 0.5x including a raised terrain
 point, the dot landing over a unit with a selection up, Shift box-select
-winning over the ink, the eraser's nearest-stroke pick, the frame publication
-and replay round trip of strokes and erasures, and the radar search, lock and
-blink windows.
+winning over the ink, the eraser's nearest-stroke pick at every wheel factor — it picks in the space
+the marks are projected in, not in the presented pixels, which only agreed at
+one factor, the label's editor round trip for a typed line, an empty line and a
+cancel, the label's byte limit keeping whole runes, the frame publication
+and replay round trip of strokes, labels and erasures, and the radar search,
+lock and blink windows.

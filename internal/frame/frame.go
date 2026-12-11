@@ -1111,7 +1111,10 @@ type InkStroke struct {
 	ID     uint32
 	Mode   uint8
 	Points []InkPoint
-	Tick   uint32
+	// Text is the label of a text annotation; the drawn shapes leave it empty
+	// and carry their geometry in Points.
+	Text string
+	Tick uint32
 }
 
 // SurvivalStatus is one tick's Survival director state: the wave the phase

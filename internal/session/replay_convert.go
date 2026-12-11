@@ -282,6 +282,12 @@ func (k *replayConversion) convert(c *HumanCommand) (SeatCommand, error) {
 	case HumanInkErase:
 		out.Kind = SeatInkErase
 		out.InkErase = InkErasePayload{Owner: c.InkErase.Owner, ID: c.InkErase.ID}
+	case HumanInkText:
+		if c.InkText.Text == "" || len(c.InkText.Text) > seatMaxInkTextBytes {
+			return out, fmt.Errorf("a text of 1..%d bytes, got %d", seatMaxInkTextBytes, len(c.InkText.Text))
+		}
+		out.Kind = SeatInkText
+		out.InkText = InkTextPayload{Point: c.InkText.Point, Text: c.InkText.Text}
 	case HumanFactoryBuild:
 		// A refused factory request records its product as written in the
 		// rejection's text, so only the canonical spelling is the same.

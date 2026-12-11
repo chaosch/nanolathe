@@ -60,6 +60,12 @@ func (s *Session) CaptureOnlineCommand(c HumanCommand) (SeatCommand, error) {
 	case HumanInkErase:
 		out.Kind = SeatInkErase
 		out.InkErase = InkErasePayload{Owner: c.InkErase.Owner, ID: c.InkErase.ID}
+	case HumanInkText:
+		if c.InkText.Text == "" || len(c.InkText.Text) > seatMaxInkTextBytes {
+			return SeatCommand{}, onlineCaptureError("inkText.text", fmt.Sprintf("1..%d bytes", seatMaxInkTextBytes))
+		}
+		out.Kind = SeatInkText
+		out.InkText = InkTextPayload{Point: c.InkText.Point, Text: c.InkText.Text}
 	case HumanStop:
 		out.Kind, out.Stop = SeatStop, StopPayload{Actors: c.refs.actors}
 	case HumanActivation:

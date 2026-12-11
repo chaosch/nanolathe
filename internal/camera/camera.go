@@ -646,6 +646,20 @@ func (c *Camera) ScreenToWorld(sx, sy int32) (x, z numeric.Fixed) { // [03 §2.5
 	return numeric.Fixed(wx), numeric.Fixed(wz)
 }
 
+// ScreenToWorldRecord inverts WorldToScreen: the point a RECORD coordinate
+// names, projected at the record step. Pointer handling that compares against
+// WorldToScreen or a recorded overlay needs this one; ScreenToWorld names a
+// pixel of the presented picture instead, and the two only agree at a rest
+// factor (DESIGN_GPU_RENDERER §16.4).
+func (c *Camera) ScreenToWorldRecord(sx, sy int32) (x, z numeric.Fixed) {
+	s := c.scale()
+	if s.Native() {
+		return numeric.Fixed(int64(sx-OriginX+c.X) << 16), numeric.Fixed(int64(sy-OriginY+c.Z) << 16)
+	}
+	return numeric.Fixed(int64(c.X)+int64(s.Inverse(sx-OriginX))) << 16,
+		numeric.Fixed(int64(c.Z)+int64(s.Inverse(sy-OriginY))) << 16
+}
+
 // ScreenToRecord maps a presented beam-space pointer to the beam-space
 // coordinate the RECORDER would have projected the world pixel under it to
 // (DESIGN_GPU_RENDERER §16.4).

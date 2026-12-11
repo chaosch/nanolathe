@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"unicode/utf8"
 
 	"github.com/nanolathe-gg/nanolathe/internal/economy"
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
@@ -87,6 +88,10 @@ var ErrSeatCommandNoWireForm = errors.New("nanolathe: seat command has no wire f
 // netproto.CommandSchemaVersion is the newest and the one this build speaks.
 const (
 	seatMaxInkPoints = 256
+	// seatMaxInkTextBytes bounds one text annotation: enough for a short call
+	// in any script, small enough that a seat cannot flood the layer with
+	// paragraphs.
+	seatMaxInkTextBytes = 96
 
 	seatSchemaV1 uint16 = 1
 	seatSchemaV2 uint16 = 2
@@ -243,7 +248,7 @@ func seatCodecKind(sc seatCodec, k SeatCommandKind) string {
 			return "economy activity controls from command schema version 3"
 		}
 		return ""
-	case SeatInk, SeatInkErase:
+	case SeatInk, SeatInkErase, SeatInkText:
 		if sc.version < seatSchemaV4 {
 			return "map ink annotations from command schema version 4"
 		}
@@ -349,6 +354,13 @@ func checkSeatWire(sc seatCodec, c *SeatCommand) error {
 		}
 		if (p.Mode == InkLine || p.Mode == InkRect || p.Mode == InkCircle) && len(p.Points) != 2 {
 			return fail("ink.points", "a line's, rectangle's or circle's two points")
+		}
+	case SeatInkText:
+		if n := len(c.InkText.Text); n == 0 || n > seatMaxInkTextBytes {
+			return fail("inkText.text", fmt.Sprintf("1..%d bytes of UTF-8", seatMaxInkTextBytes))
+		}
+		if !utf8.ValidString(c.InkText.Text) {
+			return fail("inkText.text", "valid UTF-8")
 		}
 	case SeatInkErase:
 		if c.InkErase.ID == 0 {
@@ -661,6 +673,9 @@ func writeSeatCommand(w *netproto.Writer, context CommandContext, c *SeatCommand
 		for _, p := range c.Ink.Points {
 			writeWirePoint(w, p)
 		}
+	case SeatInkText:
+		writeWirePoint(w, c.InkText.Point)
+		w.Text(c.InkText.Text)
 	case SeatInkErase:
 		w.U8(c.InkErase.Owner)
 		w.U32(c.InkErase.ID)
@@ -863,6 +878,9 @@ func readSeatCommand(r *netproto.Reader, sc seatCodec) SeatCommand {
 				p.Points[i] = readWirePoint(r)
 			}
 		}
+	case SeatInkText:
+		c.InkText.Point = readWirePoint(r)
+		c.InkText.Text = r.Text(seatMaxInkTextBytes)
 	case SeatInkErase:
 		c.InkErase.Owner = r.U8()
 		c.InkErase.ID = r.U32()

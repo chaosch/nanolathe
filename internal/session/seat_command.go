@@ -83,6 +83,7 @@ const (
 	SeatEconomyActivity    SeatCommandKind = 47 // S, Modern, schema 3
 	SeatInk                SeatCommandKind = 48 // D, online, schema 4
 	SeatInkErase           SeatCommandKind = 49 // D, online, schema 4
+	SeatInkText            SeatCommandKind = 50 // D, online, schema 4
 	SeatGameplay           SeatCommandKind = 255
 )
 
@@ -385,6 +386,14 @@ type InkPayload struct {
 	Points []CommandPoint
 }
 
+// InkTextPayload is kind 50: one short UTF-8 label anchored at a single world
+// point. It shares the layer, the visibility and the identity space with the
+// drawn annotations, so an eraser names it the same way.
+type InkTextPayload struct {
+	Point CommandPoint
+	Text  string
+}
+
 // The ink modes of kind 48. They are wire numbers.
 const (
 	InkStroke uint8 = 1 // freehand polyline
@@ -392,6 +401,7 @@ const (
 	InkRect   uint8 = 3 // an axis-aligned world rectangle, first point to opposite corner
 	InkDot    uint8 = 4 // one filled dot at the single point
 	InkCircle uint8 = 5 // a circle: the first point is the centre, the second sets the radius
+	InkText   uint8 = 6 // a short label anchored at the single point, carried in Text
 )
 
 // InkErasePayload is kind 49: one annotation removed from the shared layer,
@@ -450,6 +460,7 @@ type SeatCommand struct {
 	EconomyActivity    EconomyActivityPayload
 	Ink                InkPayload
 	InkErase           InkErasePayload
+	InkText            InkTextPayload
 }
 
 // clone deep-copies the variable payload storage, so a caller may reuse its

@@ -168,6 +168,9 @@ func seatWireLayouts() []seatWireCase {
 		cases = append(cases, seatWireCase{name: "ink circle", context: context,
 			command: SeatCommand{Kind: SeatInk, Ink: InkPayload{Mode: InkCircle, Points: []CommandPoint{{X: 4, Z: 4}, {X: 4, Z: 10}}}},
 			wire:    cat(48, 5, 2, 8, 0, 8, 8, 0, 20), since: seatSchemaV4})
+		cases = append(cases, seatWireCase{name: "ink text", context: context,
+			command: SeatCommand{Kind: SeatInkText, InkText: InkTextPayload{Point: CommandPoint{X: 1, Z: 1}, Text: "HI"}},
+			wire:    cat(50, 2, 0, 2, 2, "HI"), since: seatSchemaV4})
 		cases = append(cases, seatWireCase{name: "ink erase", context: context,
 			command: SeatCommand{Kind: SeatInkErase, InkErase: InkErasePayload{Owner: 3, ID: 258}},
 			wire:    cat(49, 3, 0x82, 0x02), since: seatSchemaV4})
@@ -301,7 +304,7 @@ func checkSeatDecodeEverywhere(t testing.TB, payload []byte) bool {
 			t.Fatalf("payload %x in context %d: version 2 accepted %v (%+v), version 3 accepted %v (%+v)", payload, context, ok2, v2, ok3, v3)
 		}
 		v4, ok4 := decodeSeatChecked(t, seatSchemaV4, context, payload)
-		inkKind := ok4 && (v4.Kind == SeatInk || v4.Kind == SeatInkErase)
+		inkKind := ok4 && (v4.Kind == SeatInk || v4.Kind == SeatInkErase || v4.Kind == SeatInkText)
 		if ok3 != (ok4 && !inkKind) || ok3 && !sameSeatCommand(v3, v4) {
 			t.Fatalf("payload %x in context %d: version 3 accepted %v (%+v), version 4 accepted %v (%+v)", payload, context, ok3, v3, ok4, v4)
 		}

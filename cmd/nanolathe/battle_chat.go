@@ -6,6 +6,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
+	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
 )
 
@@ -20,6 +21,12 @@ type battleChatState struct {
 	mode chatRecipientMode
 
 	// Battle-local host input policy; see DESIGN_INTERFACE_HUD_INPUT §3.9.
+	// inkText marks the line as a map label rather than a chat line: Enter
+	// puts inkPoint's text on the ground, an empty line drops the plain dot,
+	// and nothing reaches the chat log (battle_ink.go).
+	inkText  bool
+	inkPoint session.CommandPoint
+
 	commandHistory   []string
 	historyIndex     int
 	historyDraft     string
@@ -85,7 +92,7 @@ func (b *battleSession) closeTalk() {
 	}
 	b.hud.talkPanel.SetText("TALK", "")
 	b.hud.talkPanel.ResetPress()
-	b.chat.active = false
+	b.chat.active, b.chat.inkText = false, false
 	b.chat.resetHistoryRecall()
 	b.developer.quickkeysDisabled = false
 }
@@ -129,14 +136,34 @@ func (b *battleSession) serviceTalk(in *input.State) {
 		frame.PointerEvents = nil
 	}
 	frame.DisableQuickKeys = b.developer.quickkeysDisabled
+	// A label line's Enter is read here rather than from the editor: an empty
+	// editor fires nothing when it is confirmed, and the chord still means the
+	// plain dot in that case.
+	enter := false
+	if b.chat.inkText && !cancel {
+		for _, token := range frame.Tokens {
+			if token.Kind == input.TokenEdit && token.Key == input.KeyEnter {
+				enter = true
+				break
+			}
+		}
+	}
 	result := b.serviceTalkHistory(frame)
-	if result.Fired && result.FiredIndex == b.hud.talkPanel.Index("TALK") {
+	switch {
+	case enter:
+		if text := b.hud.talkPanel.TextOf("TALK"); text != "" {
+			b.submitInkText(text)
+		} else {
+			b.submitInk(session.InkDot, []session.CommandPoint{b.chat.inkPoint})
+		}
+		b.closeTalk()
+	case result.Fired && result.FiredIndex == b.hud.talkPanel.Index("TALK"):
 		text := b.hud.talkPanel.TextOf("TALK")
-		if text != "" && !cancel {
+		if text != "" && !cancel && !b.chat.inkText {
 			b.commitLocalChat(text)
 		}
 		b.closeTalk()
-	} else if cancel {
+	case cancel:
 		// The editor had already lost its capture, so the Escape did not
 		// reach it; the cancel still closes the line without committing.
 		b.closeTalk()
@@ -154,7 +181,9 @@ func (b *battleSession) serviceTalkHistory(frame ui.WidgetFrame) ui.ServiceResul
 	p := b.hud.talkPanel
 	index := p.Index("TALK")
 	measure := func(text string) int { return b.talkMeasure(index, text) }
-	for len(b.chat.commandHistory) != 0 && p.EditorIndex() == index && p.EditorCaptured() {
+	// A label line has no command history to recall: Up and Down stay the
+	// editor's own.
+	for !b.chat.inkText && len(b.chat.commandHistory) != 0 && p.EditorIndex() == index && p.EditorCaptured() {
 		arrow := -1
 		for i, token := range frame.Tokens {
 			if token.Kind == input.TokenEdit && (token.Key == input.KeyUp || token.Key == input.KeyDown) {

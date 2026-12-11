@@ -256,7 +256,7 @@ func onlineKindAdmission(k SeatCommandKind) string {
 	case SeatOrder, SeatStop, SeatActivation, SeatFactoryBuild, SeatCancelProduction, SeatStockpile,
 		SeatGroupAssign, SeatStance, SeatCloak, SeatSelfDestruct, SeatATM, SeatSetResource, SeatGive,
 		SeatMakeSelectable, SeatMeteor, SeatCancelQueuedMove, SeatSpawn, SeatBuilderOptions, SeatCommunityKickout, SeatEconomyActivity,
-		SeatInk, SeatInkErase:
+		SeatInk, SeatInkErase, SeatInkText:
 		return ""
 	case SeatMobileBuild, SeatCommunityOrderDrag:
 		return m5Gate + ": known-site admission reads the issuing seat's map knowledge"
@@ -292,7 +292,7 @@ func replayKindAdmission(k SeatCommandKind) string {
 		SeatStockpile, SeatGroupAssign, SeatStance, SeatCloak, SeatSelfDestruct, SeatNoShake, SeatATM,
 		SeatSetResource, SeatSetLogo, SeatView, SeatGive, SeatMakeSelectable, SeatVisibility, SeatDoubleShot,
 		SeatHalfShot, SeatMeteor, SeatCancelQueuedMove, SeatSpawn, SeatBuilderOptions, SeatCommunityOrderDrag,
-		SeatCommunityKickout, SeatDeveloperSpawn, SeatEconomyActivity, SeatGameplay, SeatInk, SeatInkErase:
+		SeatCommunityKickout, SeatDeveloperSpawn, SeatEconomyActivity, SeatGameplay, SeatInk, SeatInkErase, SeatInkText:
 		return ""
 	case SeatSelectionReplace, SeatSelectionToggle, SeatSelectionClear, SeatBuildPage, SeatGroupRecall, SeatBigBrother, SeatShiftState:
 		return "a recorded kind; local interface state has no replay payload"
@@ -829,6 +829,8 @@ func (c *SeatCommand) unselectedZero() bool {
 		d.Ink = InkPayload{}
 	case SeatInkErase:
 		d.InkErase = InkErasePayload{}
+	case SeatInkText:
+		d.InkText = InkTextPayload{}
 	}
 	o := &d.Order
 	return len(o.Actors) == 0 && o.Code == 0 && o.Target == (pool.UnitRef{}) && o.Position == (CommandPosition{}) &&
@@ -920,6 +922,9 @@ func (s *Session) bindSeatCommand(q *seatQueued, issuer uint8) boundCommand {
 	case SeatInkErase:
 		h.Kind = HumanInkErase
 		h.InkErase = HumanInkEraseCommand{Owner: c.InkErase.Owner, ID: c.InkErase.ID}
+	case SeatInkText:
+		h.Kind = HumanInkText
+		h.InkText = HumanInkTextCommand{Point: c.InkText.Point, Text: c.InkText.Text}
 	case SeatNoShake:
 		h.Kind = HumanNoShake
 	case SeatATM:

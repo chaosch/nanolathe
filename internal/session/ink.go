@@ -34,9 +34,28 @@ func (s *Session) applyInk(c HumanInkCommand, issuer uint8, tick uint32) {
 	for i, p := range c.Points {
 		points[i] = frame.InkPoint{X: p.X, Y: p.Y, Z: p.Z}
 	}
+	s.pushInk(frame.InkStroke{Owner: issuer, Mode: c.Mode, Points: points, Tick: tick})
+}
+
+// applyInkText appends one admitted label. It shares the layer, the identity
+// space and the bound with the drawn strokes, so an eraser names a label the
+// same way it names a stroke.
+func (s *Session) applyInkText(c HumanInkTextCommand, issuer uint8, tick uint32) {
+	if s == nil || c.Text == "" || len(c.Text) > seatMaxInkTextBytes {
+		return
+	}
+	s.pushInk(frame.InkStroke{Owner: issuer, Mode: InkText, Points: []frame.InkPoint{
+		{X: c.Point.X, Y: c.Point.Y, Z: c.Point.Z},
+	}, Text: c.Text, Tick: tick})
+}
+
+// pushInk gives one annotation its identity and appends it, dropping the oldest
+// whole annotation once the layer is full.
+func (s *Session) pushInk(stroke frame.InkStroke) {
 	l := &s.ink
 	l.next++
-	l.strokes = append(l.strokes, frame.InkStroke{Owner: issuer, ID: l.next, Mode: c.Mode, Points: points, Tick: tick})
+	stroke.ID = l.next
+	l.strokes = append(l.strokes, stroke)
 	if len(l.strokes) > inkMaxStrokes {
 		l.strokes = append(l.strokes[:0], l.strokes[len(l.strokes)-inkMaxStrokes:]...)
 	}

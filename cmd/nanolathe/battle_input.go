@@ -167,7 +167,7 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	// An allied-drawing gesture owns the pointer while a shape modifier is
 	// held with an empty selection. It runs after the command drag, so
 	// Alt-construction grids and armed move gestures keep their pointer.
-	if b.serviceInk(in, mouse) {
+	if b.serviceInk(in, cl, mouse) {
 		return
 	}
 	if b.serviceResourceClick(in, cl, mouse, pointerModifiers) {

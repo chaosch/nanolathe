@@ -27,6 +27,49 @@ func TestApplyInkPublishesTheStroke(t *testing.T) {
 	}
 }
 
+// TestApplyInkTextPublishesTheLabel: an admitted line becomes one annotation
+// carrying its text, its point and the drawing seat, and shares the layer's
+// identity space with the drawn strokes.
+func TestApplyInkTextPublishesTheLabel(t *testing.T) {
+	s := &Session{}
+	s.applyInk(HumanInkCommand{Mode: InkDot, Points: []CommandPoint{{}}}, 1, 10)
+	s.applyInkText(HumanInkTextCommand{Point: CommandPoint{X: 7, Z: -7}, Text: "开工"}, 2, 11)
+	got := s.inkFrameStatus(12)
+	if len(got) != 2 {
+		t.Fatalf("published %d annotations, want 2", len(got))
+	}
+	label := got[1]
+	if label.Mode != InkText || label.Text != "开工" || label.Owner != 2 || label.Tick != 11 {
+		t.Fatalf("label %+v, want the seat's text at tick 11", label)
+	}
+	if len(label.Points) != 1 || label.Points[0].X != 7 || label.Points[0].Z != -7 {
+		t.Fatalf("label point %+v, want the recorded one", label.Points)
+	}
+	if label.ID <= got[0].ID {
+		t.Fatalf("label identity %d after %d, want the layer's next", label.ID, got[0].ID)
+	}
+	// The eraser names a label the same way it names a stroke.
+	s.eraseInk(HumanInkEraseCommand{Owner: 2, ID: label.ID}, 2, 13)
+	if rest := s.inkFrameStatus(13); len(rest) != 1 || rest[0].Mode != InkDot {
+		t.Fatalf("layer %+v after erasing the label", rest)
+	}
+}
+
+// TestApplyInkTextRejectsEmptyAndOverlong: the layer never takes a blank line
+// or one past the wire's limit, so every published label can be encoded.
+func TestApplyInkTextRejectsEmptyAndOverlong(t *testing.T) {
+	s := &Session{}
+	s.applyInkText(HumanInkTextCommand{Text: ""}, 1, 1)
+	long := make([]byte, seatMaxInkTextBytes+1)
+	for i := range long {
+		long[i] = 'a'
+	}
+	s.applyInkText(HumanInkTextCommand{Text: string(long)}, 1, 1)
+	if got := s.inkFrameStatus(1); len(got) != 0 {
+		t.Fatalf("layer took %+v", got)
+	}
+}
+
 // TestInkStrokesStayUntilErased: an annotation has no life of its own; it
 // leaves the layer only when the eraser names it or the bound pushes it out.
 func TestInkStrokesStayUntilErased(t *testing.T) {

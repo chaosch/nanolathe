@@ -41,6 +41,10 @@ const HumanInk HumanCommandKind = 48
 // stroke identity.
 const HumanInkErase HumanCommandKind = 49
 
+// HumanInkText places one short label on the shared layer: an annotation the
+// allies read, filtered by the same alliance rule as a drawn stroke.
+const HumanInkText HumanCommandKind = 50
+
 // HumanEconomyActivityCommand pauses until an explicit resume.
 // The selected activity controls both resources.
 type HumanEconomyActivityCommand struct {
@@ -59,6 +63,12 @@ type HumanInkCommand struct {
 type HumanInkEraseCommand struct {
 	Owner uint8
 	ID    uint32
+}
+
+// HumanInkTextCommand is one label at a world point.
+type HumanInkTextCommand struct {
+	Point CommandPoint
+	Text  string
 }
 
 const (
@@ -400,6 +410,7 @@ type HumanCommand struct {
 	Kind               HumanCommandKind
 	Ink                HumanInkCommand
 	InkErase           HumanInkEraseCommand
+	InkText            HumanInkTextCommand
 	Selection          HumanSelectionCommand
 	Order              HumanOrderCommand
 	Stop               HumanStopCommand
@@ -1562,6 +1573,8 @@ func (s *Session) applyBoundPlayerCommand(b *boundCommand, tick uint32) bool {
 		s.applyInk(c.Ink, b.issuer, tick)
 	case HumanInkErase:
 		s.eraseInk(c.InkErase, b.issuer, tick)
+	case HumanInkText:
+		s.applyInkText(c.InkText, b.issuer, tick)
 	case HumanSpawn:
 		s.applySpawnCommand(c.Spawn, b.issuer, tick)
 	case HumanDeveloperSpawn:

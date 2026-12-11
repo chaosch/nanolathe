@@ -16,6 +16,7 @@ package main
 
 import (
 	"math"
+	"unicode/utf8"
 
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
@@ -71,6 +72,10 @@ const (
 	// ends, before the warning leaves the radar altogether: ten seconds at the
 	// 30 Hz command clock, long enough to look at after the cue has passed.
 	inkLingerTicks = 300
+	// inkTextBytes is how many bytes one label may carry: the seat command's
+	// own limit (session), mirrored here so the editor stops at the same place
+	// the wire does.
+	inkTextBytes = 96
 	// inkCircleChords is how many chords a drawn circle uses.
 	inkCircleChords = 48
 	// inkChimeAlias is the interface cue the radar lock plays: the retail
@@ -108,7 +113,7 @@ type battleInk struct {
 
 // serviceInk runs the drawing and erasing gestures. It reports whether it
 // consumed the pointer sample.
-func (b *battleSession) serviceInk(in *input.State, mouse input.MouseState) bool {
+func (b *battleSession) serviceInk(in *input.State, cl *client.Client, mouse input.MouseState) bool {
 	if b == nil || b.cam == nil || b.sess == nil || in == nil || in.Kbd == nil {
 		return false
 	}
@@ -143,9 +148,11 @@ func (b *battleSession) serviceInk(in *input.State, mouse input.MouseState) bool
 	// unit gate: a dot is an annotation, not a pick.
 	if mods.Ctrl && !mods.Alt {
 		if event, ok := in.CurrentPointer(); ok && event.Kind == input.LeftDoubleClick {
-			if point, ok := b.inkWorldPoint(mx, my); ok {
-				b.submitInk(session.InkDot, []session.CommandPoint{point})
-			}
+			// The first click of the pair opens a freehand gesture like any
+			// other Ctrl press, and that gesture is not what the chord means.
+			g := &b.ink
+			g.active, g.points = false, g.points[:0]
+			b.openInkText(mx, my, cl)
 			return true
 		}
 	}
@@ -278,6 +285,96 @@ func (b *battleSession) submitInk(mode uint8, points []session.CommandPoint) {
 	}})
 }
 
+// openInkText asks for a label at the pointer. The chat line is the only text
+// editor the shell already has, so the dot's chord borrows it: the editor
+// opens empty with the caret in it, and Enter puts what was typed on the
+// ground in the seat's colour. An empty Enter keeps the chord's older meaning
+// and drops the plain dot; Escape or a right click puts nothing there.
+func (b *battleSession) openInkText(mx, my int32, cl *client.Client) {
+	point, ok := b.inkWorldPoint(mx, my)
+	if !ok {
+		return
+	}
+	if b.beginInkLine(cl, point) {
+		return
+	}
+	// No line could be opened, so the chord keeps its older meaning. The
+	// reason is logged once per attempt: a GUI set without the chat window,
+	// or a row that refused the focus, is otherwise invisible in a battle.
+	b.submitInk(session.InkDot, []session.CommandPoint{point})
+}
+
+// beginInkLine opens the chat line as a label editor and reports whether the
+// line is ready for typing. It deliberately does not go through openTalk: a
+// label is not a chat message, so the recipient rows, the history recall and
+// the watcher rules of a chat line do not apply, and the window is forced open
+// here rather than left to whatever state the GUI set authored.
+func (b *battleSession) beginInkLine(cl *client.Client, point session.CommandPoint) bool {
+	if b == nil || b.hud == nil || b.chat.active || b.localChatWatcher() {
+		return false
+	}
+	b.hud.openTalkWindow()
+	p, window := b.hud.talkPanel, b.hud.talkWin
+	if p == nil || window == nil {
+		log.Printf("nanolathe: map ink: no chat window to type in; guis/talk.gui did not load")
+		return false
+	}
+	index := p.Index("TALK")
+	if index < 0 || index >= len(window.Gadgets) {
+		log.Printf("nanolathe: map ink: the chat window has no TALK row")
+		return false
+	}
+	// A row authored inactive, or greyed while the window is closed, refuses
+	// the focus the editor needs; the label is not a chat message, so the row
+	// is opened here rather than inherited.
+	window.Gadgets[index].GrayedOut = 0
+	p.SetActiveAt(index, true)
+	p.SetTextAt(index, "")
+	if !p.FocusEditor(index) {
+		log.Printf("nanolathe: map ink: TALK row %d refused focus (kind=%d active=%v)", index, window.Gadgets[index].Kind, p.ActiveAt(index))
+		return false
+	}
+	b.chat.active, b.chat.ownsFrame = true, true
+	b.chat.inkText, b.chat.inkPoint = true, point
+	b.chat.resetHistoryRecall()
+	if b.dragScrollActive {
+		b.endDragScroll(cl)
+	}
+	b.playUICue(cl, "SmallButton")
+	return true
+}
+
+// submitInkText hands one label to the command queue. Online the capture turns
+// it into seat command 50; the text is clamped on a rune boundary to the width
+// the wire allows, so a player typing past the limit keeps whole characters.
+func (b *battleSession) submitInkText(text string) {
+	text = inkTextClamp(text)
+	if text == "" {
+		return
+	}
+	point := b.chat.inkPoint
+	_ = b.enqueueHumanCommand(session.HumanCommand{Kind: session.HumanInkText, InkText: session.HumanInkTextCommand{
+		Point: point, Text: text,
+	}})
+}
+
+// inkTextClamp trims a line to the wire's limit without splitting a rune.
+func inkTextClamp(text string) string {
+	for _, r := range text {
+		if r < 0x20 || r == 0x7f {
+			return text[:0] // control bytes never reach a label
+		}
+	}
+	if len(text) <= inkTextBytes {
+		return text
+	}
+	cut := inkTextBytes
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
 // eraseInkAt removes the stroke nearest the pointer, if one is within the
 // pick radius, and reports whether it erased anything.
 func (b *battleSession) eraseInkAt(mx, my int32) bool {
@@ -285,8 +382,14 @@ func (b *battleSession) eraseInkAt(mx, my int32) bool {
 	if !ok || cur == nil || len(cur.Ink) == 0 {
 		return false
 	}
+	// Pick in record space: the strokes are projected at the view step.
+	mx, my = b.inkPointerRecord(mx, my)
 	viewer := b.sess.LocalOwner
-	bestDist := int32(inkHitRadius * inkHitRadius)
+	reach := int32(inkHitRadius)
+	if w := int32(b.inkWidth()); w+2 > reach {
+		reach = w + 2
+	}
+	bestDist := reach * reach
 	var best frame.InkStroke
 	found := false
 	consider := func(d int32, s frame.InkStroke) {
@@ -298,7 +401,7 @@ func (b *battleSession) eraseInkAt(mx, my int32) bool {
 		if !b.sess.InkVisibleTo(stroke.Owner, viewer) {
 			continue
 		}
-		if stroke.Mode == session.InkDot {
+		if stroke.Mode == session.InkDot || stroke.Mode == session.InkText {
 			for _, p := range stroke.Points {
 				x, y := b.inkScreen(p.X, p.Y, p.Z)
 				consider(inkDist2(mx, my, x, y), stroke)
@@ -392,8 +495,22 @@ func (b *battleSession) inkWorldPoint(mx, my int32) (session.CommandPoint, bool)
 	if b == nil || b.cam == nil {
 		return session.CommandPoint{}, false
 	}
-	wx, wz := b.cam.ScreenToWorld(mx+camera.OriginX, my+camera.OriginY)
+	rx, ry := b.inkPointerRecord(mx, my)
+	wx, wz := b.cam.ScreenToWorldRecord(rx+camera.OriginX, ry+camera.OriginY)
 	return session.CommandPoint{X: wx, Y: 0, Z: wz}, true
+}
+
+// inkPointerRecord puts a presented pointer into the space the marks are
+// recorded in. The pointer names a pixel of the zoomed picture while every
+// mark is projected at the view step, so the two only line up at the largest
+// zoom unless the pointer is bridged first — which is why erasing used to work
+// only there (DESIGN_GPU_RENDERER §16.4).
+func (b *battleSession) inkPointerRecord(mx, my int32) (int32, int32) {
+	if b == nil || b.cam == nil {
+		return mx, my
+	}
+	sx, sy := b.cam.ScreenToRecord(mx+camera.OriginX, my+camera.OriginY)
+	return sx - camera.OriginX, sy - camera.OriginY
 }
 
 // inkChimeTicks is how long the radar lock keeps blinking: the length of the
@@ -581,6 +698,15 @@ func (b *battleSession) drawInkGesture(c *client.Client, cur *frame.Frame) {
 // disc twice the stroke width, everything else as a thick line of that width.
 func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour byte) {
 	width := b.inkWidth()
+	if s.Mode == session.InkText {
+		if len(s.Points) != 0 {
+			x, y := b.inkScreen(s.Points[0].X, s.Points[0].Y, s.Points[0].Z)
+			drawLabelText(c, s.Text, int(x), int(y)-labelTextHeight()/2, colour, func(px, py, pw, ph int, fill byte) {
+				c.UIFillRect(px, py, pw, ph, fill)
+			})
+		}
+		return
+	}
 	if s.Mode == session.InkDot {
 		for _, p := range s.Points {
 			x, y := b.inkScreen(p.X, p.Y, p.Z)
