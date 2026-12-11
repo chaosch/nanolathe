@@ -36,9 +36,10 @@ const (
 	inkFallbackWidth = 4
 	// inkHitRadius is how close the eraser must click to a stroke.
 	inkHitRadius = 6
-	// inkSearchTicks is how long the radar searches before it locks: one and
-	// a half seconds at the simulation rate.
-	inkSearchTicks = 45
+	// inkSearchTicks is how long the radar searches before it locks: three
+	// seconds at the simulation rate, one second a round. A shorter sweep read
+	// as a flicker once the triangles had the whole screen to cross.
+	inkSearchTicks = 90
 	// inkLockBlink is one phase of the locked radar blink, in ticks.
 	inkLockBlink = 4
 	// inkSearchRounds is how many times the radar gathers before it settles,
@@ -653,6 +654,10 @@ func (b *battleSession) drawInkRadar(c *client.Client, cur *frame.Frame) {
 	if !ok {
 		return
 	}
+	// The warning crosses the whole game view, so it needs the framebuffer's
+	// own size rather than the play area's.
+	screenW, screenH := c.Size()
+	viewW, viewH := int32(screenW), int32(screenH)
 	canvasW := layout.Right() + 1
 	canvasH := layout.Bottom() + 1
 	dstW, dstH := dst.X2-dst.X1+1, dst.Y2-dst.Y1+1
@@ -718,8 +723,9 @@ func drawInkGather(c *client.Client, tx, ty int32, screenW, screenH int32, age u
 		for j := 0; j < inkGatherArrows; j++ {
 			// Each arrow in a train trails the one ahead by a fixed slice of
 			// the round, so several are on screen at once and they arrive in
-			// file.
-			step := f - float64(j)*0.26
+			// file. Six of them need a shorter slice than three did, or the
+			// train spreads past the round and thins out again.
+			step := f - float64(j)*inkGatherSpacing
 			if step <= 0 {
 				continue
 			}

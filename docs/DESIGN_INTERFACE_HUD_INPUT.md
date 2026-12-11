@@ -6605,12 +6605,15 @@ world, hence over every fog state. A stroke is a smooth thick line of
 a block brush. Marks never expire; the layer keeps the most recent 512.
 
 **Radar.** The small map never redraws the stroke path. A fresh mark is
-hunted: eight bearings each send a short train of small triangles flying in on
-the spot from beyond the radar's rim, blinking as they travel, and the trains
-run three rounds before a four-corner bracket settles on the spot. The lock
-then plays its cue once and blinks until that cue's own length runs out; the
-bracket holds steady for a further 90 ticks and the warning leaves the radar
-altogether. Triangles, bracket and blink all wear the drawing seat's player
+hunted: eight bearings each send a train of six small triangles flying in on the
+spot, blinking as they travel, and the trains run three rounds of a second each
+before a four-corner bracket settles on the spot. Each train starts where its bearing
+leaves the screen — the framebuffer's own size, not the play area's, which is
+the map in world pixels — so the search crosses the whole battlefield and pulls
+the eye there; a bearing the radar corner leaves within 96 pixels is dropped,
+because it would only flash on the spot. The lock then plays its cue once and
+blinks; the bracket keeps blinking for a further 300 ticks, ten seconds, and
+only then does the warning leave the radar altogether. Triangles, bracket and blink all wear the drawing seat's player
 colour, so the radar names who is calling. The triangles are drawn as small
 solid wedges in the same two-pixel brush as the stroke, so the effect reads in
 the interface's own scale rather than as a smooth vector shape.
