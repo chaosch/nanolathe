@@ -169,6 +169,15 @@ func (StrictRules) AllowedFacings(*Service, *content.UnitDef) content.FacingMask
 
 // AllowedFacings exposes authored facings only for building definitions while
 // CP-CON-5 is enabled in this service's projected Community table.
+//
+// The rotations key, when it is present, is the author's complete answer: the
+// mask it names, including an empty mask that pins the structure south. When the
+// key is absent the engine answers instead, because the turn is oriented
+// geometry rather than an authored animation: a structure turns whenever its
+// yard rebuilds at 90 degrees and no cell of that yard depends on the ground
+// under it, so one definition ships a turned mouth instead of the four
+// per-facing copies a mod would otherwise author (community patch engine
+// CP-CON-5).
 func (CommunityRules) AllowedFacings(s *Service, def *content.UnitDef) content.FacingMask {
 	if s == nil || !s.Community.StructureRotation || def == nil || def.BMCode != 0 {
 		return content.FacingSouth

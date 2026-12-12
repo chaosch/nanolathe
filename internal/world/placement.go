@@ -347,6 +347,26 @@ func (y YardCell) Selects(open bool) bool {
 // occupant on this yard cell [04 §6.2].
 func (y YardCell) TestsOccupancy() bool { return y&0x06 != 0 }
 
+// The three control bytes whose meaning depends on the ground under the cell:
+// 'w' 0x37 and 'y' 0x29 carry the water bits, and 'G' 0x8f requires a
+// geothermal vent [04 §6.2] C10 [05 "Geothermal requirement"].
+const (
+	yardWaterControl      YardCell = 0x37
+	yardWaterSlopeControl YardCell = 0x29
+	yardGeothermalControl YardCell = 0x8f
+)
+
+// BindsTerrain reports whether the cell's meaning comes from the terrain it
+// covers, so a footprint rotation would move that requirement to another side
+// instead of turning it with the structure.
+func (y YardCell) BindsTerrain() bool {
+	switch y {
+	case yardWaterControl, yardWaterSlopeControl, yardGeothermalControl:
+		return true
+	}
+	return false
+}
+
 // ParseYardMap fills a footX*footZ row-major yard buffer from an authored
 // YardMap string using the retail character rules and a bounded exhausted-
 // input policy [04 §6.2] C10 [fmt fbi].
@@ -416,7 +436,7 @@ func yardControlByte(ch byte) (YardCell, bool) {
 	case 'C':
 		return 0x35, true // [04 §6.2] C10
 	case 'G':
-		return 0x8f, true // [04 §6.2] C10 bit7 geothermal [05 "Geothermal requirement"]
+		return yardGeothermalControl, true // [04 §6.2] C10 bit7 geothermal [05 "Geothermal requirement"]
 	case 'O':
 		return 0x2b, true // [04 §6.2] C10
 	case 'Y':
@@ -428,9 +448,9 @@ func yardControlByte(ch byte) (YardCell, bool) {
 	case 'o':
 		return 0x2f, true // [04 §6.2] C10
 	case 'w':
-		return 0x37, true // [04 §6.2] C10
+		return yardWaterControl, true // [04 §6.2] C10
 	case 'y':
-		return 0x29, true // [04 §6.2] C10
+		return yardWaterSlopeControl, true // [04 §6.2] C10
 	}
 	return 0, false
 }

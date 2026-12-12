@@ -118,6 +118,7 @@ type UnitDef struct {
 	// research/extensions/community-patch-engine.md, CP-UD-1/2, CP-CON-5 and
 	// CP-DMG-3.
 	Rotations                 FacingMask // south is always present; authored letters add E/N/W
+	RotationsAuthored         bool       // the rotations key is present, so the mask is the author's answer
 	VeterancyThresholds       []uint32   // invalid tokens dropped; empty/all-invalid uses 5,10,15,20,25
 	VeterancyAccuracyBuffRate int32      // absent defaults to 12; authored values <= 0 compile to off (0)
 	TransportedExplodeAs      string
@@ -556,7 +557,7 @@ func compileUnitSection(section *formats.Section, logicalPath string, language s
 	wspe, _ := section.StringValue("wspe_badtargetcategory", "none")
 	noChase, _ := section.StringValue("nochasecategory", "none")
 	aiWeight, _ := section.StringValue("ai_weight", "")
-	rotationsRaw, _ := authoredUnitExtension(section, "rotations", unitExtRotations, &extensionKeys)
+	rotationsRaw, rotationsAuthored := authoredUnitExtension(section, "rotations", unitExtRotations, &extensionKeys)
 	thresholdsRaw, thresholdsAuthored := authoredUnitExtension(section, "veterancythresholds", unitExtVeterancyThresholds, &extensionKeys)
 	if !thresholdsAuthored {
 		thresholdsRaw = "5 10 15 20 25"
@@ -802,6 +803,7 @@ func compileUnitSection(section *formats.Section, logicalPath string, language s
 		NoChaseCategory:           noChase,
 		AIWeight:                  aiWeight,
 		Rotations:                 compileFacingMask(rotationsRaw),
+		RotationsAuthored:         rotationsAuthored,
 		VeterancyThresholds:       veterancyThresholds,
 		VeterancyAccuracyBuffRate: veterancyAccuracyBuffRate,
 		TransportedExplodeAs:      transportedExplodeAs,

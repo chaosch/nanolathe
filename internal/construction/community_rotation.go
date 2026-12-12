@@ -22,6 +22,42 @@ type rotationCacheKey struct {
 	facing units.StructureFacing
 }
 
+// ExitCorridor reports the factory mouth this structure turns with itself: the
+// oriented yard cells the building releases only while its yard is closed —
+// the pad a product leaves through — in footprint-local cell offsets, and the
+// corridor's centroid in the same local units. Both follow the facing because
+// the yard is oriented geometry, which is what lets one definition ship from a
+// turned mouth instead of the four per-facing copies a mod would otherwise
+// author (community patch engine CP-CON-5).
+//
+// A structure with no closed-only cell has no corridor to report, and callers
+// then draw nothing rather than guess a mouth.
+func (g StructureGeometry) ExitCorridor() (cells [][2]int32, centreX, centreZ float64, ok bool) {
+	width := int(g.FootprintX)
+	if width <= 0 || g.FootprintZ <= 0 || len(g.Yard) != width*int(g.FootprintZ) {
+		return nil, 0, 0, false
+	}
+	var sumX, sumZ int64
+	for i, cell := range g.Yard {
+		// Closed-only is the authored p'c'/'C' pad: the yard selects it while
+		// shut and releases it while open [04 R-COLL-01 §4].
+		if !cell.Selects(false) || cell.Selects(true) {
+			continue
+		}
+		x, z := int32(i%width), int32(i/width)
+		cells = append(cells, [2]int32{x, z})
+		sumX += int64(x)*2 + 1 // cell centres, so the mean lands on half cells
+		sumZ += int64(z)*2 + 1
+	}
+	if len(cells) == 0 {
+		return nil, 0, 0, false
+	}
+	n := float64(len(cells))
+	centreX = float64(sumX)/n/2 - float64(width)/2
+	centreZ = float64(sumZ)/n/2 - float64(g.FootprintZ)/2
+	return cells, centreX, centreZ, true
+}
+
 // AllowedFacings returns the selected gameplay answer for a definition.
 func (s *Service) AllowedFacings(def *content.UnitDef) content.FacingMask {
 	return s.rules().AllowedFacings(s, def)

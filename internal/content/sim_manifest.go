@@ -392,6 +392,10 @@ func unitSemanticDigest(u *UnitDef) [32]byte {
 	// values, defaults included, are what the rules read, so they are encoded
 	// here unconditionally.
 	d.u8(uint8(u.Rotations))
+	// Whether the key was authored is part of the rules answer: an empty
+	// authored mask pins a structure south while an absent one lets the engine
+	// decide from geometry.
+	d.boolean(u.RotationsAuthored)
 	d.u64(uint64(len(u.VeterancyThresholds)))
 	for _, threshold := range u.VeterancyThresholds {
 		d.u32(threshold)
