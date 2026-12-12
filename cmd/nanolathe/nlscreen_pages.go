@@ -8,6 +8,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/film"
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/modlibrary"
 	"github.com/nanolathe-gg/nanolathe/internal/platform/ebitenapp"
@@ -1049,7 +1050,9 @@ var nlGapKeySteps = []string{"X", "Z", "C", "V", "B", "N"}
 var nlInkWidthSteps = func() []string {
 	out := make([]string, len(settings.MapInkWidths))
 	for i, w := range settings.MapInkWidths {
-		out[i] = fmt.Sprintf("%d px", w)
+		// The unit is translated, the number is not: "{#} px" style patterns
+		// are for text runs, so the width goes through a %d template instead.
+		out[i] = i18n.Tf("%d px", w)
 	}
 	return out
 }()
@@ -1204,7 +1207,7 @@ func (s *nlScreen) controlCards() []nlCard {
 		},
 		{
 			key: "mapink", label: "Map ink", pics: []string{"armmark", "armrad"}, kind: nlHalves,
-			steps: []string{"Off", "On"}, subs: []string{"Chords keep their retail use", "Ctrl marks the map"},
+			steps: []string{"Off", "On"}, subs: []string{"Chords keep their retail use", "Ctrl drag, Alt box, Shift line; right erases"},
 			get: func(d *nlDraft) int { return d.pres.MapInk },
 			set: func(d *nlDraft, v int) { d.pres.MapInk = v },
 			desc: func(*nlDraft, int) string {
@@ -1225,11 +1228,11 @@ func (s *nlScreen) controlCards() []nlCard {
 		},
 		{
 			key: "inkl", label: "Ink layer", pics: []string{"armmark", "armrad"}, kind: nlHalves,
-			steps: []string{"On ground", "Over units"}, subs: []string{"Units cover marks", "Marks cover units"},
+			steps: []string{"On ground", "Foreground"}, subs: []string{"Units cover marks", "Marks cover units"},
 			get: func(d *nlDraft) int { return d.pres.MapInkGround },
 			set: func(d *nlDraft, v int) { d.pres.MapInkGround = v },
 			desc: func(*nlDraft, int) string {
-				return "Where a mark sits relative to the battlefield. On ground paints it into the terrain layer, so a unit walking over an annotation covers it the way it covers the ground it stands on; Over units keeps it above every model, so nothing ever hides it. Ground reads as a drawing on the map, over units as a note pinned to the camera."
+				return "Where a mark sits relative to the battlefield. On ground paints it into the terrain layer, so a unit walking over an annotation covers it the way it covers the ground it stands on; Foreground keeps it above every model, so nothing ever hides it. Ground reads as a drawing on the map, foreground as a note pinned to the camera."
 			},
 			scene:    func(*nlDraft, int) string { return "controls" },
 			enhanced: true,
