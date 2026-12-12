@@ -152,3 +152,187 @@ func TestCompositeBuildCellsKeepAdjacentFactoriesOnAuthoredGrid(t *testing.T) {
 		}
 	}
 }
+
+// A mod that cannot fit the building into one 64x64 frame keeps every slot at
+// the full click box and overlays the crops. The tiling still has to resolve,
+// measured on the frames rather than on the click boxes.
+// Four slots carrying the crops of one building tile a single 64x64 cell, so
+// they become one button whose art is the composed building.
+func TestMergeSplitButtonsComposesOneButton(t *testing.T) {
+	w := &gui.Window{Gadgets: []gui.Gadget{
+		{Kind: gui.KindButton, Name: "root"},
+		{Kind: gui.KindButton, Name: "ARMSYW", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 0, Y: 0, W: 16, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSYN", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 16, Y: 0, W: 32, H: 32}},
+		{Kind: gui.KindButton, Name: "ARMSYE", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 48, Y: 0, W: 16, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSY", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 16, Y: 32, W: 32, H: 32}},
+	}}
+	sizes := []struct{ w, h int }{{16, 64}, {32, 32}, {16, 64}, {32, 32}}
+	values := []byte{11, 22, 33, 44}
+	for n, s := range sizes {
+		g := &w.Gadgets[1+n]
+		pixels := make([]byte, s.w*s.h)
+		for i := range pixels {
+			pixels[i] = values[n]
+		}
+		g.ButtonArtResolved = true
+		g.ButtonArt = &formats.GAFEntry{Name: g.Name, Frames: []formats.GAFFrameRef{{Frame: &formats.GAFFrame{Width: uint16(s.w), Height: uint16(s.h), Pixels: pixels}}}}
+	}
+	h := &retailBattleHUD{}
+	h.mergeSplitButtons(w, nil)
+	active := 0
+	for _, g := range w.Gadgets {
+		if g.Active != 0 {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Fatalf("active gadgets = %d, want the merged button alone", active)
+	}
+	owner := w.Gadgets[4]
+	if !owner.ButtonArtResolved || owner.ButtonArt == nil || len(owner.ButtonArt.Frames) != splitButtonStates {
+		t.Fatalf("owner art = %+v, want a composed three-state entry", owner.ButtonArt)
+	}
+	if owner.Rect != (gui.Rect{X: 0, Y: 0, W: 64, H: 64}) {
+		t.Fatalf("owner rect = %+v, want the merged 64x64 box", owner.Rect)
+	}
+	f := owner.ButtonArt.Frames[0].Frame
+	if f == nil || f.Width != 64 || f.Height != 64 {
+		t.Fatalf("composed frame = %+v, want 64x64", f)
+	}
+	for _, sample := range []struct {
+		index int
+		want  byte
+		name  string
+	}{
+		{0, 11, "left strip"},
+		{32, 22, "middle top"},
+		{63, 33, "right strip"},
+		{40*64 + 20, 44, "middle bottom"},
+	} {
+		if f.Pixels[sample.index] != sample.want || f.Transparent[sample.index] {
+			t.Fatalf("%s pixel = %d, want %d", sample.name, f.Pixels[sample.index], sample.want)
+		}
+	}
+}
+
+// A north-south factory merges its two middle crops into one 32x64 piece and
+// keeps 16x64 strips on either side; the three pieces still fill one cell and
+// must merge into one button the same way the four-piece case does.
+func TestMergeSplitButtonsHandlesThreePieces(t *testing.T) {
+	w := &gui.Window{Gadgets: []gui.Gadget{
+		{Kind: gui.KindButton, Name: "root"},
+		// Button installs rewrite each slot to its own frame size, so the page
+		// carries the crops themselves: 16x64 | 32x64 | 16x64.
+		{Kind: gui.KindButton, Name: "ARMSYW", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 0, Y: 0, W: 16, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSY", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 16, Y: 0, W: 32, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSYE", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 48, Y: 0, W: 16, H: 64}},
+	}}
+	sizes := []struct{ w, h int }{{16, 64}, {32, 64}, {16, 64}}
+	values := []byte{7, 8, 9}
+	for n, s := range sizes {
+		g := &w.Gadgets[1+n]
+		pixels := make([]byte, s.w*s.h)
+		for i := range pixels {
+			pixels[i] = values[n]
+		}
+		g.ButtonArtResolved = true
+		g.ButtonArt = &formats.GAFEntry{Name: g.Name, Frames: []formats.GAFFrameRef{{Frame: &formats.GAFFrame{Width: uint16(s.w), Height: uint16(s.h), Pixels: pixels}}}}
+	}
+	h := &retailBattleHUD{}
+	h.mergeSplitButtons(w, nil)
+	owner := w.Gadgets[2]
+	if owner.Rect != (gui.Rect{X: 0, Y: 0, W: 64, H: 64}) {
+		t.Fatalf("owner rect = %+v, want the merged 64x64 box", owner.Rect)
+	}
+	f := owner.ButtonArt.Frames[0].Frame
+	if f == nil || f.Width != 64 || f.Height != 64 {
+		t.Fatalf("composed frame = %+v, want 64x64", f)
+	}
+	for _, sample := range []struct {
+		index int
+		want  byte
+		name  string
+	}{
+		{0, 7, "west strip"},
+		{32, 8, "middle block"},
+		{63, 9, "east strip"},
+	} {
+		if f.Pixels[sample.index] != sample.want {
+			t.Fatalf("%s pixel = %d, want %d", sample.name, f.Pixels[sample.index], sample.want)
+		}
+	}
+	if w.Gadgets[1].Active != 0 || w.Gadgets[3].Active != 0 {
+		t.Fatal("the two side strips must leave the page")
+	}
+}
+
+// Repeating one unit code across the crops must not turn the owner into a crop
+// itself, which would leave the page with no live button.
+func TestSidebarTileMembersKeepsOwnerWithRepeatedName(t *testing.T) {
+	window := &gui.Window{Gadgets: []gui.Gadget{
+		{Name: "ARMSYE", CommonAttribs: 4, Rect: gui.Rect{X: 0, Y: 0, W: 64, H: 64}},
+		{Name: "ARMSYE", CommonAttribs: 4, Rect: gui.Rect{X: 48, Y: 0, W: 64, H: 64}},
+	}}
+	if members := sidebarTileMembers(window); members["armsye"] {
+		t.Fatalf("members = %v, want the repeated owner kept live", members)
+	}
+}
+
+// A split whose crops keep their authored 64x64 click boxes is measured by the
+// frames they draw, so the compass family still folds into one button even
+// though the rectangles overlap.
+func TestMergeSplitButtonsFoldsCompassFamily(t *testing.T) {
+	w := &gui.Window{Gadgets: []gui.Gadget{
+		{Kind: gui.KindButton, Name: "root"},
+		{Kind: gui.KindButton, Name: "ARMSYW", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 0, Y: 0, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSYN", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 16, Y: 0, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSYE", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 48, Y: 0, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMSY", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 16, Y: 32, W: 64, H: 64}},
+	}}
+	sizes := []struct{ w, h int }{{16, 64}, {32, 32}, {16, 64}, {32, 32}}
+	for n, s := range sizes {
+		g := &w.Gadgets[1+n]
+		pixels := make([]byte, s.w*s.h)
+		for i := range pixels {
+			pixels[i] = byte(n + 1)
+		}
+		g.ButtonArtResolved = true
+		g.ButtonArt = &formats.GAFEntry{Name: g.Name, Frames: []formats.GAFFrameRef{{Frame: &formats.GAFFrame{Width: uint16(s.w), Height: uint16(s.h), Pixels: pixels}}}}
+	}
+	h := &retailBattleHUD{}
+	if !h.mergeSplitButtons(w, nil) {
+		t.Fatal("compass family not folded")
+	}
+	active := 0
+	for _, g := range w.Gadgets {
+		if g.Active != 0 {
+			active++
+		}
+	}
+	if active != 1 { // the one building; the test root carries no Active word
+		t.Fatalf("active gadgets = %d, want the merged button alone", active)
+	}
+	if w.Gadgets[4].Name != "ARMSY" || w.Gadgets[4].Active == 0 {
+		t.Fatalf("owner = %q active=%d, want ARMSY kept", w.Gadgets[4].Name, w.Gadgets[4].Active)
+	}
+	if r := w.Gadgets[4].Rect; r != (gui.Rect{X: 0, Y: 0, W: 64, H: 64}) {
+		t.Fatalf("owner rect = %+v, want the merged 64x64 box at the cell origin", r)
+	}
+	f := w.Gadgets[4].ButtonArt.Frames[0].Frame
+	if f.Width != 64 || f.Height != 64 {
+		t.Fatalf("composed frame = %dx%d, want 64x64", f.Width, f.Height)
+	}
+	for _, sample := range []struct {
+		index int
+		want  byte
+	}{
+		{0, 1},
+		{32, 2},
+		{63, 3},
+		{(32)*64 + 32, 4},
+	} {
+		if f.Pixels[sample.index] != sample.want {
+			t.Fatalf("pixel %d = %d, want %d", sample.index, f.Pixels[sample.index], sample.want)
+		}
+	}
+}

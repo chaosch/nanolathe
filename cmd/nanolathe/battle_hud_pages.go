@@ -337,6 +337,12 @@ func (h *retailBattleHUD) ensureWindowBuilt(name string, window *gui.Window, pag
 		return
 	}
 	h.installWindow(window, page)
+	if h.mergeSplitButtons(window, page) {
+		// The page was authored as one button split across several slots; the
+		// merge rewrites it, so any product list built from the old shapes is
+		// stale.
+		h.sidebarProducts = make(map[sidebarProductCatalogKey]*sidebarProductCatalog)
+	}
 	h.windowBuilt[name] = true
 }
 
