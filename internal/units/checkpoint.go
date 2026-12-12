@@ -406,6 +406,8 @@ func writeCheckpointUnit(e *checkpoint.Encoder, c *CheckpointContext, u *Unit, p
 	}
 	e.Field(path + ".SpotMetal")
 	e.F32(u.SpotMetal)
+	// Diagnostic mirror only: restore derives the facing from Move.Heading
+	// before any derived pass runs [CP-CON-5].
 	e.Field(path + ".StructureFacing")
 	e.U8(uint8(u.StructureFacing))
 	e.Field(path + ".Stunned")

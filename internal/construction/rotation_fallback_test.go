@@ -1,7 +1,9 @@
 package construction
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nanolathe-gg/nanolathe/internal/community"
@@ -333,5 +335,77 @@ func TestTurnedPlantAdmitsItsProduct(t *testing.T) {
 		t.Fatalf("turned plant cannot admit its product at %d,%d..%d,%d: %v",
 			placement.Rect().MinX(), placement.Rect().MinZ(),
 			placement.Rect().MaxX(), placement.Rect().MaxZ(), err)
+	}
+}
+
+// TestTurnedFactoryProducesThroughItsMouth drives a completed vehicle plant
+// turned east through the whole production state: rebuilt yard, opened doors,
+// QueryBuildInfo exit point, snapped footprint, placement gate and allocation.
+// It is the field case the exit-anchor work exists for, so it fails the moment
+// any half of that chain assumes south.
+func TestTurnedFactoryProducesThroughItsMouth(t *testing.T) {
+	lab := newFactoryDef("turnlab", 7, 7, 300)
+	lab.YardMap = "yyoooyy yyoooyy ooooooo oocccoo oocccoo oocccoo oocccoo"
+	mob := exitMobileDef("turnmob", 3, 3)
+	cat := exitCatalog(lab, mob)
+	cat.Movement["exitmove"].MinWaterDepth = -10000
+	terrain := exitTerrain(24, 24)
+	svc, w := exitService(t, terrain, cat)
+	for i := range svc.Economy.Players {
+		svc.Economy.Players[i].Stock[0] = 1e9
+		svc.Economy.Players[i].Stock[1] = 1e9
+		svc.Economy.Players[i].Capacity[0] = 2e9
+		svc.Economy.Players[i].Capacity[1] = 2e9
+	}
+	h, err := w.Create(lab, 0, world.CellToWorld(6), 0, world.CellToWorld(6))
+	if err != nil {
+		t.Fatalf("create plant: %v", err)
+	}
+	labU := w.Unit(h)
+	labU.StructureFacing = units.FacingEast
+	labU.Move.Heading = units.HeadingWithFacing(32768, units.FacingEast)
+	labU.FootprintSizeX, labU.FootprintSizeZ = 7, 7
+	if err := svc.RegisterBuildingPlacement(labU); err != nil {
+		t.Fatalf("register turned plant: %v", err)
+	}
+	bindConstructionFixture(labU, trivialModel(1, nil), true)
+	if !svc.YardOpenTransactionAt(labU, true, 1) {
+		t.Fatal("turned plant refused to open its yard")
+	}
+	if err := QueueFactoryBuild(labU, "turnmob", 1, cat); err != nil {
+		t.Fatalf("queue: %v", err)
+	}
+	stepUntil(t, svc, cat, labU, 8000, "turnmob")
+}
+
+// TestTurnedExitBlockedNamesItsReasonOnceEveryFifteen keeps the silent retry
+// contract for south plants and gives a turned plant one diagnostic line per
+// fifteen consecutive rejections, carrying the gate's own reason.
+func TestTurnedExitBlockedNamesItsReasonOnceEveryFifteen(t *testing.T) {
+	svc := &Service{}
+	var lines []string
+	svc.StatusText = func(text string) { lines = append(lines, text) }
+	def := &content.UnitDef{UnitName: "CORVP"}
+	rect := completedOccupancyRect(t, 4, 4, 7, 7)
+	reason := errors.New("world: cell 10,9 water depth exceeds 12")
+	east := &units.Unit{Handle: pool.Handle(5), StructureFacing: units.FacingEast}
+	south := &units.Unit{Handle: pool.Handle(6), StructureFacing: units.FacingSouth}
+
+	for i := 0; i < 14; i++ {
+		svc.reportTurnedExitBlocked(east, def, rect, reason)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("reported before the fifteenth rejection: %v", lines)
+	}
+	svc.reportTurnedExitBlocked(east, def, rect, reason)
+	if len(lines) != 1 {
+		t.Fatalf("lines=%v, want one diagnostic", lines)
+	}
+	if !strings.Contains(lines[0], "CORVP") || !strings.Contains(lines[0], "water depth") {
+		t.Fatalf("diagnostic %q lacks the product or the gate reason", lines[0])
+	}
+	svc.reportTurnedExitBlocked(south, def, rect, reason)
+	if len(lines) != 1 {
+		t.Fatalf("south plant spoke: %v", lines)
 	}
 }

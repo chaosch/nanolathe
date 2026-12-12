@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/nanolathe-gg/nanolathe/internal/content"
+	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
@@ -270,4 +271,30 @@ func exitAnchor(plant StructureGeometry, def *content.UnitDef) (localX, localZ f
 		return centroidX, -float64(productZ) / 2, true
 	}
 	return centroidX, centroidZ, true
+}
+
+// reportTurnedExitBlocked names why a turned plant stopped handing products out.
+//
+// Retail's blocked exit is silent by contract [05 C17] and a south plant keeps
+// exactly that: this speaks only for a plant whose facing the community layer
+// chose, and only once every fifteen consecutive rejections, so a pad that is
+// merely busy does not stream status text. The line carries the rectangle the
+// gate refused and the gate's own reason — the one fact the silent retry never
+// exposes, and the difference between "waiting for a hull to clear the pad" and
+// "this exit point can never be legal".
+func (s *Service) reportTurnedExitBlocked(factory *units.Unit, def *content.UnitDef, rect world.FootprintRect, err error) {
+	if s == nil || factory == nil || def == nil || err == nil {
+		return
+	}
+	if factory.StructureFacing&3 == units.FacingSouth {
+		return
+	}
+	if s.blockedExits == nil {
+		s.blockedExits = make(map[pool.Handle]uint32)
+	}
+	s.blockedExits[factory.Handle]++
+	if s.blockedExits[factory.Handle]%15 != 0 {
+		return
+	}
+	s.notifyStatus(fmt.Sprintf("%s: exit blocked at %d,%d (%v)", def.UnitName, rect.MinX(), rect.MinZ(), err))
 }

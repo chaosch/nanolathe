@@ -349,6 +349,16 @@ func (s *Service) RestoreBuildingPlacement(u *units.Unit) error {
 	if s == nil || u == nil || u.Def == nil || u.Def.BMCode != 0 {
 		return nil
 	}
+	// Facing is derived creation geometry and travel only as the heading,
+	// rounded to the nearest quarter turn [DESIGN_COMMUNITY_PATCH CP-CON-5].
+	// A restored plant used to come back with the zero facing while its yard,
+	// its script and its heading still described the turned one: the restored
+	// yard was the south one, so a product released through the east mouth stood
+	// on cells that yard keeps shut and never left the building. Structures the
+	// selected rules keep south have no turn to derive.
+	if s.AllowedFacings(u.Def) != content.FacingSouth {
+		u.StructureFacing = units.FacingFromHeading(u.Move.Heading)
+	}
 	geometry, err := s.StructureGeometryForUnit(u)
 	if err != nil {
 		return err

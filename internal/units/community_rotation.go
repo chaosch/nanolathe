@@ -11,7 +11,9 @@ import (
 // north and west in increasing quarter turns. South is the zero value so
 // untagged orders, AI construction and Strict 3.1 retain retail behavior.
 // The persistent representation is Move.Heading; this value is derived
-// creation geometry and is deliberately absent from the save projection.
+// creation geometry. A save still mirrors it as a diagnostic word, but restore
+// recomputes it from the heading before any derived pass reads it, so a load
+// never trusts the stored copy.
 type StructureFacing uint8
 
 const (

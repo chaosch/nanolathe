@@ -375,6 +375,26 @@ func RestoreRetailBattleCore(stage *RetailBattleStage) error {
 	// Saved movers and completed structures both restore their committed anchor.
 	// The latter use their building collision surface for yard/footprint support;
 	// an unfinished no-mover frame remains owned by construction placement.
+	// The quarter turn is derived creation geometry: a save carries the heading,
+	// not the facing word. Rebuild it before any derived pass reads it, or the
+	// occupancy below is stamped with a south yard against a turned plant and
+	// its products are blocked inside the building [CP-CON-5]. Structures the
+	// selected rules keep south have no turn to derive.
+	if s.Build != nil {
+		for _, rec := range image.Units.Records {
+			if rec.Compat {
+				continue
+			}
+			u := s.Units.Unit(stage.StableUnit[rec.StableID])
+			if u == nil || u.Def == nil || u.Def.BMCode != 0 {
+				continue
+			}
+			if s.Build.AllowedFacings(u.Def) == content.FacingSouth {
+				continue
+			}
+			u.StructureFacing = units.FacingFromHeading(u.Move.Heading)
+		}
+	}
 	if s.Movement != nil {
 		for _, rec := range image.Units.Records {
 			if rec.Compat {

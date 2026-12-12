@@ -163,6 +163,9 @@ type Service struct {
 	OrderBinding *orders.QueueBinding
 	// Allocator hook for tests; if nil, uses World.Create.
 	Allocator func(owner uint8, def *content.UnitDef, x, y, z numeric.Fixed) (*units.Unit, error)
+	// blockedExits counts consecutive rejected exits per turned plant so a
+	// silent retry can still name its reason once [CP-CON-5 diagnostics].
+	blockedExits map[pool.Handle]uint32
 	// ModelForFactory hook for QueryBuildInfo when m param is nil; tests may set.
 	modelForFactory func(factory *units.Unit) *model.Model
 	// OnRefresh is the interface refresh hook [05 C18][05 C21][05 C22].

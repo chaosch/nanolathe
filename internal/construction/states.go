@@ -275,8 +275,10 @@ func (s *Service) handleState2(factory *units.Unit, node *orders.Node, tick uint
 	// The exit-spot query runs in the inline terrain-check mode (mode value 1 at
 	// every allocator call site), so the per-cell depth/slope gates apply at the
 	// exit exactly as at a chosen site [04 R-FAC-02 §4][04 §6.4].
-	if _, err := s.validatePlacement(factory.Handle, factoryPlacement.Rect(), def, yard, false); err != nil {
-		s.recordAdmission(tick, factory, def.UnitName, factoryPlacement.Rect(), AdmissionBlockedTransiently, err)
+	_, placementErr := s.validatePlacement(factory.Handle, factoryPlacement.Rect(), def, yard, false)
+	if placementErr != nil {
+		s.reportTurnedExitBlocked(factory, def, factoryPlacement.Rect(), placementErr)
+		s.recordAdmission(tick, factory, def.UnitName, factoryPlacement.Rect(), AdmissionBlockedTransiently, placementErr)
 		s.yieldFactoryExit(factory, factoryPlacement.Rect(), nil, tick)
 		// Silent blocked revalidation: retry in exactly 15 ticks, stays — no
 		// message/sound/allocation; repeats every 15 while obstructed; NO
