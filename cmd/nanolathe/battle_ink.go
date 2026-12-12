@@ -620,6 +620,16 @@ func (b *battleSession) inkColour(owner uint8, cur *frame.Frame) byte {
 	if cur != nil && int(owner) < len(cur.Players) && cur.Players[owner].Present {
 		logo = int(cur.Players[owner].Logo)
 	}
+	// The label wears the colour of the units it annotates: the lobby colour
+	// selects a team-colour swatch and the community layer paints the same
+	// swatch the models keep. The radar dot table read here before is keyed by
+	// the side logo and carries the dot colours, so a white army drew pink ink
+	// [community patch engine, "Team-coloured nanolathe and nanoframe colours"].
+	if b.cl != nil {
+		if idx, known := b.cl.PlayerTeamColour(uint8(logo)); known && idx != 0 {
+			return idx
+		}
+	}
 	if p := b.hostPreferences(); logo < len(p.PlayerDotColors) {
 		if idx := uint8(p.PlayerDotColors[logo]); idx != 0 {
 			return idx

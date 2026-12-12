@@ -40,6 +40,15 @@ func (c *Client) strategicTeamColor(selector uint8) (uint8, bool) {
 	return strategicArtColor(c.strategicTeam, &c.strategicTeamColors, selector)
 }
 
+// PlayerTeamColour is the palette entry the player's army is drawn in. The
+// radar blip art carries one `radlogo` frame per player colour, and the frame's
+// dominant byte is that colour, so the ink layer can wear exactly what the
+// units wear instead of a second colour table's answer [community patch engine,
+// "Team-coloured nanolathe and nanoframe colours"].
+func (c *Client) PlayerTeamColour(owner uint8) (uint8, bool) {
+	return c.strategicTeamColor(owner)
+}
+
 // SetStrategicBlipArt installs the minimap blip art the marker colours are
 // taken from: the `radlogo` GAF entry, one frame per player colour. The HUD
 // resolves it at battle entry and hands it over here so the marker layer and
