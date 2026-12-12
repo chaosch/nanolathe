@@ -341,11 +341,27 @@ func (s *buildRadialState) step(p radialPointer) (string, bool) {
 	return "", true
 }
 
+// radialProducts lists what the open builder's GUI pages offer. The radial
+// has no pages, so it reads the authored page windows rather than every
+// product the construction rule admits: a mod that parks AI-only or cheat
+// products past the last page window keeps them off the ring while the
+// sidebar, which pages through the same windows, already hides them. A
+// builder with no page window falls back to the rule's membership, which is
+// the only list it has.
+func (b *battleSession) radialProducts(f *frame.Frame) []string {
+	if v, ok := snapshotUnitByHandle(f, f.CommandPage.Builder); ok && v.DefName != "" {
+		if products := hud.GuiBuildProducts(b.cat, v.DefName); len(products) != 0 {
+			return products
+		}
+	}
+	return hud.AllowedBuildProducts(b.cat, f)
+}
+
 // openBuildRadial opens the menu for a press at framebuffer (mx, my) over
 // the committed command page's builder, or reports false when that builder
 // offers no placement product.
 func (b *battleSession) openBuildRadial(f *frame.Frame, mx, my int32) bool {
-	groups := hud.RadialGroups(b.cat, hud.AllowedBuildProducts(b.cat, f))
+	groups := hud.RadialGroups(b.cat, b.radialProducts(f))
 	if len(groups) == 0 {
 		return false
 	}
@@ -392,7 +408,7 @@ func (b *battleSession) canOpenBuildRadial(f *frame.Frame, mouse input.MouseStat
 		return false
 	}
 	_, _, fits := b.radialCentre(mx, my)
-	return fits && len(hud.RadialGroups(b.cat, hud.AllowedBuildProducts(b.cat, f))) != 0
+	return fits && len(hud.RadialGroups(b.cat, b.radialProducts(f))) != 0
 }
 
 // serviceBuildRadial opens the menu on an admitted middle press and

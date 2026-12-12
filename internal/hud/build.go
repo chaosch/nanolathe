@@ -53,6 +53,80 @@ func BuildProductsFor(cat *content.Catalog, builderKey string) []string {
 	return nil
 }
 
+// GuiBuildProducts returns the products a builder's authored GUI pages draw:
+// the CANBUILD entries that fall inside its page windows, the products those
+// pages install, and the download records placed on one of those pages. The
+// radial has no pages of its own, so this is the only list it may offer —
+// entries past the last page window carry no button in retail, and mods park
+// AI-only and cheat products in that tail.
+//
+// A builder with no page window has nothing to cut against — hand-built
+// catalogs and definitions whose GUI files the install ships without — so its
+// authored membership stands, the same fallback the construction rule makes.
+// Nil and empty are the same answer here: no menu, no products.
+func GuiBuildProducts(cat *content.Catalog, builder string) []string {
+	if cat == nil || builder == "" {
+		return nil
+	}
+	key := content.CanonicalKey(builder)
+	menu := cat.BuildMenus[key]
+	if menu == nil {
+		return nil
+	}
+	authored := menu.AuthoredButtons
+	if authored == nil {
+		authored = menu.Buttons
+	}
+	// Page 0 is the orders state; pages 1..count-1 are the authored build
+	// pages [07 R-HUD-03 §6].
+	pages := 0
+	if def, ok := cat.Unit(key); ok && def != nil && def.BuildPageCount > 1 {
+		pages = int(def.BuildPageCount) - 1
+	}
+	out := make([]string, 0, len(authored))
+	seen := make(map[string]bool, len(authored))
+	add := func(product string) {
+		if product == "" {
+			return
+		}
+		k := content.CanonicalKey(product)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, product)
+	}
+	for page := 1; page <= pages; page++ {
+		for _, product := range ProductsForPage(authored, page, RetailBuildButtonsPerPage) {
+			add(product)
+		}
+	}
+	// A page may install a product its CANBUILD omits: CORCS installs CORSY
+	// and CORLLT on page one while authoring neither [DESIGN_ECONOMY_CONSTRUCTION
+	// "Modern authored build membership"]. Those buttons are the GUI's own.
+	for _, product := range menu.InstalledProducts {
+		add(product)
+	}
+	if pages > 0 {
+		for _, placement := range cat.DownloadPlacements {
+			if !placement.ProductResolved ||
+				content.CanonicalKey(placement.Builder) != key {
+				continue
+			}
+			if page := placement.VisiblePage(); page < 1 || page > pages {
+				continue
+			}
+			add(placement.Product)
+		}
+	}
+	if len(out) == 0 {
+		for _, product := range authored {
+			add(product)
+		}
+	}
+	return out
+}
+
 // The page cycle [07 R-HUD-03 §6]. Page 0 is the orders state and pages
 // 1..count-1 are the authored build pages, so the producers below are three
 // different walks over the same range:

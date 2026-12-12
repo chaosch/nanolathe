@@ -23,9 +23,11 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
 	"github.com/nanolathe-gg/nanolathe/internal/hud"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
@@ -298,6 +300,14 @@ func (h *retailBattleHUD) radialProductFrame(product, builder string, pages int)
 	if f, ok := a.pictures[product]; ok {
 		return f
 	}
+	// The authored unit picture is the whole default facing and the one image
+	// a split build cell keeps intact: a mod that cuts a cell into four
+	// facings composes them in the page GAF, while `unitpics` still holds the
+	// building drawn once [07 R-HUD-03 §8]. It is tried first for that reason.
+	if f := h.radialUnitPic(product); f != nil {
+		a.pictures[product] = f
+		return f
+	}
 	var entry *formats.GAFEntry
 	// The page count includes the orders page 0.
 	for page := 1; builder != "" && page < pages && entry == nil; page++ {
@@ -326,6 +336,69 @@ func (h *retailBattleHUD) radialProductFrame(product, builder string, pages int)
 	return found
 }
 
+// radialUnitPic reads `unitpics/<name>.pcx`, the authored whole-building
+// picture the unit information window blits and the build cell stands for
+// [07 R-HUD-03 §8]. The name is the button's product in lower case, the same
+// spelling the picture family uses. Nil records absence: the caller falls back
+// to the page GAF.
+func (h *retailBattleHUD) radialUnitPic(product string) *formats.GAFFrame {
+	if h == nil || h.fs == nil || product == "" {
+		return nil
+	}
+	for _, name := range []string{
+		strings.ToLower(content.CanonicalKey(product)),
+		strings.ToLower(strings.TrimSpace(product)),
+	} {
+		if name == "" {
+			continue
+		}
+		pcx, err := formats.LoadPCXFile(h.fs, "unitpics/"+name+".pcx")
+		if err != nil || pcx == nil || pcx.Width == 0 || pcx.Height == 0 {
+			continue
+		}
+		count := int(pcx.Width) * int(pcx.Height)
+		if len(pcx.Pixels) != count {
+			continue
+		}
+		// An indexed copy, not a palette conversion: the disc shades and
+		// lightens through the same authored tables as every other picture.
+		f := &formats.GAFFrame{
+			Transient: true,
+			Width:     pcx.Width, Height: pcx.Height,
+			Pixels:      append([]byte(nil), pcx.Pixels...),
+			Transparent: make([]bool, count),
+		}
+		f.PlainPixels, f.PlainTransparent = f.Pixels, f.Transparent
+		return f
+	}
+	return nil
+}
+
+// radialFacingFrame picks the picture one GUI build cell stands for: a frame
+// that composes children — the shape a mod takes when it splits a building's
+// four facings into four small pictures — reduces to its first ordinary child,
+// the facing the menu shows whole, and a nested composite reduces again. A
+// leaf picture is itself. Depth is bounded because authored child tables are,
+// and a self-referential one must not spin here.
+func radialFacingFrame(f *formats.GAFFrame, depth int) *formats.GAFFrame {
+	const maxFacingDepth = 8
+	for depth < maxFacingDepth && f != nil && len(f.Subframes) != 0 {
+		next := (*formats.GAFFrame)(nil)
+		for _, child := range f.Subframes {
+			if child == nil || child.AlternateBlitter != 0 {
+				continue // an ALP child is a highlight, not a facing
+			}
+			next = radialFacingFrame(child, depth+1)
+			break
+		}
+		if next == nil || next == f {
+			return nil
+		}
+		f = next
+	}
+	return f
+}
+
 // radialDisc is the authored picture cropped to a disc of the given
 // diameter — box-filtered through the palette when smaller than the
 // picture — with a fade baked in: a positive tone lifts it through LHT, a
@@ -333,17 +406,25 @@ func (h *retailBattleHUD) radialProductFrame(product, builder string, pages int)
 // kept, so the executors see one stable frame per picture.
 func (h *retailBattleHUD) radialDisc(src *formats.GAFFrame, size, tone int) *formats.GAFFrame {
 	st := h.radialStyle()
-	// A composite frame has no leaf pixels to crop; nil takes the caller's
-	// text fallback rather than drawing an empty disc, as below for a
-	// frame with no opaque pixel.
-	if src == nil || st.pal == nil || size <= 0 || src.Width == 0 || src.Height == 0 ||
-		src.SubframeCount != 0 || len(src.Subframes) != 0 {
+	// A mod that authors a building's four facings splits one build slot into
+	// four small pictures and lets the GUI compose them into the cell. A disc
+	// is one picture, so it takes a facing whole rather than the composite:
+	// cropping the composite would put four quarter pictures inside one small
+	// disc. Only a frame with no pixel plane at all has nothing to crop, and
+	// then nil takes the caller's text fallback rather than drawing an empty
+	// disc, as below for a frame with no opaque pixel.
+	if src == nil || st.pal == nil || size <= 0 {
 		return nil
 	}
 	a := &h.radial
 	key := radialDiscKey{src, size, tone}
 	if f, ok := a.discs[key]; ok {
 		return f
+	}
+	src = radialFacingFrame(src, 0)
+	if src == nil || src.Width == 0 || src.Height == 0 ||
+		len(src.Pixels) == 0 || len(src.Transparent) == 0 {
+		return nil
 	}
 	pal := st.pal
 	side := min(int(src.Width), int(src.Height))
