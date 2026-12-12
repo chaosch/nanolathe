@@ -710,13 +710,51 @@ const (
 // map (DESIGN_INTERFACE_HUD_INPUT §3.11).
 const MaxBuildDragGap = 8
 
-// Map ink defaults and bounds: the allied drawing gesture's stroke width in
-// pixels, written by the Controls page. A solid dot is twice that wide, and
-// the ceiling keeps a stroke readable without burying the battlefield.
+// MapInkWidths are the stroke widths the Controls page offers, in pixels, and
+// a solid dot is twice the chosen one. The band starts at four because a
+// thinner stroke is the width of a unit's own outline and vanishes under the
+// models it is drawn around; it stops at sixteen, past which a mark buries the
+// battlefield it annotates. The notches in between are wide enough apart to
+// read as different marks at both record steps, so the list stays short
+// instead of offering every pixel.
+var MapInkWidths = []int{4, 6, 8, 10, 12, 16}
+
 const (
-	DefaultMapInkWidth = 4
-	MaxMapInkWidth     = 16
+	// DefaultMapInkWidth is the middle of the band: a stroke that reads on
+	// grass, rock and metal without hiding the ground under it.
+	DefaultMapInkWidth = 6
+	// MaxMapInkWidth bounds any width the renderer accepts, offered or not.
+	MaxMapInkWidth = 16
 )
+
+// MapInkLayers are the two places a mark can sit: painted on the ground, where
+// the units that walk over it cover it, or over them, where nothing does.
+const (
+	MapInkOnGround = 0
+	MapInkOnTop    = 1
+)
+
+// NearestMapInkWidth snaps width to the nearest offered value, so a width
+// written by an older build (or by hand) lands on a notch the page can show,
+// and a value below the band lands on its floor rather than on nothing. A tie
+// goes to the thinner mark, which is the reading that hides least.
+func NearestMapInkWidth(width int) int {
+	best := MapInkWidths[0]
+	bestGap := width - best
+	if bestGap < 0 {
+		bestGap = -bestGap
+	}
+	for _, w := range MapInkWidths[1:] {
+		gap := width - w
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap < bestGap {
+			best, bestGap = w, gap
+		}
+	}
+	return best
+}
 
 // Chrome scale preferences (DESIGN_INTERFACE_HUD_INPUT "Modern UI scale").
 const (
@@ -771,6 +809,10 @@ type Presentation struct {
 	// MapInkWidth is the stroke width in pixels; a solid dot is twice as wide.
 	// Bounded by MaxMapInkWidth.
 	MapInkWidth int `json:"mapInkWidth"`
+	// MapInkGround says where a mark is painted: MapInkOnGround draws it into
+	// the terrain layer, where units walk over it, and MapInkOnTop over the
+	// units, where nothing does (§3.19).
+	MapInkGround int `json:"mapInkGround"`
 	// BuildRadial opens the cursor-centred two-level build menu on the
 	// middle button while a builder's page is selected
 	// (DESIGN_INTERFACE_HUD_INPUT §3.18). Off by default: the middle button
@@ -979,7 +1021,7 @@ func DefaultPresentation() Presentation {
 		RadarDots:     RadarDotsVisible,
 		MexSnapRadius: -1, WreckSnapRadius: -1, BuildRotateKey: "/", ClickSnapOverrideKey: "alt", BuildRotationOverlay: 1, BuildDrag: 1,
 		BuildGapWiderKey: "x", BuildGapNarrowerKey: "z",
-		MapInk: 1, MapInkWidth: DefaultMapInkWidth,
+		MapInk: 1, MapInkWidth: DefaultMapInkWidth, MapInkGround: MapInkOnGround,
 		WaterSurface: DefaultEffectSwitch, WaterMotion: DefaultEffectSwitch, WaterFoam: DefaultEffectSwitch, HovercraftLandWash: DefaultEffectSwitch, WaterReflections: DefaultEffectSwitch,
 		ModelLight: DefaultEffectSwitch, GroundLight: DefaultEffectSwitch, GroundLightStrength: DefaultEffectStrength,
 		WeaponGlowStrength: DefaultEffectStrength, ExplosionGlowStrength: DefaultEffectStrength, NanoGlowStrength: DefaultEffectStrength,
@@ -1059,10 +1101,12 @@ func (p *Presentation) Normalize() {
 	} else if p.BuildDragGap > MaxBuildDragGap {
 		p.BuildDragGap = MaxBuildDragGap
 	}
-	// A hand-edited width outside the readable band falls back to the
-	// default rather than clamping to an edge nobody asked for.
-	if p.MapInkWidth <= 0 || p.MapInkWidth > MaxMapInkWidth {
-		p.MapInkWidth = DefaultMapInkWidth
+	// A hand-edited width snaps to the nearest offered notch, so the Controls
+	// page can always show the value it holds and an older build's 2px mark
+	// lands on the band's floor.
+	p.MapInkWidth = NearestMapInkWidth(p.MapInkWidth)
+	if p.MapInkGround != MapInkOnGround && p.MapInkGround != MapInkOnTop {
+		p.MapInkGround = MapInkOnGround
 	}
 
 	if p.Renderer != "classic" && p.Renderer != "modern" {

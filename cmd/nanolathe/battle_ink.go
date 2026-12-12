@@ -482,6 +482,14 @@ func (b *battleSession) inkEnabled() bool {
 	return b != nil && b.hostPreferences().MapInk != 0
 }
 
+// inkOnGround reports whether marks belong to the terrain layer. The Controls
+// page picks between a drawing on the map, which the units that walk over it
+// cover, and a note above every model that nothing covers; the gesture, the
+// playback and the eraser are the same either way.
+func (b *battleSession) inkOnGround() bool {
+	return b != nil && b.hostPreferences().MapInkGround == settings.MapInkOnGround
+}
+
 // inkWidth is the stroke width the Controls page selected, in pixels. A solid
 // dot is twice as wide.
 // inkLabelScale is how much one face pixel of a label is magnified at the

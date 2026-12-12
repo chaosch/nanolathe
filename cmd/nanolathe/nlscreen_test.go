@@ -262,7 +262,9 @@ func TestSidecarRemovedTableUsesEntry(t *testing.T) {
 
 // TestNLScreenInkWidthIsOneCyclingButton: the map ink width is offered as a
 // single button that walks 1..16 px and wraps, not as a two-arrow stepper, and
-// the card reaches exactly the width the settings accept.
+// Ink width is one cycling button over the offered band, so the page offers a
+// handful of widths a mark can actually be told apart at rather than every
+// pixel from one to sixteen.
 func TestNLScreenInkWidthIsOneCyclingButton(t *testing.T) {
 	g := &gameShell{presentation: settings.DefaultPresentation()}
 	s := newNLScreen(func() *gameShell { return g })
@@ -280,20 +282,60 @@ func TestNLScreenInkWidthIsOneCyclingButton(t *testing.T) {
 	if card.kind != nlCycle {
 		t.Fatalf("Ink width uses kind %d, want the single cycling button", card.kind)
 	}
-	if len(card.steps) != settings.MaxMapInkWidth {
-		t.Fatalf("offered %d widths, want %d", len(card.steps), settings.MaxMapInkWidth)
+	if len(card.steps) != len(settings.MapInkWidths) {
+		t.Fatalf("offered %d widths, want %d", len(card.steps), len(settings.MapInkWidths))
 	}
-	for want := 1; want <= settings.MaxMapInkWidth; want++ {
-		card.set(&s.draft, want-1)
+	for i, want := range settings.MapInkWidths {
+		card.set(&s.draft, i)
 		if got := s.draft.pres.MapInkWidth; got != want {
-			t.Fatalf("step %d wrote %d px", want, got)
+			t.Fatalf("step %d wrote %d px, want %d", i, got, want)
 		}
-		if got := card.get(&s.draft); got != want-1 {
-			t.Fatalf("step %d reads back as %d", want, got)
+		if got := card.get(&s.draft); got != i {
+			t.Fatalf("step %d reads back as %d", i, got)
 		}
+	}
+	if settings.MapInkWidths[0] < 4 {
+		t.Fatalf("the band starts at %d px, which is the width of a unit outline", settings.MapInkWidths[0])
 	}
 	// One more click from the last step wraps to the first.
 	if next := (card.get(&s.draft) + 1) % len(card.steps); next != 0 {
 		t.Fatalf("the cycle ends at %d instead of wrapping to 0", next)
+	}
+	// A width an older build stored off the band still reads as the notch it
+	// snapped to, so the readout never shows a value the list lacks.
+	s.draft.pres.MapInkWidth = 2
+	if got := card.get(&s.draft); got != 0 {
+		t.Fatalf("a stored 2 px reads as step %d, want the band's floor", got)
+	}
+}
+
+// The ink layer is its own card beside the width, because the choice is about
+// the picture rather than about the gesture: on ground a unit covers a mark,
+// over units nothing does.
+func TestNLScreenInkLayerChoosesGroundOrOverUnits(t *testing.T) {
+	g := &gameShell{presentation: settings.DefaultPresentation()}
+	s := newNLScreen(func() *gameShell { return g })
+	s.draft.pres = settings.DefaultPresentation()
+	var card nlCard
+	for _, c := range s.controlCards() {
+		if c.key == "inkl" {
+			card = c
+			break
+		}
+	}
+	if card.key != "inkl" {
+		t.Fatal("the Controls page lost its Ink layer card")
+	}
+	if card.kind != nlHalves || len(card.steps) != 2 {
+		t.Fatalf("Ink layer uses kind %d with %d steps, want two halves", card.kind, len(card.steps))
+	}
+	for v, want := range []int{settings.MapInkOnGround, settings.MapInkOnTop} {
+		card.set(&s.draft, v)
+		if got := s.draft.pres.MapInkGround; got != want {
+			t.Fatalf("half %d wrote layer %d, want %d", v, got, want)
+		}
+		if got := card.get(&s.draft); got != v {
+			t.Fatalf("half %d reads back as %d", v, got)
+		}
 	}
 }

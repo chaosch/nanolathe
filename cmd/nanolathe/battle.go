@@ -871,7 +871,14 @@ func installBattleClient(cl *client.Client, b *battleSession) {
 	// the terrain layer of every composed frame, after the scorch and the water
 	// marks and before the first strip, so units walk over it. b.drawInk keeps
 	// its own frame argument, which the client passes the frame being recorded.
-	cl.SetGroundMarkHook(func(cur *frame.Frame) { b.drawInk(cl, cur) })
+	cl.SetGroundMarkHook(func(cur *frame.Frame) {
+		// The layer is a setting, read here rather than at install time, so
+		// switching it takes effect on the next frame instead of restarting the
+		// battle.
+		if b.inkOnGround() {
+			b.drawInk(cl, cur)
+		}
+	})
 	// The detail-art provider is installed with the terrain it belongs to and
 	// cleared by the SetTerrain(nil) of teardown (DESIGN_GPU_RENDERER §14.3).
 	cl.SetDetailArt(b.detail)

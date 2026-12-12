@@ -6585,9 +6585,17 @@ never move a unit, reveal terrain, block picking or alter the simulation.
 
 **Settings.** The whole gesture hangs off one Controls switch, `mapInk`, on by
 default; off, every chord above keeps its retail meaning. `mapInkWidth` is the
-stroke width in pixels, 1 to 16, default 4, and a solid dot is twice that
-wide. Both live on the Controls page beside Build drag, and both belong to the
-host presentation layer, not to the mission or a mod.
+stroke width in pixels; a solid dot is twice that wide. It is one cycling
+button over a short band — 4, 6, 8, 10 and 12 to 16 px, default 6 — because a
+stroke thinner than 4 px is the width of a unit's own outline and disappears
+under the models it is drawn around, and a notch the page cannot show is a
+value the player cannot check. A stored width is snapped to the nearest notch
+on load, so a hand-edited or older-build value lands on the band instead of
+being silently replaced. `mapInkGround` picks the layer: on ground the mark is
+painted into the terrain and the units walking over it cover it, over units it
+stays above every model. All three live on the Controls page beside Build
+drag, and all three belong to the host presentation layer, not to the mission
+or a mod.
 
 **Picking.** A mark's world point is the camera inverse at the pointer's own
 pixel, with the view origin restored first, and it is taken on the ground
@@ -6609,7 +6617,10 @@ stands on, and a mark in fog is fogged like the terrain it lies on. That
 position also fixes the mark's geometry: it composes inside the world region, so
 it is projected at the record step and clipped to the record extent rather than
 the framebuffer, and a mark near the record edge survives until the executor
-shrinks it. A stroke is a smooth thick line of
+shrinks it. `mapInkGround` decides which of the two layers a mark occupies: on
+ground it is the pass above, so a unit covers it; over units the same picture
+is drawn in the UI stage inside a world overlay region, after the composed
+world, so nothing covers it. A stroke is a smooth thick line of
 `mapInkWidth` pixels and a dot is a filled disc of twice that width; neither is
 a block brush. Every mark is ringed in one pixel of black — the stroke pass runs
 two pixels wider first, the dot is drawn as a disc two pixels wider first — so

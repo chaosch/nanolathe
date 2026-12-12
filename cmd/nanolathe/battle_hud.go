@@ -883,10 +883,11 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 	// costs the modern executor.
 	if b != nil {
 		queueFeedback := c.Enhanced() && b.resourceQueueFeedback != nil
-		// The allied ink is not one of these overlays any more: it is painted on
-		// the ground layer by the client's ground pass (SetGroundMarkHook), so it
-		// neither opens this region nor draws above the units.
-		overlay := b.worldOverlayArmed(cur) || b.communityOrderDragPreviewActive() || (cur != nil && queueFeedback)
+		// The allied ink draws here only in its Over units layer. On ground it is
+		// painted by the client's ground pass (SetGroundMarkHook), which needs
+		// neither this region nor a draw above the units.
+		inkOverlay := !b.inkOnGround() && (b.ink.active || (cur != nil && len(cur.Ink) != 0))
+		overlay := b.worldOverlayArmed(cur) || b.communityOrderDragPreviewActive() || (cur != nil && queueFeedback) || inkOverlay
 		if overlay {
 			c.BeginWorldOverlay()
 		}
@@ -895,6 +896,9 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 		b.drawCommunityReclaimSnap(c)
 		b.drawCommandDrag(c)
 		b.drawCommunityOrderDrag(c)
+		if inkOverlay {
+			b.drawInk(c, cur)
+		}
 		if frameOK && cur != nil {
 			// The walker's four full-mask sources [R-P0-11 §3]: the follow
 			// camera's tracked unit, the unit whose command page is open, the

@@ -1043,14 +1043,33 @@ var nlSnapKeys = []string{"alt", "ctrl", "shift"}
 var nlGapKeys = []string{"x", "z", "c", "v", "b", "n"}
 var nlGapKeySteps = []string{"X", "Z", "C", "V", "B", "N"}
 
-// nlInkWidthSteps offers every map ink width the settings accept, in pixels.
+// nlInkWidthSteps are the notches the Ink width button cycles through, in
+// pixels. The band comes from the settings, which also snaps a stored width
+// onto it, so the page and the renderer can never disagree about the list.
 var nlInkWidthSteps = func() []string {
-	out := make([]string, settings.MaxMapInkWidth)
-	for i := range out {
-		out[i] = fmt.Sprintf("%d px", i+1)
+	out := make([]string, len(settings.MapInkWidths))
+	for i, w := range settings.MapInkWidths {
+		out[i] = fmt.Sprintf("%d px", w)
 	}
 	return out
 }()
+
+// nlInkWidthIndex is the notch holding width, or the nearest one when a
+// stored width predates the band.
+func nlInkWidthIndex(width int) int {
+	for i, w := range settings.MapInkWidths {
+		if w == width {
+			return i
+		}
+	}
+	nearest := settings.NearestMapInkWidth(width)
+	for i, w := range settings.MapInkWidths {
+		if w == nearest {
+			return i
+		}
+	}
+	return 0
+}
 
 func nlGapKeyIndex(key string) int {
 	for i, k := range nlGapKeys {
@@ -1196,10 +1215,21 @@ func (s *nlScreen) controlCards() []nlCard {
 		},
 		{
 			key: "inkwidth", label: "Ink width", pics: []string{"armmark", "armrad"}, kind: nlCycle, steps: nlInkWidthSteps,
-			get: func(d *nlDraft) int { return d.pres.MapInkWidth - 1 },
-			set: func(d *nlDraft, v int) { d.pres.MapInkWidth = v + 1 },
+			get: func(d *nlDraft) int { return nlInkWidthIndex(d.pres.MapInkWidth) },
+			set: func(d *nlDraft, v int) { d.pres.MapInkWidth = settings.MapInkWidths[v%len(settings.MapInkWidths)] },
 			desc: func(*nlDraft, int) string {
-				return "The map ink stroke width in pixels; a solid dot is twice as wide. Applies to every new mark and to the live preview."
+				return "The map ink stroke width, in pixels; a solid dot is twice as wide. Click to step to the next width and wrap. The band starts at 4 px, the thinnest mark that still reads around a unit, and ends at 16 px. Applies to every new mark and to the live preview."
+			},
+			scene:    func(*nlDraft, int) string { return "controls" },
+			enhanced: true,
+		},
+		{
+			key: "inkl", label: "Ink layer", pics: []string{"armmark", "armrad"}, kind: nlHalves,
+			steps: []string{"On ground", "Over units"}, subs: []string{"Units cover marks", "Marks cover units"},
+			get: func(d *nlDraft) int { return d.pres.MapInkGround },
+			set: func(d *nlDraft, v int) { d.pres.MapInkGround = v },
+			desc: func(*nlDraft, int) string {
+				return "Where a mark sits relative to the battlefield. On ground paints it into the terrain layer, so a unit walking over an annotation covers it the way it covers the ground it stands on; Over units keeps it above every model, so nothing ever hides it. Ground reads as a drawing on the map, over units as a note pinned to the camera."
 			},
 			scene:    func(*nlDraft, int) string { return "controls" },
 			enhanced: true,

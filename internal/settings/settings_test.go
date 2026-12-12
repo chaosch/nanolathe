@@ -903,11 +903,26 @@ func TestBuildGapKeysComeFromTheOfferedSet(t *testing.T) {
 	if p.BuildGapWiderKey != "c" || p.BuildGapNarrowerKey != "v" {
 		t.Fatalf("dropped a valid pair: %q/%q", p.BuildGapWiderKey, p.BuildGapNarrowerKey)
 	}
-	// Ink width is bounded on the same pass.
-	p = DefaultPresentation()
-	p.MapInkWidth = 99
-	p.Normalize()
-	if p.MapInkWidth != DefaultMapInkWidth {
-		t.Fatalf("kept width %d, want the default %d", p.MapInkWidth, DefaultMapInkWidth)
+	// Ink width snaps onto the offered band on the same pass: a width no notch
+	// offers lands on its nearest neighbour instead of surviving as a value the
+	// Controls page cannot show, and the ends of the band clamp.
+	for _, c := range []struct{ in, want int }{
+		{99, 16}, {0, 4}, {2, 4}, {5, 4}, {7, 6}, {11, 10}, {12, 12}, {16, 16},
+	} {
+		p = DefaultPresentation()
+		p.MapInkWidth = c.in
+		p.Normalize()
+		if p.MapInkWidth != c.want {
+			t.Fatalf("width %d snapped to %d, want %d", c.in, p.MapInkWidth, c.want)
+		}
+	}
+	// Ink layer keeps only its two places; anything else falls back to ground.
+	for _, c := range []struct{ in, want int }{{0, MapInkOnGround}, {1, MapInkOnTop}, {2, MapInkOnGround}, {-1, MapInkOnGround}} {
+		p = DefaultPresentation()
+		p.MapInkGround = c.in
+		p.Normalize()
+		if p.MapInkGround != c.want {
+			t.Fatalf("layer %d normalized to %d, want %d", c.in, p.MapInkGround, c.want)
+		}
 	}
 }
