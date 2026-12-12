@@ -182,7 +182,43 @@ func (CommunityRules) AllowedFacings(s *Service, def *content.UnitDef) content.F
 	if s == nil || !s.Community.StructureRotation || def == nil || def.BMCode != 0 {
 		return content.FacingSouth
 	}
-	return def.Rotations | content.FacingSouth
+	// A non-south bit can only come from an authored mask, so a definition
+	// assembled in memory reads the same way as a compiled one.
+	if def.RotationsAuthored || def.Rotations&^content.FacingSouth != 0 {
+		return def.Rotations | content.FacingSouth
+	}
+	// Only a factory has an exit whose direction the player chooses. Turning
+	// anything else would change its footprint for no gameplay reason, so the
+	// automatic answer stays with producers and lets authors opt the rest in.
+	if !def.Builder {
+		return content.FacingSouth
+	}
+	// The authored bound is part of the answer, not only of the request clamp:
+	// a definition outside 1..32 never reaches the oriented geometry path.
+	if def.FootprintX <= 0 || def.FootprintZ <= 0 || def.FootprintX > 32 || def.FootprintZ > 32 {
+		return content.FacingSouth
+	}
+	geometry, err := s.structureGeometryApplied(def, units.FacingEast)
+	if err != nil {
+		return content.FacingSouth
+	}
+	if yardBindsTerrain(geometry.Yard) {
+		return content.FacingSouth
+	}
+	return content.FacingSouth | content.FacingEast | content.FacingNorth | content.FacingWest
+}
+
+// yardBindsTerrain reports whether any cell takes its meaning from the ground
+// under it. A turn would move those cells to another side of the footprint, so
+// the automatic answer leaves those structures to the author, who can name a
+// mask explicitly.
+func yardBindsTerrain(yard []world.YardCell) bool {
+	for _, cell := range yard {
+		if cell.BindsTerrain() {
+			return true
+		}
+	}
+	return false
 }
 
 func (*ModernRules) BuildProducts(menu *content.BuildMenuPage) []string {
