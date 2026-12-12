@@ -31,6 +31,12 @@ func CellToWorld(c int32) numeric.Fixed {
 	return numeric.Fixed(int64(c) * worldUnitsPerCell)
 }
 
+// CellSize returns one cell in world units, for callers that hold a position in
+// cells and must mix it with world coordinates [03 §2.1].
+func CellSize() numeric.Fixed {
+	return numeric.Fixed(worldUnitsPerCell)
+}
+
 // PlacementAnchor returns the north-west footprint cell retail snaps a build
 // site to, given the ground point under the cursor [07 §9].
 //
