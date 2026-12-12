@@ -33,13 +33,13 @@ func TestCommunityAllowedFacingsAutoFallback(t *testing.T) {
 			name: "authored mask is obeyed",
 			def: content.UnitDef{
 				UnitName: "kbotlab", BMCode: 0, FootprintX: 2, FootprintZ: 3, YardMap: "cooooo",
-				Rotations: content.FacingSouth | content.FacingEast | content.FacingNorth | content.FacingWest,
+				Rotations:         content.FacingSouth | content.FacingEast | content.FacingNorth | content.FacingWest,
 				RotationsAuthored: true,
 			},
 			want: all,
 		},
 		{
-			name: "empty key pins south",
+			name: "south-only mask pins the structure",
 			def: content.UnitDef{
 				UnitName: "pinned", BMCode: 0, FootprintX: 2, FootprintZ: 3, YardMap: "cooooo",
 				Rotations: content.FacingSouth, RotationsAuthored: true,
@@ -47,14 +47,25 @@ func TestCommunityAllowedFacingsAutoFallback(t *testing.T) {
 			want: content.FacingSouth,
 		},
 		{
-			name: "water cell keeps the engine out",
-			def:  content.UnitDef{UnitName: "shipyard", BMCode: 0, FootprintX: 4, FootprintZ: 4, YardMap: "wwwwyyyywwwwyyyycccco", Builder: true},
-			want: content.FacingSouth,
+			// The retail CORE vehicle plant: 7x7 with two rows of water/slope
+			// cells, which is the definition a terrain-bound exclusion used to
+			// pin south.
+			name: "CORVP turns despite its water cells",
+			def: content.UnitDef{
+				UnitName: "CORVP", BMCode: 0, FootprintX: 7, FootprintZ: 7, Builder: true,
+				YardMap: "yyoooyy yyoooyy ooooooo oocccoo oocccoo oocccoo oocccoo",
+			},
+			want: all,
 		},
 		{
-			name: "geothermal cell keeps the engine out",
+			name: "a water yard still turns",
+			def:  content.UnitDef{UnitName: "shipyard", BMCode: 0, FootprintX: 4, FootprintZ: 4, YardMap: "wwwwyyyywwwwyyyycccco", Builder: true},
+			want: all,
+		},
+		{
+			name: "a geothermal yard still turns",
 			def:  content.UnitDef{UnitName: "geo", BMCode: 0, FootprintX: 3, FootprintZ: 3, YardMap: "ooooGooooo", Builder: true},
-			want: content.FacingSouth,
+			want: all,
 		},
 		{
 			name: "footprint beyond the authored bound stays south",

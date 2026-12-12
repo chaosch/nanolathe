@@ -170,14 +170,15 @@ func (StrictRules) AllowedFacings(*Service, *content.UnitDef) content.FacingMask
 // AllowedFacings exposes authored facings only for building definitions while
 // CP-CON-5 is enabled in this service's projected Community table.
 //
-// The rotations key, when it is present, is the author's complete answer: the
-// mask it names, including an empty mask that pins the structure south. When the
-// key is absent the engine answers instead, because the turn is oriented
-// geometry rather than an authored animation: a structure turns whenever its
-// yard rebuilds at 90 degrees and no cell of that yard depends on the ground
-// under it, so one definition ships a turned mouth instead of the four
+// The rotations key, when it names a mask, is the author's complete answer,
+// including a south-only mask that pins the structure. When the key is absent
+// or empty the engine answers instead, because the turn is oriented geometry
+// rather than an authored animation: a factory turns whenever its yard rebuilds
+// at 90 degrees, so one definition ships a turned mouth instead of the four
 // per-facing copies a mod would otherwise author (community patch engine
-// CP-CON-5).
+// CP-CON-5). A yard cell bound to water or a geothermal vent turns with the
+// structure like any other; a site where the turned yard no longer fits the
+// ground is refused by ordinary placement validation, not here.
 func (CommunityRules) AllowedFacings(s *Service, def *content.UnitDef) content.FacingMask {
 	if s == nil || !s.Community.StructureRotation || def == nil || def.BMCode != 0 {
 		return content.FacingSouth
@@ -193,32 +194,21 @@ func (CommunityRules) AllowedFacings(s *Service, def *content.UnitDef) content.F
 	if !def.Builder {
 		return content.FacingSouth
 	}
+	// A plant whose whole output leaves vertically has no mouth to turn: the
+	// aircraft plant is the retail case, and turning it would only rotate a
+	// yard the player never reads [05 "Factory production lifecycle"].
+	if s.buildsOnlyAircraft(def) {
+		return content.FacingSouth
+	}
 	// The authored bound is part of the answer, not only of the request clamp:
 	// a definition outside 1..32 never reaches the oriented geometry path.
 	if def.FootprintX <= 0 || def.FootprintZ <= 0 || def.FootprintX > 32 || def.FootprintZ > 32 {
 		return content.FacingSouth
 	}
-	geometry, err := s.structureGeometryApplied(def, units.FacingEast)
-	if err != nil {
-		return content.FacingSouth
-	}
-	if yardBindsTerrain(geometry.Yard) {
+	if _, err := s.structureGeometryApplied(def, units.FacingEast); err != nil {
 		return content.FacingSouth
 	}
 	return content.FacingSouth | content.FacingEast | content.FacingNorth | content.FacingWest
-}
-
-// yardBindsTerrain reports whether any cell takes its meaning from the ground
-// under it. A turn would move those cells to another side of the footprint, so
-// the automatic answer leaves those structures to the author, who can name a
-// mask explicitly.
-func yardBindsTerrain(yard []world.YardCell) bool {
-	for _, cell := range yard {
-		if cell.BindsTerrain() {
-			return true
-		}
-	}
-	return false
 }
 
 func (*ModernRules) BuildProducts(menu *content.BuildMenuPage) []string {
@@ -229,4 +219,25 @@ func (*ModernRules) BuildProducts(menu *content.BuildMenuPage) []string {
 		return menu.AuthoredButtons
 	}
 	return menu.Buttons
+}
+
+// buildsOnlyAircraft reports whether every product the definition offers is an
+// air unit. Such a plant needs no facing: its products rise out of the pad
+// instead of walking through a corridor, so a quarter turn changes nothing the
+// player can use. A plant with any ground product keeps the full answer.
+func (s *Service) buildsOnlyAircraft(def *content.UnitDef) bool {
+	if s == nil || s.Catalog == nil || def == nil {
+		return false
+	}
+	page := s.Catalog.BuildMenus[content.CanonicalKey(def.UnitName)]
+	if page == nil || len(page.Buttons) == 0 {
+		return false
+	}
+	for _, name := range page.Buttons {
+		product, ok := s.Catalog.Unit(name)
+		if !ok || product == nil || product.MobilityDomain != content.MobilityAircraft {
+			return false
+		}
+	}
+	return true
 }

@@ -557,7 +557,9 @@ func compileUnitSection(section *formats.Section, logicalPath string, language s
 	wspe, _ := section.StringValue("wspe_badtargetcategory", "none")
 	noChase, _ := section.StringValue("nochasecategory", "none")
 	aiWeight, _ := section.StringValue("ai_weight", "")
-	rotationsRaw, rotationsAuthored := authoredUnitExtension(section, "rotations", unitExtRotations, &extensionKeys)
+	rotationsRaw, rotationsPresent := authoredUnitExtension(section, "rotations", unitExtRotations, &extensionKeys)
+	// An empty key states nothing, so it reads as absent and the engine decides.
+	rotationsAuthored := rotationsPresent && strings.TrimSpace(rotationsRaw) != ""
 	thresholdsRaw, thresholdsAuthored := authoredUnitExtension(section, "veterancythresholds", unitExtVeterancyThresholds, &extensionKeys)
 	if !thresholdsAuthored {
 		thresholdsRaw = "5 10 15 20 25"

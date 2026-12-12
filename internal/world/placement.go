@@ -356,16 +356,6 @@ const (
 	yardGeothermalControl YardCell = 0x8f
 )
 
-// BindsTerrain reports whether the cell's meaning comes from the terrain it
-// covers, so a footprint rotation would move that requirement to another side
-// instead of turning it with the structure.
-func (y YardCell) BindsTerrain() bool {
-	switch y {
-	case yardWaterControl, yardWaterSlopeControl, yardGeothermalControl:
-		return true
-	}
-	return false
-}
 
 // ParseYardMap fills a footX*footZ row-major yard buffer from an authored
 // YardMap string using the retail character rules and a bounded exhausted-
