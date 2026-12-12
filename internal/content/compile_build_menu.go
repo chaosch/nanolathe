@@ -184,6 +184,13 @@ func sortedBuildMenuKeys(pages map[string]*BuildMenuPage) []string {
 // [07 §9].
 const productGadgetAttr = 4
 
+// buildButtonSize is the width and height of one build-page product tile: the
+// GUI authors a buildable unit's button as a 64x64 gadget whose name is the
+// unit, and every other gadget on the page is a different size. Reading the
+// size keeps headers, page arrows and status strips out of the ring even when
+// a mod sets the product bit on one of them.
+const buildButtonSize = 64
+
 // fillInstalledProducts records, for each builder menu, the products its
 // authored numbered build pages install: in `guis/<n>1.GUI`, `guis/<n>2.GUI`,
 // … up to the first missing page (fillUnitRecordBuildPages' probe), every
@@ -227,14 +234,30 @@ func fillInstalledProducts(fs vfs.FSOps, units map[string]*UnitDef, menus map[st
 			if err != nil {
 				continue
 			}
+			// A page's product gadgets are its 64x64 build buttons [07 §9]; a
+			// page that draws none at that size is a page of something else
+			// (headers, arrows, resource strips) and installs nothing. The
+			// unsized list is kept as the page's answer when no gadget is a
+			// 64x64 button at all, so a mod that resizes its buttons still
+			// hands its products over.
+			var strict, loose []string
 			for i, g := range gui.Gadgets {
 				if !g.HasCommon || g.Common.ID&0xFF != 1 || g.Common.CommonAttributes&productGadgetAttr == 0 || patched[slot{page, i}] {
 					continue
 				}
-				if product := units[CanonicalKey(g.Common.Name)]; product != nil {
-					menu.InstalledProducts = append(menu.InstalledProducts, product.UnitName)
+				product := units[CanonicalKey(g.Common.Name)]
+				if product == nil {
+					continue
+				}
+				loose = append(loose, product.UnitName)
+				if g.Common.Width == buildButtonSize && g.Common.Height == buildButtonSize {
+					strict = append(strict, product.UnitName)
 				}
 			}
+			if len(strict) == 0 {
+				strict = loose
+			}
+			menu.InstalledProducts = append(menu.InstalledProducts, strict...)
 		}
 	}
 }

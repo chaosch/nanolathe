@@ -45,3 +45,28 @@ func TestInstalledProductsReadAuthoredPages(t *testing.T) {
 		t.Fatalf("installed products %v, want %v", got, want)
 	}
 }
+
+// A build button is a 64x64 gadget. A page that authors its products at that
+// size installs only those, so a smaller gadget a mod marks with the product
+// bit — a strip, an arrow, an icon — never becomes a menu entry. Authored
+// fixtures, no retail bytes.
+func TestInstalledProductsReadBuildButtonSize(t *testing.T) {
+	gadget := func(name string, w, h int) string {
+		return "[GADGET] { [COMMON] { id=1; name=" + name + "; commonattribs=4; width=" +
+			strconv.Itoa(w) + "; height=" + strconv.Itoa(h) + "; } }\n"
+	}
+	fs := newFixtureFS(t, fixtureFile{path: "guis/corcv1.gui",
+		data: gadget("CORWIN", 64, 64) + gadget("CORSTRIP", 576, 20)})
+	units := map[string]*UnitDef{}
+	for _, name := range []string{"CORCV", "CORWIN", "CORSTRIP"} {
+		units[CanonicalKey(name)] = testUnit(name, name == "CORCV", 0)
+	}
+	menus := map[string]*BuildMenuPage{"corcv": {
+		DefinitionHeader: DefinitionHeader{CanonicalKey: "corcv"},
+		Builder:          "CORCV",
+	}}
+	fillInstalledProducts(fs, units, menus, nil)
+	if got, want := menus["corcv"].InstalledProducts, []string{"CORWIN"}; !slices.Equal(got, want) {
+		t.Fatalf("installed products %v, want only the 64x64 button %v", got, want)
+	}
+}

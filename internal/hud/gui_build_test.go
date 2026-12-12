@@ -6,9 +6,9 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 )
 
-// guiBuildFixture is a builder whose GUI authors one page window while its
-// CANBUILD keeps going past it, the shape a mod uses to feed AI-only and
-// cheat products to a menu retail never draws.
+// guiBuildFixture is a builder whose GUI draws buttons for the first six
+// CANBUILD entries while the list keeps going, the shape a mod uses to feed
+// AI-only and cheat products to a menu retail never draws.
 func guiBuildFixture(pages int32) *content.Catalog {
 	def := func(name string, mut func(*content.UnitDef)) *content.UnitDef {
 		d := &content.UnitDef{UnitName: name, CanonicalKey: content.CanonicalKey(name)}
@@ -41,19 +41,22 @@ func guiBuildFixture(pages int32) *content.Catalog {
 				AuthoredButtons: []string{"ARMSOLAR", "ARMMEX", "ARMLAB", "ARMLLT", "ARMRAD", "ARMESTOR",
 					"ARMCHEAT", "ARMAI"},
 				BaseButtonCount: 8,
+				// The page gadgets the builder's numbered GUI files carry. The
+				// cheat and AI-only tail has no gadget, so it is not a button.
+				InstalledProducts: []string{"ARMSOLAR", "ARMMEX", "ARMLAB", "ARMLLT", "ARMRAD", "ARMESTOR"},
 			},
 		},
 	}
 }
 
-// The ring offers the six buttons of the authored page window and nothing the
-// menu never draws: a mod's cheat and AI-only tail stays off it.
-func TestGuiBuildProductsStopsAtThePageWindow(t *testing.T) {
+// The ring offers the buttons the GUI draws and nothing the menu merely
+// resolves: a mod's cheat and AI-only tail stays off it.
+func TestGuiBuildProductsOffersOnlyInstalledButtons(t *testing.T) {
 	cat := guiBuildFixture(2) // page 0 orders plus one build page of six
 	got := GuiBuildProducts(cat, "ARMCOM")
 	want := []string{"ARMSOLAR", "ARMMEX", "ARMLAB", "ARMLLT", "ARMRAD", "ARMESTOR"}
 	if len(got) != len(want) {
-		t.Fatalf("products = %v, want the %d page-window buttons %v", got, len(want), want)
+		t.Fatalf("products = %v, want the %d GUI buttons %v", got, len(want), want)
 	}
 	for i := range want {
 		if content.CanonicalKey(got[i]) != content.CanonicalKey(want[i]) {
@@ -62,13 +65,13 @@ func TestGuiBuildProductsStopsAtThePageWindow(t *testing.T) {
 	}
 }
 
-// A second page window reaches six more entries, so widening the count is the
-// only thing that brings the tail back.
-func TestGuiBuildProductsFollowsThePageCount(t *testing.T) {
+// A wider page count makes the menu resolve more CANBUILD entries but draws no
+// new button, so the ring does not grow with it.
+func TestGuiBuildProductsIgnoresTheCanBuildTail(t *testing.T) {
 	cat := guiBuildFixture(3) // page 0 orders plus two build pages
 	got := GuiBuildProducts(cat, "ARMCOM")
-	if len(got) != 8 {
-		t.Fatalf("products = %v, want all eight authored entries inside two pages", got)
+	if len(got) != 6 {
+		t.Fatalf("products = %v, want only the six GUI buttons", got)
 	}
 }
 
@@ -76,7 +79,7 @@ func TestGuiBuildProductsFollowsThePageCount(t *testing.T) {
 // place one on a page: both are buttons the GUI draws, so both belong.
 func TestGuiBuildProductsAddsInstalledAndPlacedProducts(t *testing.T) {
 	cat := guiBuildFixture(2)
-	cat.BuildMenus["armcom"].InstalledProducts = []string{"ARMSHIPYARD"}
+	cat.BuildMenus["armcom"].InstalledProducts = append(cat.BuildMenus["armcom"].InstalledProducts, "ARMSHIPYARD")
 	cat.Units["armshipyard"] = &content.UnitDef{UnitName: "ARMSHIPYARD", CanonicalKey: "armshipyard"}
 	cat.DownloadPlacements = []content.DownloadMenuPlacement{
 		{Builder: "ARMCOM", Menu: 2, Button: 7, Product: "ARMEXTRAD", BuilderResolved: true, ProductResolved: true},
@@ -101,13 +104,14 @@ func TestGuiBuildProductsAddsInstalledAndPlacedProducts(t *testing.T) {
 	}
 }
 
-// Without a page window there is nothing to cut against, so the authored
-// membership stands rather than the menu emptying.
+// Without any GUI button there is nothing to read, so the authored membership
+// stands rather than the menu emptying.
 func TestGuiBuildProductsWithoutPagesKeepsAuthoredMembership(t *testing.T) {
 	cat := guiBuildFixture(0)
+	cat.BuildMenus["armcom"].InstalledProducts = nil
 	got := GuiBuildProducts(cat, "ARMCOM")
 	if len(got) != 8 {
-		t.Fatalf("products = %v, want the whole authored list when no page window exists", got)
+		t.Fatalf("products = %v, want the whole authored list when the GUI installs nothing", got)
 	}
 }
 

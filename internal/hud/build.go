@@ -54,16 +54,20 @@ func BuildProductsFor(cat *content.Catalog, builderKey string) []string {
 }
 
 // GuiBuildProducts returns the products a builder's authored GUI pages draw:
-// the CANBUILD entries that fall inside its page windows, the products those
-// pages install, and the download records placed on one of those pages. The
-// radial has no pages of its own, so this is the only list it may offer —
-// entries past the last page window carry no button in retail, and mods park
-// AI-only and cheat products in that tail.
+// the products those pages install and the download records placed on one of
+// those pages. The radial has no pages of its own, so this is the only list it
+// may offer.
 //
-// A builder with no page window has nothing to cut against — hand-built
-// catalogs and definitions whose GUI files the install ships without — so its
-// authored membership stands, the same fallback the construction rule makes.
-// Nil and empty are the same answer here: no menu, no products.
+// The CANBUILD list is deliberately not the ring. It carries the whole menu a
+// builder can resolve, including entries no page ever gives a button — mods
+// park AI-only and cheat units in that tail, and retail never draws them. Only
+// the GUI's own product gadgets are buttons, so only they are offered here.
+//
+// A builder whose install ships no page products at all — hand-built catalogs,
+// mod units, stripped assets — has no buttons to read, so its authored
+// membership stands rather than the ring emptying. That is the same fallback
+// the construction rule makes. Nil and empty are the same answer here: no menu,
+// no products.
 func GuiBuildProducts(cat *content.Catalog, builder string) []string {
 	if cat == nil || builder == "" {
 		return nil
@@ -96,14 +100,10 @@ func GuiBuildProducts(cat *content.Catalog, builder string) []string {
 		seen[k] = true
 		out = append(out, product)
 	}
-	for page := 1; page <= pages; page++ {
-		for _, product := range ProductsForPage(authored, page, RetailBuildButtonsPerPage) {
-			add(product)
-		}
-	}
 	// A page may install a product its CANBUILD omits: CORCS installs CORSY
 	// and CORLLT on page one while authoring neither [DESIGN_ECONOMY_CONSTRUCTION
-	// "Modern authored build membership"]. Those buttons are the GUI's own.
+	// "Modern authored build membership"]. Those buttons are the GUI's own, and
+	// a CANBUILD entry no page installs is not a button at all.
 	for _, product := range menu.InstalledProducts {
 		add(product)
 	}
