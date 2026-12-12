@@ -6615,8 +6615,13 @@ the label reaches the chat log. Text is drawn on the in-game index face `tiny`,
 the only face whose texels are a plain coverage mask — a texel is ink or
 nothing — which is what lets a label carry the seat colour. The pre-rendered
 faces (`small`, `normal`) bake their own grey levels and cannot be tinted at
-all. A ground label is that mask at twice the face size, filled with the
-drawing seat's colour and ringed in one destination pixel of black: the whole
+all. A ground label is a ground size rather than a screen size: one face cell is
+12 pixels, and the mask is drawn at the camera's record-step magnification, so a
+label covers 24 world pixels at every step — doubled at the 1x step, quadrupled
+at the 2x step — and therefore grows and shrinks with the terrain instead of
+hovering over it at a fixed pixel size. Only whole steps exist, so the binary
+mask is never resampled. The mask is filled with the drawing seat's colour and
+ringed in one destination pixel of black: the whole
 line is stamped one pixel up, down, left and right in black before the coloured
 pass, so a glyph's ring never eats the ink of the glyph beside it. The label
 keeps the anchor dot the chord used to drop, and the text sits to the right of
@@ -6657,7 +6662,8 @@ winning over the ink, the eraser's nearest-stroke pick at every wheel factor —
 the marks are projected in, not in the presented pixels, which only agreed at
 one factor, the label's editor round trip for a typed line, an empty line and a
 cancel, the label's byte limit keeping whole runes, the label mask being the
-face's own ink at twice the size and filled with the seat colour, the frame
+face's own ink, filled with the seat colour and covering the same world height
+at both record steps, the frame
 publication
 and replay round trip of strokes, labels and erasures, and the radar search,
 lock and blink windows.

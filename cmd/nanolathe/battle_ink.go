@@ -484,6 +484,22 @@ func (b *battleSession) inkEnabled() bool {
 
 // inkWidth is the stroke width the Controls page selected, in pixels. A solid
 // dot is twice as wide.
+// inkLabelScale is how much one face pixel of a label is magnified at the
+// current record step: the ground label is inkLabelWorldHeight world pixels
+// tall, and the step's own projection turns that into face pixels. Only the two
+// record steps exist (1x and 2x), so the multiplier is a whole number and the
+// mask never gets resampled.
+func (b *battleSession) inkLabelScale() int {
+	if b == nil || b.cam == nil {
+		return inkLabelScale
+	}
+	scale := int(b.cam.EffectiveScale().Norm())
+	if scale < 1 {
+		return 1
+	}
+	return scale
+}
+
 func (b *battleSession) inkWidth() int {
 	width := 0
 	if b != nil {
@@ -713,7 +729,6 @@ func (b *battleSession) drawInkGesture(c *client.Client, cur *frame.Frame) {
 // Every shape is ringed first and filled second, so the black outline of one
 // segment never cuts into the fill of the segment it meets.
 func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour byte) {
-	width := b.inkWidth()
 	screenW, screenH := c.Size()
 	if s.Mode == session.InkText {
 		// A label keeps the dot the chord used to drop: the dot marks the point
@@ -722,9 +737,20 @@ func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour b
 		if len(s.Points) == 0 {
 			return
 		}
+		// The label is a ground size, not a screen size: it is drawn at the
+		// record step's own magnification, so 24 world pixels of ground stay 24
+		// world pixels at every zoom and the line grows with the terrain around
+		// it instead of hovering over it. The dot follows the line rather than
+		// the brush, or the two would drift apart once the map is magnified.
+		scale := b.inkLabelScale()
+		lineHeight := labelTextHeightAt(scale)
 		x, y := b.inkScreen(s.Points[0].X, s.Points[0].Y, s.Points[0].Z)
-		b.drawDot(c, x, y, colour)
-		drawLabelText(c, s.Text, int(x)+width+inkTextGap, int(y)-labelTextHeight()/2, colour, 0, 0, screenW, screenH)
+		dot := lineHeight / 2
+		if brush := b.inkWidth() * 2; dot < brush {
+			dot = brush
+		}
+		b.drawDotSized(c, x, y, dot, colour)
+		drawLabelTextAt(c, s.Text, int(x)+dot/2+inkTextGap, int(y)-lineHeight/2, colour, scale, 0, 0, screenW, screenH)
 		return
 	}
 	if s.Mode == session.InkDot {
@@ -747,10 +773,14 @@ func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour b
 	}
 }
 
-// drawDot paints the anchor dot of a stroke or a label in the seat colour over a
-// black disc, so the two read as one mark with a one-pixel ring.
+// drawDot paints a stroke's own dot: the brush twice as wide as the stroke.
 func (b *battleSession) drawDot(c *client.Client, x, y int32, colour byte) {
-	d := b.inkWidth() * 2
+	b.drawDotSized(c, x, y, b.inkWidth()*2, colour)
+}
+
+// drawDotSized paints a dot of diameter d in the seat colour over a black disc
+// two pixels wider, so the two read as one mark with a one-pixel ring.
+func (b *battleSession) drawDotSized(c *client.Client, x, y int32, d int, colour byte) {
 	inkDisc(c, x, y, d+2, inkOutlineColour)
 	inkDisc(c, x, y, d, colour)
 }

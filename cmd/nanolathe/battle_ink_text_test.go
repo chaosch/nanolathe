@@ -251,16 +251,34 @@ func TestInkLabelMaskIsTheFaceAtDoubleSize(t *testing.T) {
 	}
 }
 
-// TestInkLabelMeasureDoubles: the caret, the scroll position and the text box
-// all measure the line at the scale it is drawn, so the typed line and the
-// ground label stay the same width.
-func TestInkLabelMeasureDoubles(t *testing.T) {
+// TestInkLabelGroundScaleFollowsTheRecordStep: a label is a ground size, not a
+// screen size. The face cell is 12 pixels, so 24 world pixels of ground means
+// the mask is doubled at the 1x record step and quadrupled at the 2x step, and
+// the presented size then follows the map instead of hovering over it. Only
+// whole steps exist, so the mask is never resampled.
+func TestInkLabelGroundScaleFollowsTheRecordStep(t *testing.T) {
 	film.EnableCJK()
-	single := labelTextWidthAt("RUSH 中路", 1)
-	if got, want := labelTextWidth("RUSH 中路"), single*inkLabelScale; got != want {
-		t.Fatalf("ground width %d, want %d", got, want)
-	}
-	if got, want := labelTextHeight(), labelTextHeightAt(1)*inkLabelScale; got != want {
-		t.Fatalf("ground height %d, want %d", got, want)
+	b, _, _, _ := resourceFixture(t, false)
+	for _, tc := range []struct {
+		step  camera.ViewScale
+		scale int
+		world int
+	}{
+		{camera.ViewScaleNative, 2, 24},
+		{camera.ViewScaleDetail, 4, 24},
+	} {
+		b.cam.Scale = tc.step
+		if got := b.inkLabelScale(); got != tc.scale {
+			t.Fatalf("step %d: label scale %d, want %d", int(tc.step), got, tc.scale)
+		}
+		// One face cell is 12 pixels tall. In record pixels that is 12 times the
+		// mask scale, and the step turns record pixels back into world pixels, so
+		// the same cell must cover the same ground whatever the step.
+		if got := 12 * b.inkLabelScale() * 2 / int(tc.step); got != tc.world {
+			t.Fatalf("step %d: label covers %d world pixels, want %d", int(tc.step), got, tc.world)
+		}
+		if got, want := labelTextHeightAt(b.inkLabelScale()), labelTextHeightAt(1)*b.inkLabelScale(); got != want {
+			t.Fatalf("step %d: line height %d, want %d", int(tc.step), got, want)
+		}
 	}
 }

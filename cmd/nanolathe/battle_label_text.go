@@ -28,8 +28,10 @@ import (
 const (
 	// inkLabelFace is the index face a typed line and a ground label share.
 	inkLabelFace = "tiny"
-	// inkLabelScale is how many destination pixels one face pixel covers on the
-	// ground. Only whole numbers: a fractional scale blurs a binary mask.
+	// inkLabelScale is how many destination pixels one face pixel covers in the
+	// chat row. On the ground the scale comes from the camera's record step
+	// instead, so a label keeps its size in world pixels; only whole numbers are
+	// ever used, because a fractional scale blurs a binary mask.
 	inkLabelScale = 2
 	// inkLabelCacheLimit bounds the tinted masks kept alive. A battle shows a
 	// handful of seat colours and a few hundred distinct characters, so the
@@ -178,18 +180,6 @@ func labelTextHeightAt(scale int) int {
 		}
 	}
 	return 8 * scale
-}
-
-// labelTextWidth is the measure of a ground label.
-func labelTextWidth(text string) int { return labelTextWidthAt(text, inkLabelScale) }
-
-// labelTextHeight is the height of a ground label.
-func labelTextHeight() int { return labelTextHeightAt(inkLabelScale) }
-
-// drawLabelText stamps a ground label in the owner's colour, ringed in black,
-// clipped to one destination rectangle.
-func drawLabelText(c *client.Client, text string, x, y int, colour byte, clipX, clipY, clipW, clipH int) {
-	drawLabelTextAt(c, text, x, y, colour, inkLabelScale, clipX, clipY, clipW, clipH)
 }
 
 // drawLabelTextAt stamps a line of the label face at one scale. The black ring
