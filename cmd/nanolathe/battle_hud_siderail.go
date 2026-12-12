@@ -24,6 +24,12 @@ func (h *retailBattleHUD) drawSidePage(c *client.Client, b *battleSession, f *fr
 		h.assetErr = err
 		return
 	}
+	if window != nil && h.mergeSplitButtons(window, pageGAF) {
+		// The page was authored with one button's crops spread over overlapping
+		// slots; the merge rewrites the page, so anything derived from it - the
+		// expanded product catalog above all - must resolve again.
+		h.sidebarProducts = make(map[sidebarProductCatalogKey]*sidebarProductCatalog)
+	}
 	if window == nil {
 		// Closing command windows for an empty selection exposes MAIN2's
 		// ordinary header panel, which contains the stock faction emblem.
