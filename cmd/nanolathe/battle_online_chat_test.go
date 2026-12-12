@@ -285,7 +285,7 @@ func TestOnlineChatRefusals(t *testing.T) {
 		setup      func()
 	}{
 		{"hello", "Chat not sent: too many lines at once. Wait a moment.", func() { link.err = relay.ErrHostedChatRate }},
-		{"héllo", "Chat not sent: it has characters that cannot be sent.", func() { link.err = nil }},
+		{"he\x01llo", "Chat not sent: it has characters that cannot be sent.", func() { link.err = nil }},
 		{strings.Repeat("x", relay.HostedMaxChatBytes+1), "Chat not sent: the line is too long.", func() {}},
 		{"hello", "Chat not sent: the game connection refused it.", func() { link.err = errors.New("write: broken pipe") }},
 		{"hello", "Chat not sent: the game connection is closed.", func() { link.err, b.multiplayer.failure = nil, errors.New("test disconnect") }},
