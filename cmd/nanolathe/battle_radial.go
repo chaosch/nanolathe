@@ -12,6 +12,7 @@ package main
 
 import (
 	"math"
+	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/hud"
@@ -351,10 +352,91 @@ func (s *buildRadialState) step(p radialPointer) (string, bool) {
 func (b *battleSession) radialProducts(f *frame.Frame) []string {
 	if v, ok := snapshotUnitByHandle(f, f.CommandPage.Builder); ok && v.DefName != "" {
 		if products := hud.GuiBuildProducts(b.cat, v.DefName); len(products) != 0 {
-			return products
+			return b.collapseFacingVariants(products)
 		}
 	}
 	return hud.AllowedBuildProducts(b.cat, f)
+}
+
+// collapseFacingVariants keeps one entry per factory whose build cell a mod
+// split into facing buttons. Those buttons are the same unit drawn four ways
+// and differ only by a direction suffix — ARMWIN_E/ARMWIN_W or ARMWINE/ARMWINW
+// — so the ring would offer four copies of one building with an arrow each.
+// The shortest unit code of the family stands for it: a mod that also ships the
+// bare name keeps that one, and a family of equally long codes keeps its first.
+// Placement facing still turns the factory it names.
+func (b *battleSession) collapseFacingVariants(products []string) []string {
+	if b == nil || b.cat == nil {
+		return products
+	}
+	return collapseFacingFamilies(products, func(key string) bool {
+		def, ok := b.cat.Unit(key)
+		return ok && def != nil
+	})
+}
+
+// facingDirection reports whether r is a direction a mod appends to a factory's
+// unit code. S is in the set because the four facings are one family either
+// way, even when the menu happens not to show the south button.
+func facingDirection(r byte) bool {
+	switch r {
+	case 'n', 'e', 's', 'w':
+		return true
+	}
+	return false
+}
+
+// splitFacingCode separates a unit code's direction suffix from the family it
+// belongs to. The underscore form is unambiguous, so it is read first. A bare
+// trailing letter is only a suffix when the code without it is itself a unit:
+// ARMWIN alone keeps its whole name, because no ARMWI exists, while ARMWINE
+// splits into ARMWIN and E. Returned in canonical (lower) form; the caller
+// keeps the authored spelling.
+func splitFacingCode(code string, known func(string) bool) (family string, direction byte) {
+	lower := strings.ToLower(code)
+	if n := len(lower); n >= 3 && lower[n-2] == '_' && facingDirection(lower[n-1]) {
+		return lower[:n-2], lower[n-1]
+	}
+	if n := len(lower); n >= 2 && facingDirection(lower[n-1]) {
+		if base := lower[:n-1]; known != nil && known(base) {
+			return base, lower[n-1]
+		}
+	}
+	return lower, 0
+}
+
+// collapseFacingFamilies answers one product per facing family, in first-seen
+// order, keeping the family's shortest code. A family needs two of its own
+// members, so an ordinary product is never paired by accident.
+func collapseFacingFamilies(products []string, known func(string) bool) []string {
+	if len(products) < 2 {
+		return products
+	}
+	family := make([]string, len(products))
+	count := map[string]int{}
+	for i, product := range products {
+		family[i], _ = splitFacingCode(product, known)
+		count[family[i]]++
+	}
+	winner := map[string]int{}
+	for i := range products {
+		f := family[i]
+		if count[f] < 2 {
+			continue
+		}
+		best, ok := winner[f]
+		if !ok || len(products[i]) < len(products[best]) {
+			winner[f] = i
+		}
+	}
+	out := make([]string, 0, len(products))
+	for i := range products {
+		f := family[i]
+		if count[f] < 2 || winner[f] == i {
+			out = append(out, products[i])
+		}
+	}
+	return out
 }
 
 // openBuildRadial opens the menu for a press at framebuffer (mx, my) over
