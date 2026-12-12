@@ -536,6 +536,17 @@ func (c *Client) drawCommittedWorld(cur *frame.Frame, ok bool) {
 	// them is a no-op in retail, so these calls are kept as empty passes to hold
 	// the barrier order of [03 §1]. What must never happen is attaching a
 	// producer to any of the four.
+	// The host's ground pass closes the terrain layer: the allied map ink is
+	// painted here, on top of scorch and the water marks and under every strip,
+	// so a unit walking over an annotation covers it the way it covers the
+	// ground it stands on. It sits inside the world region opened above, so it
+	// is projected and transformed with the terrain rather than hovering at
+	// framebuffer coordinates.
+	if c.groundMarkHook != nil {
+		c.groundPass = true
+		c.groundMarkHook(cur)
+		c.groundPass = false
+	}
 	c.drawStripSlot(cur, 0)
 	c.drawStripSlot(cur, 1)
 	c.drawStripSlot(cur, 2)

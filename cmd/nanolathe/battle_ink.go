@@ -679,7 +679,11 @@ func inkCircleSegments(pts []frame.InkPoint) [][2]frame.InkPoint {
 	return out
 }
 
-// drawInk paints the allied annotations over the world, before the chrome.
+// drawInk paints the allied annotations on the terrain. It is the client's
+// ground pass (SetGroundMarkHook), so it runs inside the world region after the
+// ground marks and before every unit: an annotation is painted on the ground,
+// which is why a unit walking over it covers it, and why it is projected with
+// the terrain instead of floating at framebuffer coordinates over the chrome.
 func (b *battleSession) drawInk(c *client.Client, cur *frame.Frame) {
 	if b == nil || c == nil || cur == nil || b.cam == nil || b.sess == nil {
 		return
@@ -729,7 +733,10 @@ func (b *battleSession) drawInkGesture(c *client.Client, cur *frame.Frame) {
 // Every shape is ringed first and filled second, so the black outline of one
 // segment never cuts into the fill of the segment it meets.
 func (b *battleSession) drawStroke(c *client.Client, s frame.InkStroke, colour byte) {
-	screenW, screenH := c.Size()
+	// The recorded world can be larger than the framebuffer once the live factor
+	// shrinks it, so a ground pass clips against the record extent (§16.3), not
+	// the framebuffer's: a label near the record edge must not lose its tail.
+	screenW, screenH := c.RecordSize()
 	if s.Mode == session.InkText {
 		// A label keeps the dot the chord used to drop: the dot marks the point
 		// the line belongs to and the line sits beside it, so a long line never

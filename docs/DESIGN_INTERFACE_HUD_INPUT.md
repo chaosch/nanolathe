@@ -6600,8 +6600,16 @@ selected every chord except the dot yields to selection, so Shift keeps
 box-selecting to add.
 
 **Picture.** Strokes draw in the drawing seat's player colour, resolved from
-the same presentation table as the allied bars, and they draw over the composed
-world, hence over every fog state. A stroke is a smooth thick line of
+the same presentation table as the allied bars, and they draw on the ground —
+not over the composed world. The layer is the client's ground pass
+(`SetGroundMarkHook`), which the world composer runs inside the frame's own
+region after the scorch and the water marks and before the first unit strip, so
+a unit walking over an annotation covers it exactly as it covers the ground it
+stands on, and a mark in fog is fogged like the terrain it lies on. That
+position also fixes the mark's geometry: it composes inside the world region, so
+it is projected at the record step and clipped to the record extent rather than
+the framebuffer, and a mark near the record edge survives until the executor
+shrinks it. A stroke is a smooth thick line of
 `mapInkWidth` pixels and a dot is a filled disc of twice that width; neither is
 a block brush. Every mark is ringed in one pixel of black — the stroke pass runs
 two pixels wider first, the dot is drawn as a disc two pixels wider first — so
@@ -6665,5 +6673,6 @@ cancel, the label's byte limit keeping whole runes, the label mask being the
 face's own ink, filled with the seat colour and covering the same world height
 at both record steps, the frame
 publication
-and replay round trip of strokes, labels and erasures, and the radar search,
-lock and blink windows.
+and replay round trip of strokes, labels and erasures, the ground pass running
+once per recorded frame inside the world region and nowhere once it is cleared,
+and the radar search, lock and blink windows.

@@ -174,7 +174,7 @@ func (c *Client) uiExtent() (int, int) {
 	if c == nil {
 		return 0, 0
 	}
-	if c.worldOverlay {
+	if c.worldOverlay || c.groundPass {
 		return c.recordExtent()
 	}
 	if c.chrome.open {

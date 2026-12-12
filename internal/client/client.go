@@ -107,6 +107,14 @@ type Client struct {
 	// debugDeviceCapture is a host-owned, on-demand diagnostics bridge. It is
 	// invoked only after the frame recorder has joined, outside simulation.
 	debugDeviceCapture func(string) error
+	// groundMarkHook is the host's terrain pass (SetGroundMarkHook): it runs on
+	// the ground layer, after the ground marks and before every unit.
+	groundMarkHook func(*frame.Frame)
+	// groundPass says the hook is running, so the UI helpers that bake a
+	// framebuffer bound into the recorded command take the record extent
+	// instead: the pass composes inside the world region, where a mark near the
+	// record edge must survive until the executor shrinks it (§16.3).
+	groundPass bool
 	modelScratch       modelScratch
 	// modelFrameSerial numbers composed frames. A retained lane's arenas record
 	// the serial of the last frame whose packets address them, so a second
@@ -895,6 +903,26 @@ func (c *Client) resetFogCache() {
 
 // Size returns the negotiated logical framebuffer size.
 func (c *Client) Size() (int, int) { return c.width, c.height }
+
+// SetGroundMarkHook installs the host's ground pass, drawn on the terrain after
+// the ground marks and before every unit and effect strip. The allied map ink
+// belongs there: an annotation is painted on the ground, so a unit walking over
+// it covers it exactly as it covers scorch, instead of the mark hovering over
+// the battlefield and hiding the unit. The pass runs inside the world region,
+// so it projects and transforms with the terrain under it, and it receives the
+// frame being recorded.
+func (c *Client) SetGroundMarkHook(hook func(*frame.Frame)) {
+	if c == nil {
+		return
+	}
+	c.groundMarkHook = hook
+}
+
+// RecordSize is the extent one recorded frame is projected against at the
+// record step. It equals Size at a rest factor and grows when the live factor
+// shrinks the picture, which is the bound a world-positioned overlay must clip
+// against rather than the framebuffer's.
+func (c *Client) RecordSize() (int, int) { return c.recordExtent() }
 
 // Resize re-negotiates the logical framebuffer size and re-allocates the
 // indexed surface and its RGBA expansion.
