@@ -133,3 +133,141 @@ func (s *Service) structureGeometryApplied(def *content.UnitDef, facing units.St
 	}
 	return geometry, nil
 }
+
+// turnedExitPosition moves a factory exit point to the side the plant faces.
+//
+// The point QueryBuildInfo returns is model-local, so a quarter turn already
+// rotates it around the plant origin; what a turn cannot fix is a point that
+// sits on that origin to begin with. The stock vehicle plant, kbot lab and
+// shipyard all do, which is why their products kept appearing under the south
+// edge at every facing.
+//
+// The move is measured against the plant's exit corridor, never its bounding
+// box, and it keeps the product inside that corridor instead of pushing it
+// further out. The corridor is the only part of the yard that releases its
+// cells while the yard is closed, so it is both the surface a product may leave
+// through and the surface the placement gate accepts — and it is not centred on
+// its footprint: the vehicle plant's mouth is the band rows 3..6 of a 7x7
+// square, so a tank snapped to the plant centre covers a column the turned yard
+// still keeps, the gate rejects every product, and the plant sits in its silent
+// fifteen-tick retry armed but never spraying.
+//
+// South is untouched: it is the authored answer the other three derive from.
+func (s *Service) turnedExitPosition(factory *units.Unit, plant StructureGeometry, def *content.UnitDef, position world.ModelWorldPosition) world.ModelWorldPosition {
+	if s == nil || factory == nil {
+		return position
+	}
+	localX, localZ, ok := exitAnchor(plant, def)
+	if !ok {
+		return position
+	}
+	rect, ok := s.PlacementForProduct(factory.Handle)
+	if !ok {
+		return position
+	}
+	// Both halves are world units: the rectangle corner through CellToWorld and
+	// the local offset in cells through CellSize. Mixing the two — a cell count
+	// passed straight in as world units — put the exit point a sixteenth of the
+	// plant's distance from the map origin instead of on the plant, which is how
+	// a turned plant came to release from nowhere.
+	cell := world.CellSize()
+	x := world.CellToWorld(rect.MinX()) + numeric.Fixed(int64(localX*float64(cell)))
+	z := world.CellToWorld(rect.MinZ()) + numeric.Fixed(int64(localZ*float64(cell)))
+	return world.NewModelWorldPosition(x, position.Y(), z)
+}
+
+// exitAnchor is the footprint-local point, measured in cells from the
+// rectangle's top-left corner, where a turned plant hands its product out, and
+// false when the plant reports no corridor at all.
+//
+// The point QueryBuildInfo returns is model-local, so a quarter turn swings it
+// around the model origin; what a turn cannot fix is a point sitting on that
+// origin, and the stock vehicle plant, kbot lab and shipyard all sit there. Even
+// a moved point was not enough: the corridors are not centred on their
+// footprints. The vehicle plant's mouth is rows 3..6 of a 7x7 square, so a 3x3
+// tank snapped to the plant centre covers column 2, which the turned yard still
+// holds while closed; the gate rejected every product and the plant waited in
+// its silent fifteen-tick retry — armed, powered, queue intact, never spraying.
+//
+// The answer is the corridor itself: search it for the position nearest its
+// centroid whose whole product footprint lands on cells the yard releases while
+// closed, and hand the product out there. A product too large for the mouth
+// cannot be released from inside it, so it is stood immediately outside the edge
+// the plant faces, which is what a plant narrower than its product has to do.
+func exitAnchor(plant StructureGeometry, def *content.UnitDef) (localX, localZ float64, ok bool) {
+	if def == nil || plant.Facing == units.FacingSouth {
+		return 0, 0, false
+	}
+	cells, centreX, centreZ, ok := plant.ExitCorridor()
+	if !ok {
+		return 0, 0, false
+	}
+	width, depth := plant.FootprintX, plant.FootprintZ
+	productX, productZ := def.FootprintX, def.FootprintZ
+	if productX <= 0 || productZ <= 0 {
+		return 0, 0, false
+	}
+	centroidX := centreX + float64(width)/2
+	centroidZ := centreZ + float64(depth)/2
+	var loX, hiX, loZ, hiZ int32 = 1 << 30, -1 << 30, 1 << 30, -1 << 30
+	for _, cell := range cells {
+		if cell[0] < loX {
+			loX = cell[0]
+		}
+		if cell[0] > hiX {
+			hiX = cell[0]
+		}
+		if cell[1] < loZ {
+			loZ = cell[1]
+		}
+		if cell[1] > hiZ {
+			hiZ = cell[1]
+		}
+	}
+	// A corridor cell is released exactly while the yard is shut [04 R-COLL-01 §4].
+	released := func(x, z int32) bool {
+		if x < 0 || z < 0 || x >= width || z >= depth {
+			return false
+		}
+		cell := plant.Yard[int(z)*int(width)+int(x)]
+		return cell.Selects(false) && !cell.Selects(true)
+	}
+	bestX, bestZ := int32(-1), int32(-1)
+	bestDistance := 0.0
+	for z := loZ; z+productZ-1 <= hiZ; z++ {
+		for x := loX; x+productX-1 <= hiX; x++ {
+			fits := true
+			for cz := z; cz < z+productZ && fits; cz++ {
+				for cx := x; cx < x+productX; cx++ {
+					if !released(cx, cz) {
+						fits = false
+						break
+					}
+				}
+			}
+			if !fits {
+				continue
+			}
+			dx := float64(x) + float64(productX)/2 - centroidX
+			dz := float64(z) + float64(productZ)/2 - centroidZ
+			distance := dx*dx + dz*dz
+			if bestX < 0 || distance < bestDistance {
+				bestX, bestZ, bestDistance = x, z, distance
+			}
+		}
+	}
+	if bestX >= 0 {
+		// The anchor is the rectangle's centre because SnapFootprintAnchor biases
+		// each coordinate by half the extent before flooring [04 §3.8].
+		return float64(bestX) + float64(productX)/2, float64(bestZ) + float64(productZ)/2, true
+	}
+	switch plant.Facing {
+	case units.FacingEast:
+		return float64(width) + float64(productX)/2, centroidZ, true
+	case units.FacingWest:
+		return -float64(productX) / 2, centroidZ, true
+	case units.FacingNorth:
+		return centroidX, -float64(productZ) / 2, true
+	}
+	return centroidX, centroidZ, true
+}

@@ -215,6 +215,25 @@ func (s *Service) handleState2(factory *units.Unit, node *orders.Node, tick uint
 			fmt.Errorf("factory QueryBuildInfo did not resolve an exit piece"))
 		return
 	}
+	// A turned plant hands its product out on the side it faces. QueryBuildInfo
+	// is a model-local point, so it turns with the heading, but the stock docks
+	// carry that point on the plant's centre, where a quarter turn moves it
+	// nowhere: the vehicle plant, the kbot lab and the shipyard all kept
+	// releasing their product under the same south edge.
+	//
+	// The facing read here is the PLANT's persisted one, not the order's
+	// BuildFacing: that word is the placement the player picked for the product
+	// and a queue entry never carries one, so reading it left a turned plant
+	// still releasing south. The move itself is measured against the plant's
+	// exit corridor, never its bounding box, so the product cannot be pushed
+	// onto a cell the yard does not release while closed.
+	if def.BMCode != 0 {
+		if plantFacing := factory.StructureFacing & 3; plantFacing != units.FacingSouth {
+			if plant, geomErr := s.structureGeometryApplied(factory.Def, plantFacing); geomErr == nil {
+				modelPosition = s.turnedExitPosition(factory, plant, def, modelPosition)
+			}
+		}
+	}
 	factoryPlacement, err := world.SnapFactoryPlacement(modelPosition, extent)
 	if err != nil {
 		s.rejectPermanent(factory, node, tick, err)
