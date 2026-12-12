@@ -150,8 +150,29 @@ func parkHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32) Code {
 		}
 		// Whole units to cells, arithmetic shift, no footprint bias
 		// [04 R-FAC-02 §4].
-		originX := int32(int64(u.X)>>20) - 4*s
-		originZ := int32(int64(u.Z)>>20) - 3*s
+		cellX := int32(int64(u.X) >> 20)
+		cellZ := int32(int64(u.Z) >> 20)
+		originX := cellX - 4*s
+		originZ := cellZ - 3*s
+		width, depth := int32(8*s), int32(6*s)
+		// A product leaves the side its plant faces. The authored rectangle is
+		// the south apron; the other three facings stand it on its side and
+		// keep the same 3s stand-off the south apron gives, so a turned plant
+		// releases its output as far out as the stock one does. A smaller push
+		// parks every product on the mouth itself, where it blocks the next
+		// one — the apron has to clear the pad, not sit on it. South keeps the
+		// authored arithmetic untouched.
+		if facing := n.BuildFacing & 3; facing != 0 {
+			width, depth = depth, width
+			switch units.StructureFacing(facing) {
+			case units.FacingEast:
+				originX, originZ = cellX+3*s, cellZ-depth/2
+			case units.FacingWest:
+				originX, originZ = cellX-3*s-width, cellZ-depth/2
+			case units.FacingNorth:
+				originX, originZ = cellX-width/2, cellZ-3*s-depth
+			}
+		}
 		n.GoalX = numeric.Fixed(int64(originX) << 20)
 		n.GoalY = 0
 		n.GoalZ = numeric.Fixed(int64(originZ) << 20)
