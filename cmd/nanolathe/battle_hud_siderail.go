@@ -63,6 +63,15 @@ func (h *retailBattleHUD) drawSidePage(c *client.Client, b *battleSession, f *fr
 			source := h.expandedSidebar.sources[i]
 			artGadget.Rect = source.window.Gadgets[source.index].Rect
 		}
+		if command.artOnly {
+			// A crop of a split button only contributes its pixels: the group's
+			// owner carries the click, the hotkey and the grey state, so a crop
+			// never presses, greys or runs the patrol caption path.
+			if frameArt := h.gadgetButtonFrame(artGadget, sourceArt, 0, 0, false); frameArt != nil {
+				c.UIBlit(frameArt, int(r.X), int(r.Y))
+			}
+			continue
+		}
 		patrolCaption := ""
 		if isCommand && !grey && commandButtonName(gad.Name) == "MOVEORD" {
 			patrolCaption = constructorPatrolCaption(f)
@@ -440,6 +449,10 @@ type commandButtonVerdict struct {
 	stage  int
 	grey   bool
 	hidden bool
+	// artOnly marks a crop of a split button: the gadget paints its frame so
+	// the split face stays whole, but it carries no click, hotkey or grey state
+	// of its own - the group's owner does.
+	artOnly bool
 }
 
 // commandButtonState evaluates the stage and grey table of [07 R-HUD-03 §6] for

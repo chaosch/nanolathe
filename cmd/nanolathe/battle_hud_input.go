@@ -52,7 +52,7 @@ func (h *retailBattleHUD) updateHoveredGadget(b *battleSession, f *frame.Frame, 
 		// [07 R-WGT-01 §1]. A greyed one is not: the hovered-gadget writer has
 		// no grey test, so a greyed button still fills the footer's first
 		// source [07 R-HUD-03 §1].
-		if command, isCommand := h.sidebarGadgetVerdict(window, gad, f, paged, b.cat); isCommand && command.hidden {
+		if command, isCommand := h.sidebarGadgetVerdict(window, gad, f, paged, b.cat); isCommand && (command.hidden || command.artOnly) {
 			continue
 		}
 		// The resolved window includes the modern block translations; the
@@ -134,7 +134,7 @@ func (h *retailBattleHUD) consumeClickDelta(b *battleSession, x, y int32, rightC
 			continue
 		}
 		command, isCommand := h.sidebarGadgetVerdict(window, gad, f, ctx.paged, b.cat)
-		if isCommand && command.hidden {
+		if isCommand && (command.hidden || command.artOnly) {
 			continue
 		}
 		r := window.PlacedRect(i)
@@ -184,7 +184,7 @@ func (h *retailBattleHUD) hitTestFor(b *battleSession, x, y int32) bool {
 		// Neither a greyed nor a hidden command button is an activation target
 		// [07 R-WGT-01 §3][07 R-HUD-03 §6], so neither reports a hit here — the
 		// same reading the authored-grey test above already applies.
-		if command, isCommand := h.sidebarGadgetVerdict(window, gad, f, paged, b.cat); isCommand && (command.grey || command.hidden) {
+		if command, isCommand := h.sidebarGadgetVerdict(window, gad, f, paged, b.cat); isCommand && (command.grey || command.hidden || command.artOnly) {
 			continue
 		}
 		// Read the same resolved rectangle as the painter, including modern
@@ -221,7 +221,7 @@ func (h *retailBattleHUD) buttonAt(b *battleSession, x, y int32) int {
 		// A greyed button takes no capture and a hidden one is skipped before
 		// the hit test [07 R-WGT-01 §3][07 R-WGT-01 §1], so neither can be the
 		// gadget a press and its release identify.
-		if command, isCommand := h.sidebarGadgetVerdict(window, gad, f, paged, b.cat); isCommand && (command.grey || command.hidden) {
+		if command, isCommand := h.sidebarGadgetVerdict(window, gad, f, paged, b.cat); isCommand && (command.grey || command.hidden || command.artOnly) {
 			continue
 		}
 		// Read the same resolved rectangle as the painter, including modern

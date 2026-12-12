@@ -94,7 +94,7 @@ func (h *retailBattleHUD) preparePalettePanel(p *ui.Panel, ctx paletteActivation
 			ctx.window.Gadgets[i].Active = 1
 		}
 		if command, isCommand := h.sidebarGadgetVerdict(ctx.window, gad, ctx.frame, ctx.paged, ctx.catalog); isCommand {
-			active = active && !command.hidden
+			active = active && !command.hidden && !command.artOnly
 			if command.grey {
 				ctx.window.Gadgets[i].GrayedOut |= 1
 			}
@@ -227,7 +227,7 @@ func (h *retailBattleHUD) activatePaletteGadget(b *battleSession, ctx paletteAct
 		return false
 	}
 	command, isCommand := h.sidebarGadgetVerdict(ctx.window, gad, ctx.frame, ctx.paged, ctx.catalog)
-	if isCommand && (command.hidden || command.grey) {
+	if isCommand && (command.hidden || command.grey || command.artOnly) {
 		return false
 	}
 	upperName, upperText := strings.ToUpper(gad.Name), strings.ToUpper(gad.Text)

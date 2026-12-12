@@ -35,6 +35,18 @@ type retailBattleHUD struct {
 	// authored pages may carry duplicate names [07 R-WGT-01 §3].
 	palettePanels map[*gui.Window]*ui.Panel
 
+	// facingLosers caches, per built command window, the product slots a mod's
+	// split facing family leaves off the page. The window is built once and
+	// reused, so the family is decided once rather than on every draw, hit
+	// test and accelerator lookup.
+	facingLosers map[*gui.Window]map[string]bool
+
+	// tileGroups caches, per built command window, the product slots a mod
+	// paints as crops of one split button. Those slots share one click target,
+	// so the page still shows every crop while only the group's owner answers
+	// the click, the hotkey and the grey state.
+	tileGroups map[*gui.Window]map[string]bool
+
 	side    *content.SideDef
 	cat     *content.Catalog
 	owner   uint8
