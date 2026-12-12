@@ -58,8 +58,12 @@ func (b *battleSession) drawExitHintAt(c *client.Client, def *content.UnitDef, c
 	// sits on so it stays flat while the camera turns.
 	thickness := int(viewScaleOf(b).Px(1))
 	for _, cell := range cells {
+		// siteRectToScreen takes world pixels, not cells: the neighbours in
+		// this file all multiply by 16. Passing cells put the corridor at the
+		// world origin, which is the cluster of boxes the play-test saw on the
+		// corner of the UI.
 		l, t, r, btm := b.siteRectToScreen(
-			cellX+cell[0], cellZ+cell[1], cellX+cell[0]+1, cellZ+cell[1]+1, height)
+			(cellX+cell[0])*16, (cellZ+cell[1])*16, (cellX+cell[0]+1)*16, (cellZ+cell[1]+1)*16, height)
 		for inset := 0; inset < thickness; inset++ {
 			if r-l <= int32(2*inset) || btm-t <= int32(2*inset) {
 				break
