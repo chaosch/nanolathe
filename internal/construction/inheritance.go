@@ -124,7 +124,10 @@ func (s *Service) rallyInheritance(factory *units.Unit, product *units.Unit, tic
 			// Inserted QUEUED, like every record this arm makes
 			// [04 R-FAC-02 §4] — so the product does not speak an
 			// acknowledgement for an order it was never given [04 R-ORD-01 §13].
-			pq.Push(parkID, productRecord(product, tick, orders.Node{QueuedIssue: true}))
+			// The plant's own facing rides on the record: Park turns its
+			// rectangle to that side, so a turned plant parks its output on
+			// the mouth it faces instead of always south [04 R-FAC-02 §4].
+			pq.Push(parkID, productRecord(product, tick, orders.Node{QueuedIssue: true, BuildFacing: factory.StructureFacing & 3}))
 		}
 		return
 	}
@@ -198,7 +201,8 @@ func (s *Service) rallyInheritance(factory *units.Unit, product *units.Unit, tic
 	s.inheritStandingFields(factory, product)
 	if inherited == 0 {
 		if parkID != 0 {
-			rec := productRecord(product, tick, orders.Node{ID: parkID, Deadline: -1, StaticGate: orders.DescriptorFor(parkID).StaticGate})
+			rec := productRecord(product, tick, orders.Node{ID: parkID, Deadline: -1, StaticGate: orders.DescriptorFor(parkID).StaticGate,
+				BuildFacing: factory.StructureFacing & 3})
 			nn := &rec
 			if nn.Deadline == 0 {
 				nn.Deadline = -1

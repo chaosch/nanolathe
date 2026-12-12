@@ -55,7 +55,14 @@ func ParkGoalRect(n *Node) (minX, minZ, maxX, maxZ int32, ok bool) {
 		return 0, 0, 0, 0, false
 	}
 	minX, minZ = int32(n.Param1), int32(n.Param2)
-	return minX, minZ, minX + 8*s - 1, minZ + 6*s - 1, true
+	// The authored rectangle is the south apron (8s wide, 6s deep). A turned
+	// plant stands it on its side, so the east and west facings read the same
+	// cells back with the axes swapped.
+	width, depth := int32(8*s), int32(6*s)
+	if n.BuildFacing&1 != 0 {
+		width, depth = depth, width
+	}
+	return minX, minZ, minX + width - 1, minZ + depth - 1, true
 }
 
 // installParkRectangle is the record-level half of the Park row's "install a
@@ -85,7 +92,7 @@ func ParkGoalRect(n *Node) (minX, minZ, maxX, maxZ int32, ok bool) {
 // four helpers, including the arms that install nothing [04 R-ORD-01 §1].
 // `Park`'s `canfly` arm never reaches here — it re-identifies the record as
 // `VTOL_Move` and restarts, and the air move runs its own installer.
-func installParkRectangle(u *units.Unit, n *Node, originX, originZ, s int32) {
+func installParkRectangle(u *units.Unit, n *Node, originX, originZ, width, depth int32) {
 	if n == nil {
 		return
 	}
@@ -95,8 +102,8 @@ func installParkRectangle(u *units.Unit, n *Node, originX, originZ, s int32) {
 			Node:  n,
 			CellX: originX,
 			CellZ: originZ,
-			Width: 8 * s,
-			Depth: 6 * s,
+			Width: width,
+			Depth: depth,
 		})
 	}
 	n.Satisfied &^= 0x3E0 // clear pending 0x20..0x200 [04 R-ORD-01 §0][04 R-ORD-01 §1]
@@ -152,7 +159,7 @@ func parkHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32) Code {
 		// "install a rectangle goal with origin (cellX − 4s, cellZ − 3s) and
 		// size (8s, 6s) in cells" [04 R-ORD-01 §2] — the record-level install,
 		// not just the geometry. See installParkRectangle.
-		installParkRectangle(u, n, originX, originZ, s)
+		installParkRectangle(u, n, originX, originZ, width, depth)
 		n.DynamicGate = parkGate
 		return 1
 	case 1:
