@@ -122,3 +122,212 @@ func TestCommunityAllowedFacingsStrictIgnoresTheFallback(t *testing.T) {
 		t.Fatalf("AllowedFacings = %04b, want south", got)
 	}
 }
+
+// TestCommunityAllowedFacingsSkipsAnAirPlant covers the air-plant exclusion: a
+// producer whose whole output leaves vertically has no mouth to turn, while a
+// producer with any ground product keeps the full answer.
+func TestCommunityAllowedFacingsSkipsAnAirPlant(t *testing.T) {
+	catalog := &content.Catalog{
+		Units: map[string]*content.UnitDef{
+			content.CanonicalKey("CORA"):     {UnitName: "CORA", BMCode: 1, MobilityDomain: content.MobilityAircraft},
+			content.CanonicalKey("CORTRUCK"): {UnitName: "CORTRUCK", BMCode: 1, MobilityDomain: content.MobilityGround},
+		},
+		BuildMenus: map[string]*content.BuildMenuPage{
+			content.CanonicalKey("CORAP"): {Buttons: []string{"CORA"}},
+			content.CanonicalKey("CORVP"): {Buttons: []string{"CORTRUCK", "CORA"}},
+		},
+	}
+	service := &Service{
+		Rules:     CommunityRules{},
+		Community: community.Features{StructureRotation: true},
+		Catalog:   catalog,
+	}
+	all := content.FacingSouth | content.FacingEast | content.FacingNorth | content.FacingWest
+
+	air := content.UnitDef{UnitName: "CORAP", BMCode: 0, FootprintX: 7, FootprintZ: 6, Builder: true,
+		YardMap: "ooooooo ooooooo occccco occccco occccco occccco"}
+	if got := service.AllowedFacings(&air); got != content.FacingSouth {
+		t.Fatalf("air plant AllowedFacings = %04b, want south only", got)
+	}
+
+	ground := content.UnitDef{UnitName: "CORVP", BMCode: 0, FootprintX: 7, FootprintZ: 7, Builder: true,
+		YardMap: "yyoooyy yyoooyy ooooooo oocccoo oocccoo oocccoo oocccoo"}
+	if got := service.AllowedFacings(&ground); got != all {
+		t.Fatalf("mixed plant AllowedFacings = %04b, want %04b", got, all)
+	}
+}
+
+// exitBaseX/exitBaseZ place the fixture plant away from the map origin so a
+// unit mix-up between cells and world units cannot pass unnoticed: the plant
+// corner must be rebuilt through CellToWorld, exactly as a live plant is.
+const (
+	exitBaseX int32 = 40
+	exitBaseZ int32 = 30
+)
+
+// TestExitAnchorLandsOnTheReleasedCorridor covers the move a turned plant makes
+// on its exit point. The corridor, not the bounding box, is the surface a product
+// leaves through, and it is not centred on the footprint: the vehicle plant's
+// mouth is rows 3..6 of a 7x7 square, so a tank snapped to the plant centre
+// covers a column the turned yard still holds while shut. Every facing must put
+// the whole product on cells the shut yard releases, or the gate rejects it and
+// the plant waits in its silent retry — armed, powered, never spraying.
+func TestExitAnchorLandsOnTheReleasedCorridor(t *testing.T) {
+	service := &Service{Rules: CommunityRules{}, Community: community.Features{StructureRotation: true}}
+	tank := &content.UnitDef{UnitName: "tank", FootprintX: 3, FootprintZ: 3}
+	kbot := &content.UnitDef{UnitName: "kbot", FootprintX: 2, FootprintZ: 2}
+	ship := &content.UnitDef{UnitName: "ship", FootprintX: 3, FootprintZ: 3}
+
+	for _, tc := range []struct {
+		name    string
+		def     *content.UnitDef
+		product *content.UnitDef
+	}{
+		{
+			name: "vehicle plant",
+			def: &content.UnitDef{UnitName: "CORVP", BMCode: 0, FootprintX: 7, FootprintZ: 7, Builder: true,
+				YardMap: "yyoooyy yyoooyy ooooooo oocccoo oocccoo oocccoo oocccoo"},
+			product: tank,
+		},
+		{
+			name: "kbot lab",
+			def: &content.UnitDef{UnitName: "CORLAB", BMCode: 0, FootprintX: 6, FootprintZ: 6, Builder: true,
+				YardMap: "ooccoo occcco occcco occcco occcco occcco"},
+			product: kbot,
+		},
+		{
+			name: "shipyard",
+			def: &content.UnitDef{UnitName: "CORSY", BMCode: 0, FootprintX: 8, FootprintZ: 8, Builder: true,
+				YardMap: "wCCCCCCw CCCCCCCC CCCCCCCC CCCCCCCC CCCCCCCC CCCCCCCC CCCCCCCC wCCCCCCw"},
+			product: ship,
+		},
+	} {
+		for _, facing := range []units.StructureFacing{units.FacingEast, units.FacingNorth, units.FacingWest} {
+			t.Run(fmt.Sprintf("%s facing %d", tc.name, facing), func(t *testing.T) {
+				plant, err := service.structureGeometryApplied(tc.def, facing)
+				if err != nil {
+					t.Fatalf("geometry: %v", err)
+				}
+				x, z, ok := exitAnchor(plant, tc.product)
+				if !ok {
+					t.Fatal("turned plant reported no exit anchor")
+				}
+				extent, err := world.NewFootprintExtent(tc.product.FootprintX, tc.product.FootprintZ)
+				if err != nil {
+					t.Fatalf("extent: %v", err)
+				}
+				position := world.NewModelWorldPosition(
+					world.CellToWorld(exitBaseX)+numeric.Fixed(int64(x*float64(world.CellSize()))), 0,
+					world.CellToWorld(exitBaseZ)+numeric.Fixed(int64(z*float64(world.CellSize()))))
+				placement, err := world.SnapFactoryPlacement(position, extent)
+				if err != nil {
+					t.Fatalf("snap: %v", err)
+				}
+				rect := placement.Rect()
+				relX, relZ := rect.MinX()-exitBaseX, rect.MinZ()-exitBaseZ
+				if relX < 0 || relZ < 0 || relX+tc.product.FootprintX > plant.FootprintX || relZ+tc.product.FootprintZ > plant.FootprintZ {
+					t.Fatalf("product %dx%d at %d,%d..%d,%d leaves the %dx%d footprint",
+						tc.product.FootprintX, tc.product.FootprintZ,
+						rect.MinX(), rect.MinZ(), rect.MaxX(), rect.MaxZ(), plant.FootprintX, plant.FootprintZ)
+				}
+				for cz := relZ; cz < relZ+tc.product.FootprintZ; cz++ {
+					for cx := relX; cx < relX+tc.product.FootprintX; cx++ {
+						cell := plant.Yard[int(cz)*int(plant.FootprintX)+int(cx)]
+						if !cell.Selects(false) || cell.Selects(true) {
+							t.Fatalf("product cell %d,%d is held while the yard is shut", cx, cz)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestExitAnchorStandsAnOversizedProductOutside covers the plant whose corridor
+// is narrower than its product: nothing inside the mouth can hold it, so it is
+// stood immediately outside the edge the plant faces rather than on a cell the
+// shut yard holds.
+func TestExitAnchorStandsAnOversizedProductOutside(t *testing.T) {
+	service := &Service{Rules: CommunityRules{}, Community: community.Features{StructureRotation: true}}
+	def := &content.UnitDef{UnitName: "narrow", BMCode: 0, FootprintX: 4, FootprintZ: 4, Builder: true,
+		YardMap: "cwww cwww cwww cwww"}
+	product := &content.UnitDef{UnitName: "wide", FootprintX: 3, FootprintZ: 3}
+	plant, err := service.structureGeometryApplied(def, units.FacingEast)
+	if err != nil {
+		t.Fatalf("geometry: %v", err)
+	}
+	x, z, ok := exitAnchor(plant, product)
+	if !ok {
+		t.Fatal("narrow plant reported no exit anchor")
+	}
+	extent, err := world.NewFootprintExtent(product.FootprintX, product.FootprintZ)
+	if err != nil {
+		t.Fatalf("extent: %v", err)
+	}
+	position := world.NewModelWorldPosition(
+		world.CellToWorld(exitBaseX)+numeric.Fixed(int64(x*float64(world.CellSize()))), 0,
+		world.CellToWorld(exitBaseZ)+numeric.Fixed(int64(z*float64(world.CellSize()))))
+	placement, err := world.SnapFactoryPlacement(position, extent)
+	if err != nil {
+		t.Fatalf("snap: %v", err)
+	}
+	if rect := placement.Rect(); rect.MinX()-exitBaseX < plant.FootprintX {
+		t.Fatalf("oversized product stands at column %d, want wholly outside the %d-cell footprint",
+			rect.MinX()-exitBaseX, plant.FootprintX)
+	}
+}
+
+// TestTurnedPlantAdmitsItsProduct walks the vehicle plant through the sequence
+// that stalled in the field: the plant is built facing east, its yard is open,
+// and the product stands at the exit point the engine computes. Before the
+// corridor anchor a tank snapped to the plant centre covered a column the shut
+// yard holds, so the gate rejected every product and the plant waited armed but
+// never spraying.
+func TestTurnedPlantAdmitsItsProduct(t *testing.T) {
+	terrain := completedOccupancyTerrain(40, 40)
+	plantDef := &content.UnitDef{UnitName: "CORVP", BMCode: 0, FootprintX: 7, FootprintZ: 7, Builder: true,
+		YardMap: "yyoooyy yyoooyy ooooooo oocccoo oocccoo oocccoo oocccoo"}
+	tankDef := &content.UnitDef{UnitName: "tank", BMCode: 1, FootprintX: 3, FootprintZ: 3, MovementClass: "TANKDS"}
+	catalog := &content.Catalog{
+		Units:    map[string]*content.UnitDef{content.CanonicalKey("CORVP"): plantDef, content.CanonicalKey("tank"): tankDef},
+		Movement: map[string]*content.MovementClass{content.CanonicalKey("TANKDS"): {MaxSlope: 20, MaxWaterDepth: 0, MinWaterDepth: -10000}},
+	}
+	svc := NewService(terrain, catalog, nil, nil)
+	svc.Rules = CommunityRules{}
+	svc.Community = community.Features{StructureRotation: true}
+	plant := &units.Unit{
+		Handle: pool.Handle(9), Def: plantDef, Alive: true,
+		X: world.CellToWorld(10), Z: world.CellToWorld(10),
+		StructureFacing: units.FacingEast,
+		FootprintSizeX:  7, FootprintSizeZ: 7,
+	}
+	if err := svc.RegisterBuildingPlacement(plant); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if !svc.YardOpenTransactionAt(plant, true, 1) {
+		t.Fatal("turned plant refused to open its yard")
+	}
+	geometry, err := svc.structureGeometryApplied(plantDef, units.FacingEast)
+	if err != nil {
+		t.Fatalf("geometry: %v", err)
+	}
+	extent, err := world.NewFootprintExtent(tankDef.FootprintX, tankDef.FootprintZ)
+	if err != nil {
+		t.Fatalf("extent: %v", err)
+	}
+	position := svc.turnedExitPosition(plant, geometry, tankDef,
+		world.NewModelWorldPosition(plant.X, 0, plant.Z))
+	placement, err := world.SnapFactoryPlacement(position, extent)
+	if err != nil {
+		t.Fatalf("snap: %v", err)
+	}
+	yard := make([]world.YardCell, tankDef.FootprintX*tankDef.FootprintZ)
+	for i := range yard {
+		yard[i] = 0x06
+	}
+	if _, err := svc.validatePlacement(0, placement.Rect(), tankDef, yard, false); err != nil {
+		t.Fatalf("turned plant cannot admit its product at %d,%d..%d,%d: %v",
+			placement.Rect().MinX(), placement.Rect().MinZ(),
+			placement.Rect().MaxX(), placement.Rect().MaxZ(), err)
+	}
+}
