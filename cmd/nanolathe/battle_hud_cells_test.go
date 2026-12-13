@@ -336,3 +336,156 @@ func TestMergeSplitButtonsFoldsCompassFamily(t *testing.T) {
 		}
 	}
 }
+
+// The middle piece of a three-piece split may carry a cleared product word
+// (commonattribs=0) and still be the family's own name. It must join the
+// family, own it, and come out as one whole button.
+func TestMergeSplitButtonsFoldsClearedProductWord(t *testing.T) {
+	w := &gui.Window{Gadgets: []gui.Gadget{
+		{Kind: gui.KindButton, Name: "root"},
+		{Kind: gui.KindButton, Name: "ARMHPW", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 64, Y: 64, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMHP", Active: 1, Rect: gui.Rect{X: 80, Y: 64, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMHPE", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 112, Y: 64, W: 64, H: 64}},
+	}}
+	sizes := []struct{ w, h int }{{16, 64}, {32, 64}, {16, 64}}
+	for n, s := range sizes {
+		g := &w.Gadgets[1+n]
+		pixels := make([]byte, s.w*s.h)
+		for i := range pixels {
+			pixels[i] = byte(n + 1)
+		}
+		g.ButtonArtResolved = true
+		g.ButtonArt = &formats.GAFEntry{Name: g.Name, Frames: []formats.GAFFrameRef{{Frame: &formats.GAFFrame{Width: uint16(s.w), Height: uint16(s.h), Pixels: pixels}}}}
+	}
+	h := &retailBattleHUD{}
+	if !h.mergeSplitButtons(w, nil) {
+		t.Fatal("three-piece split with a cleared product word not folded")
+	}
+	owner := w.Gadgets[2]
+	if owner.Active == 0 || owner.CommonAttribs&4 == 0 {
+		t.Fatalf("owner active=%d attribs=%d, want the one live product slot", owner.Active, owner.CommonAttribs)
+	}
+	if r := owner.Rect; r != (gui.Rect{X: 64, Y: 64, W: 64, H: 64}) {
+		t.Fatalf("owner rect = %+v, want the 64x64 cell", r)
+	}
+	f := owner.ButtonArt.Frames[0].Frame
+	if f.Width != 64 || f.Height != 64 {
+		t.Fatalf("composed frame = %dx%d, want 64x64", f.Width, f.Height)
+	}
+	for _, sample := range []struct {
+		index int
+		want  byte
+	}{
+		{0, 1},
+		{16, 2},
+		{48, 3},
+	} {
+		if f.Pixels[sample.index] != sample.want {
+			t.Fatalf("pixel %d = %d, want %d", sample.index, f.Pixels[sample.index], sample.want)
+		}
+	}
+	if w.Gadgets[1].Active != 0 || w.Gadgets[3].Active != 0 {
+		t.Fatal("the outer pieces must leave the page")
+	}
+}
+
+// Broken pieces - a gap or overlapping crops - still fold into one button when
+// the mod ships no whole art, so the page never shows one building twice.
+func TestMergeSplitButtonsFoldsBrokenPiecesToOneButton(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rects []gui.Rect
+		sizes []struct{ w, h int }
+	}{
+		{
+			// The east piece is shorter than the cell, so the right edge is a hole.
+			name:  "gap",
+			rects: []gui.Rect{{X: 0, Y: 0, W: 64, H: 64}, {X: 16, Y: 0, W: 64, H: 64}, {X: 48, Y: 0, W: 64, H: 64}},
+			sizes: []struct{ w, h int }{{16, 64}, {32, 64}, {16, 32}},
+		},
+		{
+			// The east piece sits on top of the middle one.
+			name:  "overlap",
+			rects: []gui.Rect{{X: 0, Y: 0, W: 64, H: 64}, {X: 16, Y: 0, W: 64, H: 64}, {X: 32, Y: 0, W: 64, H: 64}},
+			sizes: []struct{ w, h int }{{16, 64}, {32, 64}, {16, 64}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &gui.Window{Gadgets: []gui.Gadget{
+				{Kind: gui.KindButton, Name: "root"},
+				{Kind: gui.KindButton, Name: "ARMSYW", CommonAttribs: 4, Active: 1, Rect: tc.rects[0]},
+				{Kind: gui.KindButton, Name: "ARMSY", CommonAttribs: 4, Active: 1, Rect: tc.rects[1]},
+				{Kind: gui.KindButton, Name: "ARMSYE", CommonAttribs: 4, Active: 1, Rect: tc.rects[2]},
+			}}
+			for n, s := range tc.sizes {
+				g := &w.Gadgets[1+n]
+				pixels := make([]byte, s.w*s.h)
+				for i := range pixels {
+					pixels[i] = byte(n + 1)
+				}
+				g.ButtonArtResolved = true
+				g.ButtonArt = &formats.GAFEntry{Name: g.Name, Frames: []formats.GAFFrameRef{{Frame: &formats.GAFFrame{Width: uint16(s.w), Height: uint16(s.h), Pixels: pixels}}}}
+			}
+			h := &retailBattleHUD{}
+			if !h.mergeSplitButtons(w, nil) {
+				t.Fatal("broken pieces not folded")
+			}
+			active := 0
+			for _, g := range w.Gadgets {
+				if g.Active != 0 {
+					active++
+				}
+			}
+			if active != 1 {
+				t.Fatalf("active gadgets = %d, want one button", active)
+			}
+			if r := w.Gadgets[2].Rect; r.W != 64 || r.H != 64 {
+				t.Fatalf("owner rect = %+v, want the 64x64 cell", r)
+			}
+		})
+	}
+}
+
+// A big building may ship its icon across three cells: 32x192 | 64x96 | 32x192
+// tiles one 128x192 picture. The merged button still occupies one 64x64 slot
+// and its art keeps the authored size.
+func TestMergeSplitButtonsComposesTallIcon(t *testing.T) {
+	w := &gui.Window{Gadgets: []gui.Gadget{
+		{Kind: gui.KindButton, Name: "root"},
+		{Kind: gui.KindButton, Name: "ARMULABW", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 0, Y: 0, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMULABN", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 32, Y: 0, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMULABE", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 96, Y: 0, W: 64, H: 64}},
+		{Kind: gui.KindButton, Name: "ARMULAB", CommonAttribs: 4, Active: 1, Rect: gui.Rect{X: 32, Y: 96, W: 64, H: 64}},
+	}}
+	sizes := []struct{ w, h int }{{32, 192}, {64, 96}, {32, 192}, {64, 96}}
+	for n, s := range sizes {
+		g := &w.Gadgets[1+n]
+		pixels := make([]byte, s.w*s.h)
+		for i := range pixels {
+			pixels[i] = byte(n + 1)
+		}
+		g.ButtonArtResolved = true
+		g.ButtonArt = &formats.GAFEntry{Name: g.Name, Frames: []formats.GAFFrameRef{{Frame: &formats.GAFFrame{Width: uint16(s.w), Height: uint16(s.h), Pixels: pixels}}}}
+	}
+	// The tall pieces sit at y=0..192, so the middle piece is the only one that
+	// reaches the lower half.
+	w.Gadgets[2].Rect.Y = 0
+	h := &retailBattleHUD{}
+	if !h.mergeSplitButtons(w, nil) {
+		t.Fatal("tall icon not folded")
+	}
+	owner := w.Gadgets[4]
+	if owner.Active == 0 {
+		t.Fatal("owner left the page")
+	}
+	if r := owner.Rect; r.W != 64 || r.H != 64 {
+		t.Fatalf("owner rect = %+v, want one 64x64 slot", r)
+	}
+	f := owner.ButtonArt.Frames[0].Frame
+	if f.Width != 128 || f.Height != 192 {
+		t.Fatalf("composed frame = %dx%d, want 128x192", f.Width, f.Height)
+	}
+	if f.Pixels[0] != 1 {
+		t.Fatalf("west pixel = %d, want the west piece", f.Pixels[0])
+	}
+}
