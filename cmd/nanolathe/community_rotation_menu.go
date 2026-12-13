@@ -6,6 +6,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
@@ -69,10 +70,11 @@ func communityRotationFacingCount(mask content.FacingMask) int {
 }
 
 // selectCommunityRotationMenuFacing applies the edge choice immediately
-// before the ordinary product callback arms placement. Turning the overlay off
-// also turns this hit band off, matching the extension's single preference.
+// before the ordinary product callback arms placement. The band is only live
+// while the arrows are drawn: with the overlay off there is nothing on screen
+// to aim at, and rotation stays on the placement key and wheel.
 func (h *retailBattleHUD) selectCommunityRotationMenuFacing(b *battleSession, window *gui.Window, index int, product *content.UnitDef, x, y int32) bool {
-	if h == nil || b == nil || window == nil || index <= 0 || index >= len(window.Gadgets) || product == nil || product.BMCode != 0 || b.hostPreferences().BuildRotationOverlay == 0 || b.sess == nil || b.sess.Build == nil {
+	if h == nil || b == nil || window == nil || index <= 0 || index >= len(window.Gadgets) || product == nil || product.BMCode != 0 || b.hostPreferences().BuildRotationOverlay != settings.BuildRotationOverlayOn || b.sess == nil || b.sess.Build == nil {
 		return false
 	}
 	allowed := b.sess.Build.AllowedFacings(product)
@@ -105,7 +107,7 @@ func (b *battleSession) communityRotationMenuMillis() uint32 {
 // existing side-page painter; the established later modal and popup painters
 // then provide the same occlusion as the rest of the palette.
 func (h *retailBattleHUD) drawCommunityRotationMenu(c *client.Client, b *battleSession, f *frame.Frame) {
-	if h == nil || c == nil || b == nil || f == nil || b.sess == nil || b.sess.Build == nil || b.hostPreferences().BuildRotationOverlay == 0 {
+	if h == nil || c == nil || b == nil || f == nil || b.sess == nil || b.sess.Build == nil || b.hostPreferences().BuildRotationOverlay != settings.BuildRotationOverlayOn {
 		return
 	}
 	window, _, err := h.windowForRequired(b, f)

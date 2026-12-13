@@ -220,7 +220,14 @@ func (g *gameShell) activateCommunityPlacementOption(name string) bool {
 	case "NPREVIEW":
 		p.NanoframePreview = g.retailOptionsStage(name, 4, p.NanoframePreview)
 	case "NROVERLAY":
-		p.BuildRotationOverlay = g.retailOptionsStage(name, 2, boolInt(p.BuildRotationOverlay != 0))
+		// The overlay switch stores off/on, not 0/1: a config written while the
+		// arrows shipped on still says 1, and only an explicit click here may
+		// bring them back.
+		if g.retailOptionsStage(name, 2, boolInt(p.BuildRotationOverlay != 0)) == 1 {
+			p.BuildRotationOverlay = settings.BuildRotationOverlayOn
+		} else {
+			p.BuildRotationOverlay = settings.BuildRotationOverlayOff
+		}
 	case "NORDERDRAG":
 		p.QueuedOrderDrag = g.retailOptionsStage(name, 2, boolInt(p.QueuedOrderDrag != 0))
 	case "NTEAMNANO":

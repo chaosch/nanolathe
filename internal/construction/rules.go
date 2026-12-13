@@ -188,18 +188,10 @@ func (CommunityRules) AllowedFacings(s *Service, def *content.UnitDef) content.F
 	if def.RotationsAuthored || def.Rotations&^content.FacingSouth != 0 {
 		return def.Rotations | content.FacingSouth
 	}
-	// Only a factory has an exit whose direction the player chooses. Turning
-	// anything else would change its footprint for no gameplay reason, so the
-	// automatic answer stays with producers and lets authors opt the rest in.
-	if !def.Builder {
-		return content.FacingSouth
-	}
-	// A plant whose whole output leaves vertically has no mouth to turn: the
-	// aircraft plant is the retail case, and turning it would only rotate a
-	// yard the player never reads [05 "Factory production lifecycle"].
-	if s.buildsOnlyAircraft(def) {
-		return content.FacingSouth
-	}
+	// Every structure turns, not only a producer. The build menu no longer
+	// offers one button per facing, so the placement rotation is the only way a
+	// player can pick a direction; restricting it to factories would leave the
+	// buildings whose art ships four facings with no way to use them.
 	// The authored bound is part of the answer, not only of the request clamp:
 	// a definition outside 1..32 never reaches the oriented geometry path.
 	if def.FootprintX <= 0 || def.FootprintZ <= 0 || def.FootprintX > 32 || def.FootprintZ > 32 {
@@ -219,25 +211,4 @@ func (*ModernRules) BuildProducts(menu *content.BuildMenuPage) []string {
 		return menu.AuthoredButtons
 	}
 	return menu.Buttons
-}
-
-// buildsOnlyAircraft reports whether every product the definition offers is an
-// air unit. Such a plant needs no facing: its products rise out of the pad
-// instead of walking through a corridor, so a quarter turn changes nothing the
-// player can use. A plant with any ground product keeps the full answer.
-func (s *Service) buildsOnlyAircraft(def *content.UnitDef) bool {
-	if s == nil || s.Catalog == nil || def == nil {
-		return false
-	}
-	page := s.Catalog.BuildMenus[content.CanonicalKey(def.UnitName)]
-	if page == nil || len(page.Buttons) == 0 {
-		return false
-	}
-	for _, name := range page.Buttons {
-		product, ok := s.Catalog.Unit(name)
-		if !ok || product == nil || product.MobilityDomain != content.MobilityAircraft {
-			return false
-		}
-	}
-	return true
 }

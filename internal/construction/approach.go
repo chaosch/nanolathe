@@ -73,7 +73,14 @@ func (s *Service) siteAnchorCell(node *orders.Node) (anchorX, anchorZ, footX, fo
 	if def == nil {
 		return 0, 0, 0, 0, false
 	}
-	footX, footZ = world.FootprintForUnit(s.Catalog, def)
+	// The site is the ORIENTED footprint. A structure turned to E/N/W occupies
+	// the swapped extent, so reading the authored pair put the approach ring
+	// inside the building for every non-square footprint: the builder walked to
+	// cells the structure itself covers, never "arrived", and the site was
+	// never admitted. The reach test, the rectangle goal and mustClearSite all
+	// read this one answer, so they stay on the same geometry the placement,
+	// occupancy and commit validation already use.
+	footX, footZ = units.OrientedFootprint(def, node.BuildFacing)
 	extent, err := world.NewFootprintExtent(footX, footZ)
 	if err != nil {
 		return 0, 0, 0, 0, false

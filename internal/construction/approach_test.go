@@ -772,3 +772,51 @@ func TestBuilderSpeedStartsWorkInReach(t *testing.T) {
 		}
 	})
 }
+
+// TestApproachSiteUsesTheTurnedFootprint locks the fix for a turned structure.
+// The site anchor, the reach ring and the rectangle goal must all read the
+// ORIENTED extent. Reading the authored pair put the ring inside a non-square
+// building placed east or west: the builder walked onto cells the structure
+// covers, the arrival test never fired, and the order sat in the approach phase
+// while the player read "it walked there and did nothing".
+func TestApproachSiteUsesTheTurnedFootprint(t *testing.T) {
+	svc, _, node := approachFixture(t, 10, 10)
+	def := svc.Catalog.Units[content.CanonicalKey("corlab")]
+	def.FootprintX, def.FootprintZ = 5, 3
+	def.YardMap = "ooooooooooooooo"
+	node.BuildFacing = units.FacingEast
+
+	// Anchor the order on the turned extent the way placement would, so the
+	// record's goal is the centre of a 3x5 site rather than the 6x6 one the
+	// fixture queued.
+	extent, err := world.NewFootprintExtent(3, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	centre, err := world.CenterForFootprint(world.NewFootprintAnchor(9, 9), extent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.GoalX, node.GoalZ = centre.X(), centre.Z()
+
+	anchorX, anchorZ, footX, footZ, ok := svc.siteAnchorCell(node)
+	if !ok {
+		t.Fatal("site anchor unresolved for a turned node")
+	}
+	if footX != 3 || footZ != 5 {
+		t.Fatalf("turn extent = %dx%d, want the transposed 3x5", footX, footZ)
+	}
+	if anchorX != 9 || anchorZ != 9 {
+		t.Fatalf("anchor = (%d,%d), want (9,9): the turn must recover the site the goal was built from",
+			anchorX, anchorZ)
+	}
+
+	// The centre derived back from the anchor has to land on the stored goal.
+	centreX, centreZ, _, _, ok := svc.SiteCentrePublic(node)
+	if !ok {
+		t.Fatal("site centre unresolved for a turned node")
+	}
+	if centreX != node.GoalX || centreZ != node.GoalZ {
+		t.Fatalf("centre = (%d,%d), want the order goal (%d,%d)", centreX, centreZ, node.GoalX, node.GoalZ)
+	}
+}

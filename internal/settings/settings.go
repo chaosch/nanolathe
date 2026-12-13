@@ -775,6 +775,14 @@ const (
 
 // Presentation holds Nanolathe's host presentation preferences
 // (DESIGN_GPU_RENDERER §13.5, §14.6). FPS zero follows the display refresh;
+// The build-menu facing arrows use off/on values rather than 0/1: the patch
+// that introduced the overlay shipped it on, so an old config still carries 1,
+// and 1 must read as off instead of turning the arrows back on.
+const (
+	BuildRotationOverlayOff = 0
+	BuildRotationOverlayOn  = 2
+)
+
 // positive values cap modern presentation without changing the simulation.
 type Presentation struct {
 	// Negative snap radii select the content table's default; zero disables.
@@ -782,9 +790,12 @@ type Presentation struct {
 	WreckSnapRadius      int    `json:"wreckSnapRadius"`
 	BuildRotateKey       string `json:"buildRotateKey"`
 	ClickSnapOverrideKey string `json:"clickSnapOverrideKey"`
-	BuildRotationOverlay int    `json:"buildRotationOverlay"`
-	NanoframePreview     int    `json:"nanoframePreview"` // 0 pulse, 1 full, 2 wire, 3 off (DESIGN_GPU_RENDERER §37).
-	QueuedOrderDrag      int    `json:"queuedOrderDrag"`
+	// BuildRotationOverlay draws a facing arrow on every build-menu button.
+	// Every structure rotates now, so the arrows only cover the product art
+	// and it ships off; BuildRotationOverlayOn is the opt-in value.
+	BuildRotationOverlay int `json:"buildRotationOverlay"`
+	NanoframePreview     int `json:"nanoframePreview"` // 0 pulse, 1 full, 2 wire, 3 off (DESIGN_GPU_RENDERER §37).
+	QueuedOrderDrag      int `json:"queuedOrderDrag"`
 	// BuildDrag lets a left drag while placing a structure lay a row, and
 	// Alt a grid, in the Enhanced renderer (DESIGN_INTERFACE_HUD_INPUT
 	// §3.11); off, each click places one site. On by default.
@@ -1019,7 +1030,7 @@ func DefaultPresentation() Presentation {
 		Renderer: "modern", FPS: 60, ExpandedSidebar: 1, SidebarOrders: 1, BuildMenuPageSize: -1, GroupNumbers: 1, Arrival: 1, PlacementWeaponRanges: 1, PlacementRadarRanges: 1, ShowRanges: -1,
 		ZoomStyle: ZoomSmooth, ZoomLockPercent: ZoomLockDefaultPercent, StrategicIconStyle: StrategicIconsModern,
 		RadarDots:     RadarDotsVisible,
-		MexSnapRadius: -1, WreckSnapRadius: -1, BuildRotateKey: "/", ClickSnapOverrideKey: "alt", BuildRotationOverlay: 1, BuildDrag: 1,
+		MexSnapRadius: -1, WreckSnapRadius: -1, BuildRotateKey: "/", ClickSnapOverrideKey: "alt", BuildRotationOverlay: 0, BuildDrag: 1,
 		BuildGapWiderKey: "x", BuildGapNarrowerKey: "z",
 		MapInk: 1, MapInkWidth: DefaultMapInkWidth, MapInkGround: MapInkOnGround,
 		WaterSurface: DefaultEffectSwitch, WaterMotion: DefaultEffectSwitch, WaterFoam: DefaultEffectSwitch, HovercraftLandWash: DefaultEffectSwitch, WaterReflections: DefaultEffectSwitch,
@@ -1132,7 +1143,14 @@ func (p *Presentation) Normalize() {
 	if p.CommunitySelection < 0 || p.CommunitySelection > 2 {
 		p.CommunitySelection = 0
 	}
-	for _, value := range []*int{&p.FactoryHundredBatch, &p.DoubleClickSelection, &p.CommunityCounters, &p.ReloadBars, &p.VeteranLabels, &p.GroupNumbers, &p.AlliedResources, &p.WeatherReport, &p.BuildRotationOverlay, &p.QueuedOrderDrag, &p.BuildDrag, &p.BuildRadial, &p.TeamColorNanolathe, &p.VictoryCue, &p.AlliedDotSwatches} {
+	// The build-menu facing arrows are off unless the player asks for them.
+	// "On" is 2, not 1, so the 1 an older config inherited from the patch that
+	// shipped the overlay on never turns it back on: 1 is not a value this
+	// switch writes any more and reads as off.
+	if p.BuildRotationOverlay != BuildRotationOverlayOn {
+		p.BuildRotationOverlay = BuildRotationOverlayOff
+	}
+	for _, value := range []*int{&p.FactoryHundredBatch, &p.DoubleClickSelection, &p.CommunityCounters, &p.ReloadBars, &p.VeteranLabels, &p.GroupNumbers, &p.AlliedResources, &p.WeatherReport, &p.QueuedOrderDrag, &p.BuildDrag, &p.BuildRadial, &p.TeamColorNanolathe, &p.VictoryCue, &p.AlliedDotSwatches} {
 		if *value < 0 {
 			*value = 0
 		} else {

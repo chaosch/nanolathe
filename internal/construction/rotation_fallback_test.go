@@ -31,9 +31,11 @@ func TestCommunityAllowedFacingsAutoFallback(t *testing.T) {
 			want: all,
 		},
 		{
-			name: "no key leaves a non-factory building south",
+			// The build menu no longer offers one button per facing, so a plain
+			// building has to turn here or its turned art is unreachable.
+			name: "no key turns a plain building too",
 			def:  content.UnitDef{UnitName: "solar", BMCode: 0, FootprintX: 1, FootprintZ: 1, YardMap: "o"},
-			want: content.FacingSouth,
+			want: all,
 		},
 		{
 			name: "authored mask is obeyed",
@@ -129,10 +131,11 @@ func TestCommunityAllowedFacingsStrictIgnoresTheFallback(t *testing.T) {
 	}
 }
 
-// TestCommunityAllowedFacingsSkipsAnAirPlant covers the air-plant exclusion: a
-// producer whose whole output leaves vertically has no mouth to turn, while a
-// producer with any ground product keeps the full answer.
-func TestCommunityAllowedFacingsSkipsAnAirPlant(t *testing.T) {
+// TestCommunityAllowedFacingsAirPlantTurnsToo pins the answer for a plant whose
+// whole output leaves vertically. It used to be excluded because turning it
+// moved no mouth, but the player can still want the pad pointing elsewhere, and
+// the build menu no longer carries those separate facing buttons.
+func TestCommunityAllowedFacingsAirPlantTurnsToo(t *testing.T) {
 	catalog := &content.Catalog{
 		Units: map[string]*content.UnitDef{
 			content.CanonicalKey("CORA"):     {UnitName: "CORA", BMCode: 1, MobilityDomain: content.MobilityAircraft},
@@ -152,8 +155,8 @@ func TestCommunityAllowedFacingsSkipsAnAirPlant(t *testing.T) {
 
 	air := content.UnitDef{UnitName: "CORAP", BMCode: 0, FootprintX: 7, FootprintZ: 6, Builder: true,
 		YardMap: "ooooooo ooooooo occccco occccco occccco occccco"}
-	if got := service.AllowedFacings(&air); got != content.FacingSouth {
-		t.Fatalf("air plant AllowedFacings = %04b, want south only", got)
+	if got := service.AllowedFacings(&air); got != all {
+		t.Fatalf("air plant AllowedFacings = %04b, want %04b", got, all)
 	}
 
 	ground := content.UnitDef{UnitName: "CORVP", BMCode: 0, FootprintX: 7, FootprintZ: 7, Builder: true,

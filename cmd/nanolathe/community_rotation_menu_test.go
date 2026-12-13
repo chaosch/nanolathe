@@ -66,6 +66,9 @@ func TestCommunityRotationMenuEdgeSelectionHonorsPreferenceAndFacings(t *testing
 	def := &content.UnitDef{UnitName: "fixture", BMCode: 0, Rotations: content.FacingSouth | content.FacingEast}
 	def.CanonicalKey = content.CanonicalKey(def.UnitName)
 	prefs := settings.DefaultPresentation()
+	// The edge bands are only live while the arrows are drawn, so the test asks
+	// for the overlay the way a player would.
+	prefs.BuildRotationOverlay = settings.BuildRotationOverlayOn
 	b := &battleSession{
 		hostPresentation: &prefs,
 		sess: &session.Session{Build: &construction.Service{
@@ -89,7 +92,7 @@ func TestCommunityRotationMenuEdgeSelectionHonorsPreferenceAndFacings(t *testing
 	if b.communityPlacement.facing != units.FacingEast {
 		t.Fatal("disallowed edge destroyed retained facing")
 	}
-	prefs.BuildRotationOverlay = 0
+	prefs.BuildRotationOverlay = settings.BuildRotationOverlayOff
 	if h.selectCommunityRotationMenuFacing(b, window, 1, def, 30, 59) {
 		t.Fatal("disabled overlay retained an active edge gesture")
 	}
