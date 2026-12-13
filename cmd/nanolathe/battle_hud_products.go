@@ -152,6 +152,10 @@ func (h *retailBattleHUD) sidebarProductCatalog(cat *content.Catalog, def *conte
 	}
 	for page := start; page < count; page++ {
 		w, art := h.sidebarBuildPage(cat, def, page)
+		// One factory may be authored as one button per exit. Fold the compass
+		// variants before anything reads the page's product slots, so the rail,
+		// the paging and the click paths all count the building once.
+		h.mergeSplitButtons(w, art)
 		scaffold, safe := h.sidebarScaffold(w, art)
 		if !safe {
 			c.safe = false

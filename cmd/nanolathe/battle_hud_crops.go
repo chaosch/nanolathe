@@ -66,26 +66,12 @@ func (h *retailBattleHUD) mergeSplitFamilies(w *gui.Window, art *formats.GAF, ti
 	families := make(map[string][]int)
 	for _, t := range tiles {
 		code := strings.ToLower(t.name)
-		// The nearest shorter code wins: ARMSYN belongs to ARMSY, not to ARMS.
-		for cut := 1; cut <= 2; cut++ {
-			if len(code) <= cut {
-				break
-			}
-			if parent := code[:len(code)-cut]; present[parent] {
-				families[parent] = append(families[parent], t.index)
-				break
-			}
+		family, direction := splitFacingCode(code, known)
+		if direction == 0 {
+			// The base names its own family.
+			family = code
 		}
-	}
-	for parent := range families {
-		// The owner names the family but carries no suffix, so nothing above
-		// filed it; it belongs to its own family.
-		for _, t := range tiles {
-			if strings.ToLower(t.name) == parent {
-				families[parent] = append([]int{t.index}, families[parent]...)
-				break
-			}
-		}
+		families[family] = append(families[family], t.index)
 	}
 	merged := false
 	for parent, members := range families {
