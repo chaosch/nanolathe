@@ -77,6 +77,9 @@ func (b *battleSession) cursorWorld(sx, sy int32) (wx, wy, wz numeric.Fixed) {
 // armPlacement enters build-placement mode for a product [07 §9]. Retail arms
 // the MOBILEBUILD latch, stores the product's definition id in a pending-build
 // word and plays the `addbuild` cue; nothing is queued until the world click.
+// The caller sets communityPlacement.facing first: a menu pick starts on the
+// turn that product was last placed with (south when never turned), and an
+// edge gesture replaces that with the cardinal it chose.
 func (b *battleSession) armPlacement(def *content.UnitDef) {
 	if def == nil {
 		return

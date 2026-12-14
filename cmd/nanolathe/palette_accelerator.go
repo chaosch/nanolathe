@@ -323,8 +323,11 @@ func (h *retailBattleHUD) activatePaletteGadget(b *battleSession, ctx paletteAct
 				return true
 			}
 			// The edge gesture is a pointer-only preselection. A centre click and
-			// every keyboard accelerator take the ordinary arm path while keeping
-			// the retained facing (community patch engine CP-CON-5).
+			// every keyboard accelerator take the ordinary arm path. Every pick
+			// starts on the turn this product was last placed with, or retail's
+			// south when the player never turned it; only the edge gesture may
+			// replace that with another cardinal (CP-CON-5).
+			b.beginPlacementFacing(product)
 			if ctx.pointerActivation {
 				h.selectCommunityRotationMenuFacing(b, ctx.window, index, product, ctx.pointerX, ctx.pointerY)
 			}

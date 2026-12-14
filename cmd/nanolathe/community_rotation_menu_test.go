@@ -97,3 +97,58 @@ func TestCommunityRotationMenuEdgeSelectionHonorsPreferenceAndFacings(t *testing
 		t.Fatal("disabled overlay retained an active edge gesture")
 	}
 }
+
+// TestBuildPickRecallsPerProductFacing: a fresh pick starts on the turn that
+// product was last placed with, retail's south when it was never turned, and
+// one product's turn never leaks into another (community patch engine
+// CP-CON-5).
+func TestBuildPickRecallsPerProductFacing(t *testing.T) {
+	factory := &content.UnitDef{UnitName: "factory", BMCode: 0, Rotations: content.FacingSouth | content.FacingEast}
+	factory.CanonicalKey = content.CanonicalKey(factory.UnitName)
+	radar := &content.UnitDef{UnitName: "radar", BMCode: 0, Rotations: content.FacingSouth | content.FacingEast}
+	radar.CanonicalKey = content.CanonicalKey(radar.UnitName)
+	prefs := settings.DefaultPresentation()
+	prefs.BuildRotationOverlay = settings.BuildRotationOverlayOn
+	b := &battleSession{
+		hostPresentation: &prefs,
+		sess: &session.Session{Build: &construction.Service{
+			Rules:     construction.CommunityRules{},
+			Community: community.Features{StructureRotation: true},
+		}},
+		millisSource: &fakeMillisSource{},
+	}
+	window := &gui.Window{Gadgets: []gui.Gadget{{Kind: gui.KindPanel}, {Kind: gui.KindButton, Rect: gui.Rect{X: 10, Y: 20, W: 40, H: 40}}}}
+	h := &retailBattleHUD{}
+
+	// A product never turned starts on retail's south, whatever the previous
+	// pick left behind.
+	b.communityPlacement.facing = units.FacingWest
+	b.beginPlacementFacing(factory)
+	if b.communityPlacement.facing != units.FacingSouth {
+		t.Fatalf("first factory pick = %v, want retail south", b.communityPlacement.facing)
+	}
+
+	// Turning the factory through the button's edge is remembered for it.
+	if !h.selectCommunityRotationMenuFacing(b, window, 1, factory, 49, 40) {
+		t.Fatal("east edge did not select on a fresh pick")
+	}
+	if b.communityPlacement.facing != units.FacingEast {
+		t.Fatalf("edge gesture facing = %v, want east", b.communityPlacement.facing)
+	}
+	b.beginPlacementFacing(factory)
+	if b.communityPlacement.facing != units.FacingEast {
+		t.Fatalf("factory pick = %v, want the remembered east", b.communityPlacement.facing)
+	}
+
+	// Another product starts on its own memory, not the factory's turn.
+	b.beginPlacementFacing(radar)
+	if b.communityPlacement.facing != units.FacingSouth {
+		t.Fatalf("radar inherited %v from the factory", b.communityPlacement.facing)
+	}
+
+	// The first product keeps its turn while the second one is turned.
+	b.beginPlacementFacing(factory)
+	if b.communityPlacement.facing != units.FacingEast {
+		t.Fatalf("factory lost its turn after a radar pick: %v", b.communityPlacement.facing)
+	}
+}

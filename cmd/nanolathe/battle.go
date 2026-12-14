@@ -151,8 +151,9 @@ type battleSession struct {
 	// (DESIGN_GPU_RENDERER §14.6).
 	executorSeen, executorEnhanced bool
 	// communityPlacement owns the host-only CP-CON-5/6 cursor choice. The
-	// selected facing deliberately survives disarming and product changes;
-	// each definition is clamped only when previewed or issued.
+	// selected facing deliberately survives disarming; each product remembers
+	// its own turn, so switching products never carries one over to another.
+	// Each definition is clamped only when previewed or issued.
 	communityPlacement    communityPlacementState
 	communityRotationMenu communityRotationMenuState
 	communityOrderDrag    communityOrderDragState

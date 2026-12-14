@@ -546,6 +546,7 @@ func (b *battleSession) serviceBuildRadial(mouse input.MouseState, mx, my int32)
 	}
 	if selected != "" && b.cat != nil {
 		if def, ok := b.cat.Unit(selected); ok && def != nil {
+			b.beginPlacementFacing(def)
 			b.armPlacement(def)
 			b.playUICue(nil, cueAddBuild)
 		}

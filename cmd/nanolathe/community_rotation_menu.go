@@ -86,6 +86,7 @@ func (h *retailBattleHUD) selectCommunityRotationMenuFacing(b *battleSession, wi
 		return false
 	}
 	b.communityPlacement.facing = facing
+	b.rememberPlacementFacing(product)
 	b.communityRotationMenu = communityRotationMenuState{
 		feedbackWindow: window,
 		feedbackIndex:  index,

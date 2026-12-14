@@ -17,11 +17,16 @@ import (
 )
 
 // communityPlacementState is host input state for CP-CON-5/6. Facing is the
-// user's retained cursor choice. A product that disallows it previews and
-// issues south without destroying the choice, so returning to a rotatable
-// product restores the previous direction (community patch engine CP-CON-5).
+// direction the player turned the current site to. Memorized keeps, per
+// product, the turn the player last chose for it: a fresh pick starts on that
+// turn, and a product never seen before starts on retail's south. The memory
+// is keyed by the product, so turning a factory never turns the radar tower
+// beside it. A product that disallows the turned direction previews and
+// issues south without destroying the choice, so cycling back to a rotatable
+// one keeps it (community patch engine CP-CON-5).
 type communityPlacementState struct {
 	facing           units.StructureFacing
+	memorized        map[string]units.StructureFacing
 	overrideHeld     bool
 	reclaimSnap      orders.ResolvePos
 	reclaimSnapArmed bool
@@ -32,6 +37,53 @@ func (b *battleSession) communityPlacementFacing(def *content.UnitDef) units.Str
 		return units.FacingSouth
 	}
 	return b.sess.Build.ResolveStructureFacing(def, b.communityPlacement.facing)
+}
+
+// beginPlacementFacing puts a fresh build pick on the turn the player last
+// chose for this product, or on retail's south when the product has none or no
+// longer allows it, before the arm path reads geometry. The memory is per
+// product: one product's turn never leaks into another. The button's edge
+// gesture may then choose another cardinal for this pick only (community patch
+// engine CP-CON-5).
+func (b *battleSession) beginPlacementFacing(def *content.UnitDef) {
+	if b == nil {
+		return
+	}
+	b.communityPlacement.facing = units.FacingSouth
+	if def == nil || b.sess == nil || b.sess.Build == nil {
+		return
+	}
+	remembered, ok := b.communityPlacement.memorized[placementProductKey(def)]
+	if !ok {
+		return
+	}
+	if b.sess.Build.AllowedFacings(def)&units.FacingMask(remembered) != 0 {
+		b.communityPlacement.facing = remembered
+	}
+}
+
+// rememberPlacementFacing records the turn a player actively chose for this
+// product. Only a deliberate turn writes here: a facing the rules clamp back to
+// south is refused before it reaches this call, so a pinned product never
+// overwrites its own memory (community patch engine CP-CON-5).
+func (b *battleSession) rememberPlacementFacing(def *content.UnitDef) {
+	if b == nil || def == nil {
+		return
+	}
+	if b.communityPlacement.memorized == nil {
+		b.communityPlacement.memorized = make(map[string]units.StructureFacing)
+	}
+	b.communityPlacement.memorized[placementProductKey(def)] = b.communityPlacement.facing
+}
+
+// placementProductKey names the memory slot of a product. The definition's
+// canonical key is the catalog's own identity; a definition assembled in
+// memory without one folds its unit name the same way (02 §5).
+func placementProductKey(def *content.UnitDef) string {
+	if def.CanonicalKey != "" {
+		return def.CanonicalKey
+	}
+	return content.CanonicalKey(def.UnitName)
 }
 
 func (b *battleSession) communityPlacementGeometry(def *content.UnitDef) (units.StructureFacing, int32, int32) {
@@ -80,6 +132,7 @@ func (b *battleSession) cycleCommunityPlacementFacing(direction int, mx, my int3
 			continue
 		}
 		b.communityPlacement.facing = candidate
+		b.rememberPlacementFacing(def)
 		_, footX, footZ := b.communityPlacementGeometry(def)
 		state := &b.battleState().Input
 		state.BuildFootX, state.BuildFootZ = footX, footZ
