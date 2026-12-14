@@ -259,13 +259,26 @@ func buildOnlineLobbyWindow(window *gui.Window) {
 	added = append(added, alliedSightGadgets(window, x0)...)
 	rules := button(lobbyRules, gameplayLabel(gameplay.Modern), x0+2*pitch, buttonY)
 	added = append(added, label(lobbyRulesLabel, "Rules", x0+2*pitch, labelY, 117), rules)
+	// Ready used to be a SelectMap clone left on Select Map's own rect. A press
+	// goes to the first gadget in index order, and Select Map comes earlier in
+	// the window, so that button opened the map picker instead of readying the
+	// seat. It sits beside Select Map and takes its height, never its width.
+	ready := button(lobbyReady, "Ready", 0, 0)
+	if r := window.Gadgets[selectMap].Rect; r.W > 0 && r.H > 0 {
+		ready.Rect.W, ready.Rect.H = 72, r.H
+		ready.Rect.X, ready.Rect.Y = r.X+r.W+6, r.Y
+		if ready.Rect.X+ready.Rect.W > retailScreenW-8 {
+			// No room to its right, so it takes the line above.
+			ready.Rect.X, ready.Rect.Y = r.X, r.Y-ready.Rect.H-4
+		}
+	}
 	added = append(added,
 		label(lobbyRoomLabel, "Room code", 300, 12, 160),
 		label(lobbyCode, "", 300, 28, 170),
 		label(lobbyReadyHead, "Ready", 287, 58, 60),
 		label(lobbyLevelHead, "Difficulty", 337, 58, 60),
 		button(lobbyCopy, "Copy", 480, 24),
-		button(lobbyReady, "Ready", 263, 437),
+		ready,
 	)
 	// A computer's difficulty is written over its energy button in the
 	// headings' face: the button keeps its art and its click, and "Medium"
@@ -1378,8 +1391,7 @@ func (g *gameShell) openOnlineMapPicker() {
 }
 
 // leaveMapPicker is SELMAP's PREVMENU and LOAD: back to the screen that
-// opened it. The lobby sits under the selector, so it is uncovered rather
-// than rebuilt, and a new map becomes the room's.
+// opened it. A new map becomes the room's.
 func (g *gameShell) leaveMapPicker() {
 	if s := g.online; s != nil && s.room.choosingMap {
 		r := &s.room
@@ -1388,6 +1400,12 @@ func (g *gameShell) leaveMapPicker() {
 			top.ResetPress()
 			g.frontend.Panels.Pop()
 		}
+		// The lobby is not always under the selector. openMenu keeps the
+		// screen beneath it only when that screen is smaller than 640x480, and
+		// every mod but the retail one ships a full-window SELMAP.GUI, so the
+		// stack was replaced and the Pop above left it empty. Re-attaching the
+		// lobby window here makes the return work whatever the selector did.
+		g.frontend.Open(modeMenuSkirmish, r.panel, false)
 		g.frontend.SetMode(modeMenuSkirmish)
 		flushWindowTokens(clPtr)
 		if g.setup.MapName != r.settings.mapName {
