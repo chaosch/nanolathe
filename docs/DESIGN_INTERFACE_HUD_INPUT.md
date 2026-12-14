@@ -4332,10 +4332,14 @@ selection.
 **Zero host scheme.** The author's [controls page](https://zero.tauniverse.com/controls/)
 documents idle builder/factory cycling, on-screen armed selection and held
 W/B/Y drag filters. Scheme 2 reuses the above B/F cycles and common completion,
-ownership and selection gates. Ctrl+S selects on-screen definitions with
-`CanAttack`; Ctrl+Shift+S keeps the ordinary on-screen selection. A selection
+ownership and selection gates. A commander is never a member of either armed
+set: the commander satisfies `CanAttack` and carries a nonzero `BMCode` like
+any other mobile attacker, so without an explicit exclusion a rectangle across the starting
+cluster would sweep it in. Ctrl+S selects on-screen definitions with
+`CanAttack` whose commander flag is clear; Ctrl+Shift+S keeps the ordinary
+on-screen selection. A selection
 rectangle in the world view or megamap samples held keys at release: W admits
-`CanAttack` definitions with nonzero `BMCode`; B admits the existing builder-cycle mask; Y admits the
+`CanAttack` definitions with nonzero `BMCode` and a clear commander flag; B admits the existing builder-cycle mask; Y admits the
 factory-cycle mask. If several are held, W precedes B precedes Y. Shift keeps
 the existing toggle semantics. While a normal selection rectangle is active,
 the host consumes a leading W/B/Y text token without Ctrl/Alt before palette

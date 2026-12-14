@@ -183,13 +183,17 @@ func (b *battleSession) selectCommunityOnScreenWeapons() {
 
 // Zero's CTRL_W means water units. Its documented armed selection instead
 // uses these host capability predicates (DESIGN_INTERFACE_HUD_INPUT §3.13).
+//
+// Commanders are excluded: the commander is a mobile attacker like any other,
+// so CanAttack/BMCode alone would sweep it into a W rectangle, which is how a
+// drag across the starting cluster kept re-selecting the commander.
 func (b *battleSession) zeroArmedMask(mobileOnly bool) content.CategoryMask {
 	var mask content.CategoryMask
 	if b == nil || b.cat == nil {
 		return mask
 	}
 	for _, def := range b.cat.UnitRecords() {
-		if def != nil && def.CanAttack && (!mobileOnly || def.BMCode != 0) {
+		if def != nil && def.CanAttack && (!mobileOnly || def.BMCode != 0) && !def.Commander {
 			mask = mask.Or(def.UnitMask)
 		}
 	}
