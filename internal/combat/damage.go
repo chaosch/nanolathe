@@ -324,13 +324,13 @@ func Falloff(d, r float32, edgeEffectiveness float32) float32 {
 // This standalone arithmetic entry models a present shooter; production passes
 // explicit shooter presence into weaponNominal before the shared receiver.
 func ComputeScaledAmount(baseDamage int32, falloff float32, attackerKills int32, defenderKills int32, isArmored bool, damageModifier int32, isHealing bool, globalDouble bool, globalHalf bool) uint16 {
-	attackerLevel := int32(StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: uint16(attackerKills)}))
+	attackerLevel := int32(StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: attackerKills}))
 	amount := weaponNominal(baseDamage, falloff, attackerLevel, true, globalDouble, globalHalf)
 	if isHealing {
 		// Healing bypasses steps 5 and 6 [06 §9.2] C20.
 		return uint16(amount) // pack low 16 bits modulo 65,536 [06 §9.2] step 7
 	}
-	defenderLevel := int32(StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: uint16(defenderKills)}))
+	defenderLevel := int32(StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: defenderKills}))
 	return scaleAcceptedAmount(amount, defenderLevel, isArmored, damageModifier)
 }
 

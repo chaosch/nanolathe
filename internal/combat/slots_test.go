@@ -218,9 +218,10 @@ func TestReloadTruncationVectors(t *testing.T) {
 	if got := VeteranReloadForTest(25, 100); got != 70 {
 		t.Fatalf("tier cap 25 kills veteran %d, want 70 [06 §4.2]", got)
 	}
-	// Unsigned kills: -1 as uint32 huge -> tier 5
-	if got := VeteranReloadForTest(-1, 100); got != 70 {
-		t.Fatalf("negative kills unsigned tier veteran %d, want 70 [06 §4.2]", got)
+	// A negative count cannot come from the credit path; the reader clamps it
+	// to zero rather than letting it turn into a huge unsigned tier.
+	if got := VeteranReloadForTest(-1, 100); got != 100 {
+		t.Fatalf("negative kills clamped tier veteran %d, want 100 [06 §4.2]", got)
 	}
 }
 

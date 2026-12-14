@@ -484,9 +484,11 @@ type PlayerSlot struct {
 	// flag the setter sets [08 "Player records"]:
 	AddPlayerStorage uint16 // 0/1
 
-	// Wire type integer, runtime low signed 16 bits [08 "Player records"]:
-	Kills  int16
-	Losses int16
+	// Wire type integer. Retail stored the low signed 16 bits [08 "Player
+	// records"]; this build stores the full 32-bit counter so a long battle's
+	// kill total survives a save instead of wrapping negative.
+	Kills  int32
+	Losses int32
 	// Commander-kill and commander-loss counters are NOT persisted: the
 	// Player%i writer and reader carry no key for them, and the only place the
 	// image spells "Commanders Killed"/"Commanders Lost" is the statistics
@@ -619,8 +621,8 @@ func WritePlayerSlot(b *Builder, p PlayerSlot) {
 	ac.SetDouble("PlayerMetalStorage", float64(p.PlayerMetalStorage))
 	// Integer wire fields [08 "Player records"].
 	ac.SetInt("AddPlayerStorage", int32(p.AddPlayerStorage&1)) // bit 0 of halfword [08 "Player records"]
-	ac.SetInt("Kills", int32(p.Kills))                         // low signed 16 [08 "Player records"]
-	ac.SetInt("Losses", int32(p.Losses))
+	ac.SetInt("Kills", p.Kills)                                // full 32-bit counter [08 "Player records"]
+	ac.SetInt("Losses", p.Losses)
 	ac.SetInt("UpdateTime", p.UpdateTime) // i32 [08 "Player records"]
 	ac.SetInt("WinLoseTime", p.WinLoseTime)
 	ac.SetInt("DisplayTimer", p.DisplayTimer)
@@ -669,8 +671,8 @@ func ReadPlayerSlot(bank *Bank, index int) (PlayerSlot, bool) {
 	p.PlayerEnergyStorage = float32(getDouble("PlayerEnergyStorage"))
 	p.PlayerMetalStorage = float32(getDouble("PlayerMetalStorage"))
 	p.AddPlayerStorage = uint16(getInt("AddPlayerStorage") & 1) // bit 0 of halfword [08 "Player records"]
-	p.Kills = int16(getInt("Kills"))                            // low signed 16 [08 "Player records"]
-	p.Losses = int16(getInt("Losses"))
+	p.Kills = getInt("Kills")                                   // full 32-bit counter [08 "Player records"]
+	p.Losses = getInt("Losses")
 	p.UpdateTime = getInt("UpdateTime") // i32 [08 "Player records"]
 	p.WinLoseTime = getInt("WinLoseTime")
 	p.DisplayTimer = getInt("DisplayTimer")

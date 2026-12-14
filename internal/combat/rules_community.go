@@ -23,7 +23,7 @@ func (CommunityRules) VeteranLeadAdmitted(q VeteranRequest) bool {
 	if q.Service == nil || !q.Service.Community.Veterancy {
 		return StrictRules{}.VeteranLeadAdmitted(q)
 	}
-	return q.Definition != nil && len(q.Definition.VeterancyThresholds) != 0 && uint32(q.Kills) > q.Definition.VeterancyThresholds[0]
+	return q.Definition != nil && len(q.Definition.VeterancyThresholds) != 0 && veteranKillWord(q.Kills) > q.Definition.VeterancyThresholds[0]
 }
 
 // VeteranSpreadDivisor substitutes the authored rate. A nonpositive compiled
@@ -35,7 +35,7 @@ func (CommunityRules) VeteranSpreadDivisor(q VeteranRequest) uint32 {
 	if q.Definition == nil || q.Definition.VeterancyAccuracyBuffRate <= 0 {
 		return 0
 	}
-	return uint32(q.Kills) / uint32(q.Definition.VeterancyAccuracyBuffRate)
+	return veteranKillWord(q.Kills) / uint32(q.Definition.VeterancyAccuracyBuffRate)
 }
 
 // AdmitTarget applies the Community weapon-target keys at the one physical

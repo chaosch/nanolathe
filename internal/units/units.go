@@ -509,7 +509,7 @@ type Unit struct {
 	// `init_cloaked` unit is visible until its first paid settlement pass, and
 	// a cloaked unit whose owner stalls shows again on the next pass.
 	Hidden bool
-	Kills  int32 // low uint16 is the wrapping credited-kill word [06 R-DMG-01 §2]
+	Kills  int32 // full credited-kill counter; retail wrapped it at 16 bits [06 R-DMG-01 §2]
 	// Paralyze state per [06 §10] paralyzer status effects [P0-I04].
 	ParalyzeExpire uint32 // absolute tick when stun ends; 0 means not paralyzed [06 §10]
 	// Stunned is a candidate mark, not a mechanism. The stun is binary — fully

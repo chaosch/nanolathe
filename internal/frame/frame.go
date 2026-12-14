@@ -1184,8 +1184,9 @@ type PlayerRow struct {
 	// Logo is the lobby record's logo byte, the frame number of the side-logo
 	// GAF entry the row's logo is drawn from.
 	Logo uint8
-	// Kills and Losses are the slot's two 16-bit counters, widened. They are
-	// the same words the result rows and the kill-lead line read
+	// Kills and Losses are the slot's two counters, widened to int. Retail kept
+	// them in 16-bit words; this build keeps the full count. They are the same
+	// words the result rows and the kill-lead line read
 	// [08 R-CAMP-01 §7][08 R-CAMP-01 §9].
 	Kills  int
 	Losses int

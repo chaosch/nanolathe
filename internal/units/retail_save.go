@@ -65,7 +65,17 @@ func RetailUnitImage(u *Unit, orderCount uint32, stableID, targetSlot RetailStab
 	binary.LittleEndian.PutUint16(data[0x39:], u.Move.Heading)
 	binary.LittleEndian.PutUint16(data[0x3b:], u.Move.Pitch)
 	binary.LittleEndian.PutUint16(data[0x3d:], uint16(int16(u.Health)))
-	binary.LittleEndian.PutUint16(data[0x3f:], uint16(u.Kills))
+	// The retail image carries one unsigned 16-bit word for the kill counter.
+	// Saturate the wider runtime value instead of wrapping it, so a veteran
+	// whose count passed 65535 is saved as the strongest value the file can
+	// express rather than as a small or zero count.
+	kills := u.Kills
+	if kills > 0xFFFF {
+		kills = 0xFFFF
+	} else if kills < 0 {
+		kills = 0
+	}
+	binary.LittleEndian.PutUint16(data[0x3f:], uint16(kills))
 
 	for i := range u.Slots {
 		if err := writeRetailWeaponSlot(data[0x41+i*0x18:], &u.Slots[i], u.WeaponRecord(i), targetSlot); err != nil {

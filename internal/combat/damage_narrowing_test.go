@@ -65,18 +65,22 @@ func TestDamageShooterPresencePrecedesArmor(t *testing.T) {
 	}
 }
 
-func TestDamageKillReadersUseStoredWord(t *testing.T) {
+func TestDamageKillReadersKeepTheFullCount(t *testing.T) {
+	// Retail narrowed the kill word to sixteen bits, so a count of 65,536 read
+	// back as zero and both veterans lost their tier. The runtime count is wide
+	// now: both sides sit at the ceiling instead, one tier above the base row.
 	f := newReactionFixture(t)
 	f.attacker.Kills = 65536
 	f.victim.Kills = 65536
 	weapon := &content.WeaponDef{DamageDefault: 100}
 	nominal := f.svc.weaponDamageNominal(weapon, f.victim, f.attacker, 1)
-	if nominal != 100 {
-		t.Fatalf("attacker nominal=%d want100", nominal)
+	if nominal != 130 {
+		t.Fatalf("attacker nominal=%d want130", nominal)
 	}
 	got := f.svc.AcceptDamage(f.w, 7, DamageInput{Victim: f.victim.Handle, Nominal: nominal, Kind: KindNoReaction})
-	if !got.Accepted || got.Amount != 100 {
-		t.Fatalf("defender result=%+v want100", got)
+	if !got.Accepted || got.Amount != 104 {
+		// 130 into a defender at the same ceiling takes its 20% reduction.
+		t.Fatalf("defender result=%+v want104", got)
 	}
 }
 
@@ -101,13 +105,14 @@ func TestWeaponDamageModesUseProductionNominalOrder(t *testing.T) {
 	}
 }
 
-func TestReloadKillReaderUsesStoredWord(t *testing.T) {
-	// A whole-word wrap must not grant the maximum veteran reload reduction
-	// [06 §4.2]; both production and the exposed intermediate use one reader.
-	if got := ComputeStoredReload(100, 100, 65536, 100); got != 100 {
-		t.Fatalf("reload=%d want100", got)
+func TestReloadKillReaderKeepsTheFullCount(t *testing.T) {
+	// Retail's sixteen-bit word wrapped at 65,536 and denied the ceiling; the
+	// full count now reaches it. Both production and the exposed intermediate
+	// go through the same reader.
+	if got := ComputeStoredReload(100, 100, 65536, 100); got != 70 {
+		t.Fatalf("reload=%d want70", got)
 	}
-	if got := VeteranReloadForTest(65536, 100); got != 100 {
-		t.Fatalf("intermediate reload=%d want100", got)
+	if got := VeteranReloadForTest(65536, 100); got != 70 {
+		t.Fatalf("intermediate reload=%d want70", got)
 	}
 }

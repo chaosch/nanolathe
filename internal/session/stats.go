@@ -39,10 +39,11 @@ func (s *Session) recordDeathStatistics(in combat.DeathCreditInput, attacker *un
 	}
 	if credit.AttackerKill && attacker != nil {
 		// The record is reconstructed from the packet slot without live or
-		// generation validation. Its low sixteen bits are the wrapping unit
-		// kill word; an empty slot keeps its old record until reuse replaces it
+		// generation validation. The kill word is a full 32-bit counter here;
+		// retail wrapped it at sixteen bits, which turned a long career
+		// negative. An empty slot keeps its old record until reuse replaces it
 		// [06 §12.1][06 R-DMG-01 §2][P0-16].
-		attacker.Kills = int32(uint16(attacker.Kills) + 1)
+		attacker.Kills++
 	}
 	// The leader announcement is the handler's next step after the credit
 	// switch, inside the same slot visit [06 §12.1]. It runs "after a crediting

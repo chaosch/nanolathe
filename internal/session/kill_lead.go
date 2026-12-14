@@ -83,9 +83,9 @@ func (s *Session) killLeadUsesCommanderCounter() bool {
 
 // killLeadScore is the counter the comparison reads for one slot: the
 // commander-kill counter in a rule-2 session, the ordinary kill counter
-// otherwise. The counters are the signed 16-bit per-player words the credit
-// switch writes at the death site [06 §12.1][08 R-CAMP-01 §9].
-func killLeadScore(kills, commanderKills int16, commander bool) int {
+// otherwise. The counters are the per-player words the credit switch writes at
+// the death site [06 §12.1][08 R-CAMP-01 §9].
+func killLeadScore(kills, commanderKills int32, commander bool) int {
 	if commander {
 		return int(commanderKills)
 	}

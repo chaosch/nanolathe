@@ -76,7 +76,7 @@ func UnitReclaimPulse(builder, target *units.Unit) int32 {
 	}
 	// The kill divisor is a signed integer division by five over an unsigned
 	// 16-bit read of the kill count [05 R-WORK-01 §4].
-	killsFactor := (int32(uint16(builder.Kills)) + 5) / 5
+	killsFactor := (builder.Kills + 5) / 5
 	// The 32-bit signed product. Go's int32 multiply wraps, which IS the retail
 	// multiply; the re-read as uint32 is the zero-high-word widening.
 	//

@@ -59,13 +59,16 @@ type Player struct {
 	Waste         [2]float64
 	TotalProduced [2]float64
 	TotalConsumed [2]float64
-	// Kill/loss counters are the signed 16-bit per-player words consumed by
-	// the result helper. They are written at the death finalization boundary,
-	// not reconstructed from the remaining live pool [06 §12.1][08 R-CAMP-01 §7].
-	Kills           int16
-	Losses          int16
-	CommanderKills  int16
-	CommanderLosses int16
+	// Kill/loss counters are 32-bit per-player words consumed by the result
+	// helper. Retail kept them in signed 16-bit slots and wrapped past 32767;
+	// this build keeps the full count so a long battle does not turn a large
+	// kill total negative. They are written at the death finalization
+	// boundary, not reconstructed from the remaining live pool
+	// [06 §12.1][08 R-CAMP-01 §7].
+	Kills           int32
+	Losses          int32
+	CommanderKills  int32
+	CommanderLosses int32
 	// Rank is the slot's score-panel rank byte. Registration writes it to the
 	// slot index, and nothing in battle entry touches it afterwards; its only
 	// other writer is the kill-lead shift run after a credited kill

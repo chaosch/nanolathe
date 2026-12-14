@@ -1017,7 +1017,7 @@ func captureHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32) Code 
 		}
 		captionClearText(u, n, "Capturing") // caption clear with a state text
 		level := rulesOfUnit(u).CaptureVeteranLevel(CaptureVeteranRequest{
-			Binding: bindingOfUnit(u), Definition: target.Def, Kills: uint16(target.Kills),
+			Binding: bindingOfUnit(u), Definition: target.Def, Kills: target.Kills,
 		})
 		n.Param2 = uint32(captureBudget(target.Def.BuildCostEnergy, target.Def.BuildCostMetal, target.Health, target.Def.MaxDamage, target.Kills, level))
 		TakeWorkSlots(u) // "release all slots" [04 R-ORD-01 §5]; see TakeWorkSlots

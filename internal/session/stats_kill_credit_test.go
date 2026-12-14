@@ -152,12 +152,15 @@ func TestFinalizedDeathUnitCreditGatesAndRawAttackerSlots(t *testing.T) {
 		})
 	}
 
-	t.Run("wrap", func(t *testing.T) {
+	t.Run("beyond the retail word", func(t *testing.T) {
 		s, attacker, def := killCreditFixture(t)
+		// Retail kept the unit kill word in sixteen bits, so 0xffff plus one
+		// wrapped to zero and a veteran's career restarted. The runtime word is
+		// wide now: the count simply continues.
 		attacker.Kills = 0xffff
 		finalizeCreditVictim(t, s, def, combat.CauseOrdinary, attacker.Owner, attacker.Handle, 0, 1)
-		if attacker.Kills != 0 {
-			t.Fatalf("wrapped unit kill word = %d, want 0", attacker.Kills)
+		if attacker.Kills != 0x10000 {
+			t.Fatalf("unit kill word = %d, want 65536", attacker.Kills)
 		}
 	})
 

@@ -84,11 +84,11 @@ func TestPreFireLeadKillThresholdIsStrictAndUnsigned(t *testing.T) {
 	if got := PreFireLeadPoint(shooter, target, slot, weapon, point); got == point {
 		t.Fatal("six kills: the point was not led; the threshold is kills > 5 [06 §3.3]")
 	}
-	// The count is a 16-bit unsigned field that wraps at 65,536
-	// [06 R-DMG-01 §8], so a count whose low sixteen bits are 5 is five again.
+	// The count is no longer a sixteen-bit field narrowing at 65,536: a count
+	// that would have wrapped to five keeps leading.
 	shooter, target, slot, weapon, point = leadFixture(0x10005)
-	if got := PreFireLeadPoint(shooter, target, slot, weapon, point); got != point {
-		t.Fatalf("wrapped count: point = %v, want the unled point %v — the compare is on the low sixteen bits [06 R-DMG-01 §8]", got, point)
+	if got := PreFireLeadPoint(shooter, target, slot, weapon, point); got == point {
+		t.Fatalf("wide count: point = %v, want a led point — the compare reads the full count", got)
 	}
 }
 

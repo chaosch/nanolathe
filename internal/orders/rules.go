@@ -174,12 +174,13 @@ type ScriptAttackSurfaceFireRequest struct {
 	Actor   *units.Unit
 }
 
-// CaptureVeteranRequest is one target-side capture-factor lookup. Kills is
-// already narrowed to the stored unsigned word; rules must not retain it.
+// CaptureVeteranRequest is one target-side capture-factor lookup. Kills is the
+// full 32-bit counter, clamped to zero before the unsigned arithmetic; rules
+// must not retain it.
 type CaptureVeteranRequest struct {
 	Binding    *QueueBinding
 	Definition *content.UnitDef
-	Kills      uint16
+	Kills      int32
 }
 
 // StrictRules answers every decision the way retail 3.1 does: no Hold Fire
@@ -200,7 +201,11 @@ type CommunityRules struct{ StrictRules }
 
 // CaptureVeteranLevel is retail's uncapped kills/5 factor [05 R-WORK-01 §6].
 func (StrictRules) CaptureVeteranLevel(q CaptureVeteranRequest) uint32 {
-	return uint32(q.Kills) / 5
+	kills := q.Kills
+	if kills < 0 {
+		kills = 0
+	}
+	return uint32(kills) / 5
 }
 
 // GuardHome is retail's answer: retain the random offset written at guard

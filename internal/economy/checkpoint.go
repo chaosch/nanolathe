@@ -158,6 +158,21 @@ func CheckpointRulesKind(r Rules) (uint8, error) {
 // EconomySelector tag announces. Names, logos, rank, WinLoseTime,
 // DisplayTimer and aiAggregatesPrepared have the reviewed exclusions; capture
 // never applies a profile or reconstructs stored accounting.
+// checkpointKillWord narrows one kill/loss counter for the parity stream. The
+// counters themselves are 32-bit, but the checkpoint stream stays on the
+// retail sixteen-bit layout so existing digests and recorded sessions keep
+// matching; a count past the signed range saturates instead of wrapping, which
+// keeps two very different totals from sharing a word.
+func checkpointKillWord(v int32) int16 {
+	if v > math.MaxInt16 {
+		return math.MaxInt16
+	}
+	if v < math.MinInt16 {
+		return math.MinInt16
+	}
+	return int16(v)
+}
+
 func writeCheckpointPlayer(e *checkpoint.Encoder, p *Player, path string, seats, radar bool) {
 	writeCheckpointF32Pair(e, p.AIConsumption, path+".AIConsumption")
 	writeCheckpointF32Pair(e, p.AIProduction, path+".AIProduction")
@@ -174,9 +189,9 @@ func writeCheckpointPlayer(e *checkpoint.Encoder, p *Player, path string, seats,
 	e.Bool(p.AutoShareSensor)
 	writeCheckpointF32Pair(e, p.Capacity, path+".Capacity")
 	e.FieldChild(path, "CommanderKills")
-	e.I16(p.CommanderKills)
+	e.I16(checkpointKillWord(p.CommanderKills))
 	e.FieldChild(path, "CommanderLosses")
-	e.I16(p.CommanderLosses)
+	e.I16(checkpointKillWord(p.CommanderLosses))
 	e.FieldChild(path, "ControllerState")
 	e.U8(p.ControllerState)
 	e.FieldChild(path, "EndGameCountdown")
@@ -192,9 +207,9 @@ func writeCheckpointPlayer(e *checkpoint.Encoder, p *Player, path string, seats,
 	e.FieldChild(path, "IsObserver")
 	e.Bool(p.IsObserver)
 	e.FieldChild(path, "Kills")
-	e.I16(p.Kills)
+	e.I16(checkpointKillWord(p.Kills))
 	e.FieldChild(path, "Losses")
-	e.I16(p.Losses)
+	e.I16(checkpointKillWord(p.Losses))
 	e.FieldChild(path, "MetalShareThreshold")
 	e.F32(p.MetalShareThreshold)
 	writeCheckpointBuckets(e, p.Mirror, path+".Mirror")

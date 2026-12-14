@@ -84,7 +84,7 @@ func TestLethalDamageFinalizesStoredAttackerCredit(t *testing.T) {
 					if s.Units.Unit(h) != nil {
 						t.Fatal("victim survived normal death finalization")
 					}
-					wantKills := int16(0)
+					wantKills := int32(0)
 					if credited != nil {
 						wantKills = 1
 						if credited.Kills != 6 {

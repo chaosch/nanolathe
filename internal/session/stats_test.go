@@ -64,8 +64,8 @@ func TestResultStatisticsAndScoreFreeze(t *testing.T) {
 		name      string
 		cause     combat.Cause
 		side      uint8
-		wantLoss  int16
-		wantKills int16
+		wantLoss  int32
+		wantKills int32
 	}{
 		{name: "ordinary", cause: combat.CauseOrdinary, side: 0, wantLoss: 1, wantKills: 1},
 		{name: "water", cause: combat.CauseWaterDamage, side: 0},

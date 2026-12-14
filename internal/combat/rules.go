@@ -263,12 +263,13 @@ func (CommunityRules) OffMapAircraftMargin(s *Service) int32 {
 	return int32(s.Community.OffMapAircraftMarginTiles)
 }
 
-// VeteranLevelRequest is one veterancy-level lookup. Kills is already narrowed
-// to the unsigned stored word; rules must not retain the definition or request.
+// VeteranLevelRequest is one veterancy-level lookup. Kills is the full 32-bit
+// counter, clamped to zero before the unsigned threshold arithmetic; rules must
+// not retain the definition or request.
 type VeteranLevelRequest struct {
 	Service    *Service
 	Definition *content.UnitDef
-	Kills      uint16
+	Kills      int32
 	Unbounded  bool
 }
 
@@ -277,17 +278,27 @@ type VeteranLevelRequest struct {
 type VeteranRequest struct {
 	Service    *Service
 	Definition *content.UnitDef
-	Kills      uint16
+	Kills      int32
 }
 
 // VeteranLevel is Strict 3.1's shared kill-word reader. The unbounded form is
 // the capture factor; every combat consumer asks for the bounded form.
 func (StrictRules) VeteranLevel(q VeteranLevelRequest) uint32 {
-	level := uint32(q.Kills) / 5
+	level := veteranKillWord(q.Kills) / 5
 	if !q.Unbounded && level > 5 {
 		level = 5
 	}
 	return level
+}
+
+// veteranKillWord clamps a kill count for the unsigned veterancy arithmetic:
+// the runtime word is signed, and a negative value must not turn into a huge
+// unsigned level input.
+func veteranKillWord(kills int32) uint32 {
+	if kills < 0 {
+		return 0
+	}
+	return uint32(kills)
 }
 
 // VeteranLeadAdmitted is retail's unique strict comparison: the sixth kill is
@@ -296,7 +307,9 @@ func (StrictRules) VeteranLeadAdmitted(q VeteranRequest) bool { return q.Kills >
 
 // VeteranSpreadDivisor is the retail accuracy divisor before the caller's
 // greater-than-one test [06 §4.4][06 R-WPN-03 §4].
-func (StrictRules) VeteranSpreadDivisor(q VeteranRequest) uint32 { return uint32(q.Kills) / 12 }
+func (StrictRules) VeteranSpreadDivisor(q VeteranRequest) uint32 {
+	return veteranKillWord(q.Kills) / 12
+}
 
 // AdmitShot admits every resolved attempt. Retail's admission gate consults
 // range, medium and aim readiness and never samples terrain along the flight

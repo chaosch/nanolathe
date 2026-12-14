@@ -15,17 +15,17 @@ func communityVeterancyService(enabled bool) *Service {
 func TestCommunityVeterancyDefaultsAreRetailIdentity(t *testing.T) {
 	def := &content.UnitDef{VeterancyThresholds: []uint32{5, 10, 15, 20, 25}, VeterancyAccuracyBuffRate: 12}
 	service := communityVeterancyService(true)
-	for _, kills := range []int32{0, 5, 6, 23, 24, 36, 65535} {
+	for _, kills := range []int32{0, 5, 6, 23, 24, 36, 65535, 70000} {
 		if got, want := service.VeteranLevel(def, kills), uint32(veteranTier(kills)); got != want {
 			t.Fatalf("kills %d: bounded level = %d, want retail %d", kills, got, want)
 		}
-		if got, want := service.rules().VeteranLevel(VeteranLevelRequest{Service: service, Definition: def, Kills: uint16(kills), Unbounded: true}), uint32(uint16(kills))/5; got != want {
+		if got, want := service.rules().VeteranLevel(VeteranLevelRequest{Service: service, Definition: def, Kills: kills, Unbounded: true}), uint32(kills)/5; got != want {
 			t.Fatalf("kills %d: unbounded level = %d, want retail %d", kills, got, want)
 		}
-		if got, want := service.veteranLeadAdmitted(def, kills), uint16(kills) > 5; got != want {
+		if got, want := service.veteranLeadAdmitted(def, kills), kills > 5; got != want {
 			t.Fatalf("kills %d: lead = %v, want retail %v", kills, got, want)
 		}
-		if got, want := service.veteranSpreadDivisor(def, kills), uint32(uint16(kills))/12; got != want {
+		if got, want := service.veteranSpreadDivisor(def, kills), uint32(kills)/12; got != want {
 			t.Fatalf("kills %d: spread divisor = %d, want retail %d", kills, got, want)
 		}
 	}
@@ -35,11 +35,11 @@ func TestCommunityVeterancyDefaultsAreRetailIdentity(t *testing.T) {
 // contracts. Live simulation resolves its level/divisor through bound rules
 // before entering the same primitives.
 func veteranTier(kills int32) int32 {
-	return int32(StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: uint16(kills)}))
+	return int32(StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: kills}))
 }
 
 func AccuracySpreadBound(accuracy, health, maxHealth, kills int32) uint16 {
-	return accuracySpreadBoundWithDivisor(accuracy, health, maxHealth, uint32(uint16(kills))/12)
+	return accuracySpreadBoundWithDivisor(accuracy, health, maxHealth, uint32(kills)/12)
 }
 
 func ComputeStoredReload(health, maxHealth, kills, authoredReload int32) int32 {
@@ -145,7 +145,7 @@ func TestCommunityVeterancyFreedShooterUsesDefaults(t *testing.T) {
 	if after != before {
 		t.Fatalf("pending projectile damage lost veteran tier after shooter death: %d -> %d", before, after)
 	}
-	for _, kills := range []uint16{0, 4, 5, 24, 25, 30, 65535} {
+	for _, kills := range []int32{0, 4, 5, 24, 25, 30, 65535, 70000} {
 		for _, unbounded := range []bool{false, true} {
 			want := StrictRules{}.VeteranLevel(VeteranLevelRequest{Kills: kills, Unbounded: unbounded})
 			if got := AuthoredVeteranLevel(nil, kills, unbounded); got != want {
