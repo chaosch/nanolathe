@@ -1272,7 +1272,7 @@ each with its own diagnostic (`netproto.Identity`):
 | Identity | Source | Rule |
 |---|---|---|
 | Protocol | command schema version | Exact match. |
-| Build | the common build manifest's digest (§8.7) | **Advisory**: reported, not compared. The rehearsal (§16.7) and the in-game checksums catch incompatible simulations, so an unstamped development build, `go run` included, may play online. |
+| Build | the common build manifest's digest (§8.7) | Exact match. Two seats that did not compile the same sources cannot share a simulation. An unstamped build reports the zero digest, so `go run` pairs only with another unstamped build of the same sources; the rehearsal (§16.7) and the in-game checksums still catch divergence the digest cannot see. |
 | Content | the simulation-content digest of §8.7, composed from the room content (§16.8) | Exact match. `Catalog.Hash` alone is insufficient. |
 | Map | SHA-256 of the map inputs the battle reads | Exact match, diagnosable apart from Content. |
 | Rules | rule set name and base; `community.Features.Digest` | Exact match. |
@@ -1515,10 +1515,11 @@ generated from it. The installer stamps release builds through
 hashes and native-equivalence evidence are detached attestations keyed by
 build digest and variant.
 
-Online the manifest is advisory (§8.2): a client reports its digest, the
-startup report prints it, and nothing refuses a match because of it. The
-rehearsal (§16.7) and the in-game checksums are what detect a simulation
-difference.
+Online the manifest is compared (§8.2): a client reports its digest, the
+startup report prints it, and a room refuses a seat whose digest differs. An
+unstamped build reports the zero digest and therefore pairs only with another
+unstamped build of the same sources. The rehearsal (§16.7) and the in-game
+checksums still detect a difference the digest cannot see.
 
 ### 8.8 Public identity API
 
@@ -2721,8 +2722,8 @@ as zero and refused on decode. Work limits, unit limit, coordinate range,
 permissions, key existence and ownership stay with the receiver.
 `CompareMatchIdentity(local MatchJoin, remote netproto.Identity)` reports
 every compared mismatch at once, one wrapped category each, in the order
-protocol, content, map, rules, mod, configuration, never short-circuiting;
-the build field is advisory (§8.2). The
+protocol, build, content, map, rules, mod, configuration, never
+short-circuiting (§8.2). The
 map identity is SHA-256 of `nanolathe/match-map/1` over the frozen
 manifest's map-family entries; the join compares the mounted mod with the
 configuration's and the other seat's.
@@ -2825,9 +2826,10 @@ neither written nor seeded.
   build choices and lists the tested platform variants; a per-variant binary
   hash never rejects another variant of the same release, and a revision or
   `version.Profile` string never substitutes for the manifest. Online the
-  build identity is advisory: it is reported and never refuses a match, and
-  unstamped builds may play; the rehearsal (§16.7) and the in-game checksum
-  detect simulation differences (§8.2, §8.7). Mismatches of the compared
+  build identity is compared: a seat whose manifest differs is refused before
+  the battle starts, and an unstamped build pairs only with another unstamped
+  build of the same sources; the rehearsal (§16.7) and the in-game checksum
+  still detect simulation differences the digest cannot see (§8.2, §8.7). Mismatches of the compared
   identities are reported per category, and no initial-state check replaces
   them.
 - **M2-C11 Single-player replay inputs.** Every local command that changes
@@ -6007,8 +6009,8 @@ every vowel, so a code never spells a word. A typed code ignores case,
 spaces and dashes, and reads S, Z, B and G as 5, 2, 8 and 6. Joining a full,
 unknown, closed or started room is refused. A join of an auto-start room
 (§16.6.1) compares the joiner's identity and initial checksum with the
-creator's: Protocol, Content, Map, Rules, Mod and Configuration must match,
-and Build is advisory and not compared (§8.2). A mismatch refuses the
+creator's: Protocol, Build, Content, Map, Rules, Mod and Configuration must match
+(§8.2). A mismatch refuses the
 joiner, naming the field, and leaves the creator's identity in place. A
 lobby compares digests at Ready instead (§16.7).
 
@@ -6413,8 +6415,8 @@ The relay treats configurations as opaque bytes and interprets no gameplay.
 - A host setting, team, side or colour change, join or leave clears every
   seat's ready.
 - **Ready** (client to relay): the ready flag and, when set, the seat's
-  configuration-identity digest (its final `MatchJoin` identity without the
-  advisory build) and its rehearsal digest. **Start** (host only): accepted
+  configuration-identity digest (its final `MatchJoin` identity, build
+  digest included) and its rehearsal digest. **Start** (host only): accepted
   when at least two seats are present, all of them ready, with equal
   digests; otherwise the relay repeats the lobby state. **Started** then
   goes to every seat with its slot, the rank of its seat among the present
@@ -6521,9 +6523,9 @@ sides' names in index order.
   selection. It resolves the room content (§16.8): a missing room mod is
   downloaded in the join popup, with progress and Cancel, and missing
   official add-ons and the map package in the lobby, with progress on its
-  status line; content it still lacks is named and keeps Ready disabled, so
-  the player can join and ask the host to turn it off. Each later base
-  configuration is adopted and resolved as it arrives.
+  status line; content it still lacks is named and keeps the ready lamp
+  disabled, so the player can join and ask the host to turn it off. Each
+  later base configuration is adopted and resolved as it arrives.
 - **Lobby**: the room code shown large, with Copy where the host clipboard
   allows; a row per player with their name, team, side, colour and
   readiness, the local player's own team, side and colour changed by
@@ -6533,13 +6535,13 @@ sides' names in index order.
   leaving the picker re-attaches the lobby, Content (§16.8), Survival's
   options and the standard skirmish options); a chat area whose line Enter
   opens;
-  Ready/Not ready and, as in the retail battle room, a ready lamp on each
-  row's metal column — commongui.gaf's BUSY entry, frame 0 dark and frame 1
-  lit — the local seat's lamp readied or cleared by a press; Start for the
-  host, enabled when everyone present is
-  ready, the digests agree and the player count fits the map or Survival's
-  limit; Leave. Ready composes, prepares and rehearses off the game
-  goroutine before reporting.
+  ready as in the retail battle room: a lamp on each row's metal column,
+  commongui.gaf's BUTTONS0 entry, frames 0 and 1 for the dark and lit lamp,
+  the lobby's only ready control — a press on the local seat's lamp readies
+  or clears it, and the lamp greys while the seat cannot be readied;
+  Start for the host, enabled when everyone present is ready, the digests
+  agree and the player count fits the map or Survival's limit; Leave. Ready
+  composes, prepares and rehearses off the game goroutine before reporting.
 - **Colours**: the lobby shows the colour the relay gave each arrival, the
   lowest free one. A left click on the player's own colour steps it one on
   and a right click one back, skipping every colour another present player
@@ -6604,9 +6606,9 @@ about 0.8 s.
 
 **What it covers.** Honest version mismatches: builds whose simulations
 differ in a way the script reaches, which the identities cannot see. This
-replaces any requirement for a stamped build: the build manifest is
-advisory, and unstamped builds, `go run` included, may play online (§8.2,
-§8.7).
+covers a simulation difference whose manifests matched: the build digest is
+compared up front, and this catches what it cannot see. Unstamped builds,
+`go run` included, still pair with each other (§8.2, §8.7).
 
 **What it does not cover.** A cheat that does not diverge the simulation,
 such as reading hidden state, is undetectable by any hash (§13). A cheat or

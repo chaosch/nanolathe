@@ -108,7 +108,7 @@ func TestOnlineLobbyChatRouting(t *testing.T) {
 	}
 	// A ready player still chats.
 	r.prepared = &onlinePrepared{key: r.key()}
-	g.activateGadget(lobbyReady)
+	g.activateGadget(localReadyLamp(g))
 	chatKeys(g, cl, append(append([]input.Token{chatEnter}, chatText("ready")...), chatEnter)...)
 	if !r.ready || len(fake.chats) != 3 || fake.chats[2].text != "ready" {
 		t.Fatalf("a ready player's chat: %+v", fake.chats)

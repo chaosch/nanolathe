@@ -266,7 +266,7 @@ func onlineRetailRoom(t *testing.T, players int, survival bool, teams []uint8, p
 	}
 	readying := time.Now()
 	for _, g := range shells {
-		g.activateGadget(lobbyReady)
+		g.activateGadget(localReadyLamp(g))
 	}
 	awaitOnlineShells(t, "every seat ready", func() bool { return host.onlineCanStart() }, shells...)
 	// Each seat composes, prepares and rehearses on its own goroutine;

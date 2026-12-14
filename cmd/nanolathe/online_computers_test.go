@@ -98,7 +98,7 @@ func TestOnlineLobbyHostAddsEditsAndRemovesComputers(t *testing.T) {
 	}
 	// A ready host changes nothing.
 	r.prepared = &onlinePrepared{key: r.key()}
-	g.activateGadget(lobbyReady)
+	g.activateGadget(localReadyLamp(g))
 	version = fake.state.ConfigVersion
 	for _, name := range []string{"Player2", "Energy2", "Player3"} {
 		g.activateGadget(name)
@@ -170,7 +170,7 @@ func TestOnlineLobbyComputerLimits(t *testing.T) {
 	fake.state.Seats[2].Present = true
 	fake.state.Seats[2].Color = 9
 	g.pollOnline()
-	if !greyed(p, lobbyReady) || lobbyText(g, lobbyStatus) != "This map supports 4 players, computers included." || lobbyText(g, "Player2") != "Player 3" || lobbyText(g, "Player3") != "Modern AI 1" {
+	if !greyed(p, localReadyLamp(g)) || lobbyText(g, lobbyStatus) != "This map supports 4 players, computers included." || lobbyText(g, "Player2") != "Player 3" || lobbyText(g, "Player3") != "Modern AI 1" {
 		t.Fatalf("over capacity: %q", lobbyText(g, lobbyStatus))
 	}
 	fake.state.Seats[2].Present = false

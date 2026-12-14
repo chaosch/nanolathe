@@ -35,7 +35,6 @@ const (
 	lobbyLocLabel  = "LOCLABEL"
 	lobbyAirLabel  = "AIRLABEL"
 	lobbySeaLabel  = "SEALABEL"
-	lobbyReady     = "READY"
 	lobbyCopy      = "COPY"
 	lobbyRoomLabel = "ROOMLABEL"
 	lobbyCode      = "CODE"
@@ -51,10 +50,12 @@ const (
 	lobbyLevel  = "LEVEL"
 	lobbyStatus = "HELPTEXT"
 	// lobbyLamp names a row's ready lamp, lobbyLamp+"n" over Metal n. The lamp
-	// is the retail battle room's readiness column: commongui.gaf's BUSY
-	// entry, frame 0 dark and frame 1 lit.
+	// is the retail battle room's readiness column: commongui.gaf's BUTTONS0
+	// entry, frames 0 (dark) and 1 (lit).
 	lobbyLamp     = "Metal"
-	lobbyLampArt  = "BUSY"
+	lobbyLampArt  = "BUTTONS0"
+	lobbyLampDark = 0
+	lobbyLampLit  = 1
 	lobbyLampSize = 16
 )
 
@@ -186,6 +187,18 @@ func (r *onlineRoomState) lobbyRows() []onlineLobbyRow {
 	return rows[:min(len(rows), relay.HostedMaxSeats)]
 }
 
+// localRow is the row this seat's own line takes among rows, or -1 before the
+// relay's first state places it.
+func (r *onlineRoomState) localRow(rows []onlineLobbyRow) int {
+	local := int(r.lobby.Seat())
+	for row, line := range rows {
+		if line.seat == local {
+			return row
+		}
+	}
+	return -1
+}
+
 // canAddComputer reports whether the host may add a computer now that the
 // room has these players (onlineCanAddComputer) and its rule set lets the
 // host add another (onlineComputerCap). Before the relay's first state the
@@ -265,37 +278,38 @@ func buildOnlineLobbyWindow(window *gui.Window) {
 	added = append(added, alliedSightGadgets(window, x0)...)
 	rules := button(lobbyRules, gameplayLabel(gameplay.Modern), x0+2*pitch, buttonY)
 	added = append(added, label(lobbyRulesLabel, "Rules", x0+2*pitch, labelY, 117), rules)
-	// Ready used to be a SelectMap clone left on Select Map's own rect. A press
-	// goes to the first gadget in index order, and Select Map comes earlier in
-	// the window, so that button opened the map picker instead of readying the
-	// seat. It sits beside Select Map and takes its height, never its width.
-	ready := button(lobbyReady, "Ready", 0, 0)
-	if r := window.Gadgets[selectMap].Rect; r.W > 0 && r.H > 0 {
-		ready.Rect.W, ready.Rect.H = 72, r.H
-		ready.Rect.X, ready.Rect.Y = r.X+r.W+6, r.Y
-		if ready.Rect.X+ready.Rect.W > retailScreenW-8 {
-			// No room to its right, so it takes the line above.
-			ready.Rect.X, ready.Rect.Y = r.X, r.Y-ready.Rect.H-4
-		}
-	}
+	// Readiness is the metal column's lamp, not a button of its own: the
+	// retail battle room readied a seat by its lamp, and a bottom button left
+	// two controls for one state.
 	added = append(added,
 		label(lobbyRoomLabel, "Room code", 300, 12, 160),
 		label(lobbyCode, "", 300, 28, 170),
 		label(lobbyReadyHead, "Ready", 287, 58, 60),
 		label(lobbyLevelHead, "Difficulty", 337, 58, 60),
 		button(lobbyCopy, "Copy", 480, 24),
-		ready,
 	)
 	// The metal column becomes each seat's ready lamp, as the retail battle
-	// room's last column was: commongui.gaf's BUSY entry, frame 0 dark and
-	// frame 1 lit. The local seat's lamp takes the press that readies it.
+	// room's last column was: commongui.gaf's BUTTONS0 entry, frames 0 (dark)
+	// and 1 (lit). The local seat's lamp takes the press that readies it.
 	for row := range relay.HostedMaxSeats {
 		if i := index(lobbyLamp + strconv.Itoa(row)); i >= 0 {
 			lamp := &window.Gadgets[i]
 			lamp.Kind, lamp.Art = gui.KindButton, lobbyLampArt
 			lamp.Text, lamp.Labels = "", nil
 			lamp.Attribs &^= 0x10
+			lamp.ArtFrame = lobbyLampDark
+			// A square in a cell taller than it is: left on the cell's top
+			// edge the lamp reads as a caption sitting high, so it takes the
+			// row's centre instead.
+			cell := lamp.Rect
 			lamp.Rect.W, lamp.Rect.H = lobbyLampSize, lobbyLampSize
+			lamp.Rect.X = cell.X + (cell.W-lobbyLampSize)/2
+			lamp.Rect.Y = cell.Y
+			if j := index("Player" + strconv.Itoa(row)); j >= 0 {
+				if line := window.Gadgets[j].Rect; line.H >= lobbyLampSize {
+					lamp.Rect.Y = line.Y + (line.H-lobbyLampSize)/2
+				}
+			}
 		}
 	}
 	// A computer's difficulty is written over its energy button in the
@@ -324,6 +338,29 @@ func buildOnlineLobbyWindow(window *gui.Window) {
 		r.Y, r.W, r.H = onlineStatusY, onlineStatusW, onlineStatusH
 	}
 	buildOnlineChatLine(window)
+}
+
+// bindOnlineReadyLamps pins each row's lamp to the battle room's art:
+// commongui.gaf's BUTTONS0. The entry is pinned rather than looked up because
+// the ordinary button lookup tries the window's own GAF first, and SKIRMISH.GAF
+// may carry a BUTTONS0 of its own.
+func (g *gameShell) bindOnlineReadyLamps(window *gui.Window) {
+	if g == nil || g.assets == nil || g.assets.common == nil || window == nil {
+		return
+	}
+	entry, ok := g.assets.common.Find(lobbyLampArt)
+	if !ok {
+		return
+	}
+	for row := range relay.HostedMaxSeats {
+		i := window.GadgetIndex(lobbyLamp + strconv.Itoa(row))
+		if i < 0 {
+			continue
+		}
+		lamp := &window.Gadgets[i]
+		lamp.ButtonArt, lamp.ButtonArtResolved = entry, true
+		lamp.ArtFrame = lobbyLampDark
+	}
 }
 
 // The lobby's status line: two rows of the label face between the settings
@@ -393,6 +430,7 @@ func (g *gameShell) openOnlineLobby(lobby onlineLobby, cat *content.Catalog, bas
 	ui.InstallSkirmishDynamicGadgets(window, slots)
 	buildOnlineLobbyWindow(window)
 	g.installRetailWindowButtonArt(window, asset.art)
+	g.bindOnlineReadyLamps(window)
 	g.installRetailListScrollbars(window, asset.art)
 	g.initializeRetailLabels(window)
 	panel := ui.NewPanel(window)
@@ -668,13 +706,12 @@ func (g *gameShell) refreshOnlineLobby() {
 	g.refreshOnlineChat()
 	p.SetText("MapName", r.baseReq.MapName)
 	p.SetActive(lobbyCopy, onlineClipboardAvailable())
-	ready := "Ready"
-	if r.ready {
-		ready = "Not ready"
-	}
-	p.SetText(lobbyReady, ready)
 	block := g.onlineLobbyBlock()
-	retailGreyGadget(p.Window, lobbyReady, !r.ready && (r.readyJob != nil || block != ""))
+	// The local seat's lamp greys while the seat cannot be readied, as the
+	// bottom button once did; the lamp is the lobby's only ready control.
+	if row := r.localRow(rows); row >= 0 {
+		retailGreyGadget(p.Window, lobbyLamp+strconv.Itoa(row), !r.ready && (r.readyJob != nil || block != ""))
+	}
 	retailGreyGadget(p.Window, "Start", !g.onlineCanStart())
 	g.setOnlineLobbyStatus(g.onlineLobbyStatus(block))
 }
@@ -725,8 +762,14 @@ func (g *gameShell) refreshOnlineHumanRow(row, seatIndex int, teams []uint8) {
 	p.SetActive("Metal"+suffix, true)
 	p.SetActive("Energy"+suffix, false)
 	p.SetText("Metal"+suffix, "")
-	g.setOnlineReadyLamp(suffix, seat.Ready)
+	// This seat's lamp follows its own readiness, not the relay's echo of it,
+	// so a press lights the lamp before the room reports the change.
 	own := uint8(seatIndex) == local
+	ready := seat.Ready
+	if own {
+		ready = r.ready
+	}
+	g.setOnlineReadyLamp(suffix, ready)
 	switch {
 	case own && r.lobbyEditable():
 		p.SetHelp("Side"+suffix, "Click to choose your side.")
@@ -749,17 +792,17 @@ func (g *gameShell) refreshOnlineHumanRow(row, seatIndex int, teams []uint8) {
 	}
 }
 
-// setOnlineReadyLamp lights one seat's row lamp: frame 0 of commongui.gaf's
-// BUSY entry is the dark lamp, frame 1 the lit one.
+// setOnlineReadyLamp lights one seat's row lamp: frames 0 and 1 of
+// commongui.gaf's BUTTONS0 entry are the dark and the lit lamp.
 func (g *gameShell) setOnlineReadyLamp(suffix string, ready bool) {
 	p := g.online.room.panel
 	i := p.Index(lobbyLamp + suffix)
 	if i < 0 || p.Window == nil {
 		return
 	}
-	frame := int32(0)
+	frame := int32(lobbyLampDark)
 	if ready {
-		frame = 1
+		frame = lobbyLampLit
 	}
 	p.Window.Gadgets[i].ArtFrame = frame
 }
@@ -1088,7 +1131,7 @@ func (g *gameShell) activateOnlineLobbyGadget(name string) bool {
 		g.activateOnlineChatLine()
 		return true
 	}
-	if r.readyJob == nil && r.ready && name != lobbyReady && name != lobbyCopy && name != "PrevMenu" && name != "Start" && !lobbyLampName(name) {
+	if r.readyJob == nil && r.ready && name != lobbyCopy && name != "PrevMenu" && name != "Start" && !lobbyLampName(name) {
 		// A ready seat changes nothing; the relay would clear every seat. Its
 		// own lamp is still a ready control, not a setting.
 		return true
@@ -1104,9 +1147,6 @@ func (g *gameShell) activateOnlineLobbyGadget(name string) bool {
 	}
 	set := r.settings
 	switch name {
-	case lobbyReady:
-		g.setOnlineReady(!r.ready)
-		return true
 	case lobbyCopy:
 		g.copyOnlineCode()
 		return true

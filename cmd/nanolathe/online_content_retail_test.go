@@ -134,7 +134,7 @@ func roomTwoInstalls(t *testing.T, hostRoot, guestRoot string, prepare ...func(h
 		return host, guest
 	}
 	for _, g := range shells {
-		g.activateGadget(lobbyReady)
+		g.activateGadget(localReadyLamp(g))
 	}
 	end := time.Now().Add(60 * time.Second)
 	for !host.online.room.state.Seats[0].Ready || !host.online.room.state.Seats[1].Ready {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -119,7 +120,7 @@ func TestOnlineLobbyColours(t *testing.T) {
 	}
 	// A ready seat changes nothing, with either button.
 	r.prepared = &onlinePrepared{key: r.key()}
-	g.activateGadget(lobbyReady)
+	g.activateGadget(localReadyLamp(g))
 	sent := len(fake.colors)
 	g.activateGadget("Color1")
 	g.activateOnlineColorBack(1)
@@ -145,14 +146,14 @@ func TestOnlineLobbyReadyClearingAndStartGating(t *testing.T) {
 	openTestLobby(t, g, fake, onlineTestCatalog())
 	r := &g.online.room
 	p := r.panel
-	if greyed(p, lobbyReady) || !greyed(p, "Start") || greyed(p, lobbyGameType) {
+	if greyed(p, localReadyLamp(g)) || !greyed(p, "Start") || greyed(p, lobbyGameType) {
 		t.Fatal("the host's new lobby offers the wrong controls")
 	}
 	// A battle prepared for this room is reported without composing again.
 	identity, rehearsal := [32]byte{1}, [32]byte{2}
 	r.prepared = &onlinePrepared{key: r.key(), identity: identity, rehearsal: rehearsal}
-	g.activateGadget(lobbyReady)
-	if len(fake.readies) != 1 || !fake.readies[0] || fake.identities[0] != identity || fake.digests[0] != rehearsal || !r.ready || lobbyText(g, lobbyReady) != "Not ready" {
+	g.activateGadget(localReadyLamp(g))
+	if len(fake.readies) != 1 || !fake.readies[0] || fake.identities[0] != identity || fake.digests[0] != rehearsal || !r.ready || readyLampFrame(g) != lobbyLampLit {
 		t.Fatalf("ready: %v %x %x", fake.readies, fake.identities, fake.digests)
 	}
 	// A ready seat changes nothing.
@@ -178,7 +179,7 @@ func TestOnlineLobbyReadyClearingAndStartGating(t *testing.T) {
 	fake.state.Seats[3].Present = true
 	fake.clearReady()
 	g.pollOnline()
-	if r.ready || !strings.Contains(lobbyText(g, lobbyStatus), "joined or left") || lobbyText(g, lobbyReady) != "Ready" {
+	if r.ready || !strings.Contains(lobbyText(g, lobbyStatus), "joined or left") || readyLampFrame(g) != lobbyLampDark {
 		t.Fatalf("join: ready %v, status %q", r.ready, lobbyText(g, lobbyStatus))
 	}
 	// Everyone on one team cannot start or ready.
@@ -186,13 +187,13 @@ func TestOnlineLobbyReadyClearingAndStartGating(t *testing.T) {
 		fake.state.Seats[i].Team = 2
 	}
 	g.pollOnline()
-	if !greyed(p, lobbyReady) || !strings.Contains(lobbyText(g, lobbyStatus), "Everyone is on one team") {
+	if !greyed(p, localReadyLamp(g)) || !strings.Contains(lobbyText(g, lobbyStatus), "Everyone is on one team") {
 		t.Fatalf("one team: %q", lobbyText(g, lobbyStatus))
 	}
 	fake.state.Seats[3].Team = 0
 	fake.state.Seats[4].Present = true
 	g.pollOnline()
-	if !greyed(p, lobbyReady) || !strings.Contains(lobbyText(g, lobbyStatus), "This map supports 4 players.") {
+	if !greyed(p, localReadyLamp(g)) || !strings.Contains(lobbyText(g, lobbyStatus), "This map supports 4 players.") {
 		t.Fatalf("capacity: %q", lobbyText(g, lobbyStatus))
 	}
 	r.settings.survival = true
@@ -232,7 +233,7 @@ func TestOnlineLobbyAdoptsTheHostsSettings(t *testing.T) {
 	if r.ready || r.baseReq.MapName != "Unknown Map" || lobbyText(g, "MapName") != "Unknown Map" {
 		t.Fatalf("adoption: ready %v map %q", r.ready, r.baseReq.MapName)
 	}
-	if !greyed(r.panel, lobbyReady) || lobbyText(g, lobbyStatus) != "The host chose Unknown Map, which you don't have." {
+	if !greyed(r.panel, localReadyLamp(g)) || lobbyText(g, lobbyStatus) != "The host chose Unknown Map, which you don't have." {
 		t.Fatalf("missing map: %q", lobbyText(g, lobbyStatus))
 	}
 	if r.prepared.key == r.key() {
@@ -359,34 +360,62 @@ func TestOnlineDefeatedSeatSeesItsResult(t *testing.T) {
 	}
 }
 
-// Ready is a SelectMap clone, but a press goes to the first gadget in index
-// order. Left on Select Map's own rect it opened the map picker instead of
-// readying the seat, so the button must sit clear of it and take the press.
-func TestOnlineLobbyReadyClearsSelectMap(t *testing.T) {
+// A press goes to the first gadget in index order, so the lamp must sit clear
+// of Select Map, Prev Menu and Start and take its own press.
+func TestOnlineLobbyLampClearsSelectMap(t *testing.T) {
 	useOnlineSessionSeams(t, 4)
 	g := onlineTestShell(t)
 	fake := newFakeOnlineLobby(0, 0, 1, 2)
 	openTestLobby(t, g, fake, onlineTestCatalog())
 	p := g.online.room.panel
 	w := p.Window
-	i := w.GadgetIndex(lobbyReady)
+	name := localReadyLamp(g)
+	i := w.GadgetIndex(name)
 	if i < 0 {
-		t.Fatal("the lobby has no Ready button")
+		t.Fatalf("the lobby has no lamp named %q", name)
 	}
 	r := w.Gadgets[i].Rect
-	for _, name := range []string{"SelectMap", "PrevMenu", "Start"} {
-		j := w.GadgetIndex(name)
+	for _, other := range []string{"SelectMap", "PrevMenu", "Start"} {
+		j := w.GadgetIndex(other)
 		if j < 0 {
 			continue
 		}
 		o := w.Gadgets[j].Rect
 		if r.X < o.X+o.W && o.X < r.X+r.W && r.Y < o.Y+o.H && o.Y < r.Y+r.H {
-			t.Fatalf("%s %v overlaps %s %v", lobbyReady, r, name, o)
+			t.Fatalf("%s %v overlaps %s %v", name, r, other, o)
 		}
 	}
 	if hit := p.PressTest(r.X+r.W/2, r.Y+r.H/2); hit != i {
-		t.Fatalf("a press on Ready hit gadget %d, want %d", hit, i)
+		t.Fatalf("a press on the lamp hit gadget %d, want %d", hit, i)
 	}
+}
+
+// localReadyLamp names this seat's ready lamp: the metal column of its row,
+// the lobby's only ready control.
+func localReadyLamp(g *gameShell) string {
+	r := &g.online.room
+	if r.lobby == nil {
+		return ""
+	}
+	if row := r.localRow(r.lobbyRows()); row >= 0 {
+		return lobbyLamp + strconv.Itoa(row)
+	}
+	return ""
+}
+
+// readyLampFrame is the frame of this seat's lamp: lobbyLampDark when the seat
+// is not ready, lobbyLampLit when it is.
+func readyLampFrame(g *gameShell) int32 {
+	name := localReadyLamp(g)
+	if name == "" {
+		return -1
+	}
+	p := g.online.room.panel
+	i := p.Index(name)
+	if i < 0 {
+		return -1
+	}
+	return p.Window.Gadgets[i].ArtFrame
 }
 
 // A mod's SELMAP.GUI is a full 640x480 window, so openMenu replaces the panel
@@ -415,7 +444,7 @@ func TestOnlineLobbyLeavesMapPickerWithTheLobby(t *testing.T) {
 }
 
 // The metal column is the retail battle room's readiness lamp: commongui.gaf's
-// BUSY entry on a button, sixteen pixels square, with no caption.
+// BUTTONS0 entry on a button, sixteen pixels square, with no caption.
 func TestOnlineLobbyMetalColumnIsTheReadyLamp(t *testing.T) {
 	w := onlineTestSkirmishWindow()
 	w.Gadgets = append(w.Gadgets,
@@ -428,7 +457,7 @@ func TestOnlineLobbyMetalColumnIsTheReadyLamp(t *testing.T) {
 		t.Fatal("the lamp is gone")
 	}
 	lamp := w.Gadgets[i]
-	if lamp.Kind != gui.KindButton || lamp.Art != lobbyLampArt || lamp.Text != "" || lamp.Rect.W != lobbyLampSize || lamp.Rect.H != lobbyLampSize {
+	if lamp.Kind != gui.KindButton || lamp.Art != lobbyLampArt || lamp.Text != "" || lamp.ArtFrame != lobbyLampDark || lamp.Rect.W != lobbyLampSize || lamp.Rect.H != lobbyLampSize {
 		t.Fatalf("lamp %+v", lamp)
 	}
 }
