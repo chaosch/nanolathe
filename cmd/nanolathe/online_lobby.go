@@ -1270,7 +1270,7 @@ func (g *gameShell) onlineLobbyStatus(block string) string {
 	case r.state.Mismatch && len(r.content.different) > 0:
 		return roomDifferentText(r.content.different) + " That is why your games compute differently."
 	case r.state.Mismatch:
-		return onlineMismatchText
+		return g.onlineDiffersText()
 	case r.readyErr != nil:
 		return "The check of your game failed: " + onlineRefusalText(r.readyErr)
 	case r.readyJob != nil:
