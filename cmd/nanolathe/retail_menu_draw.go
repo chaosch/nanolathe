@@ -274,6 +274,15 @@ func (g *gameShell) drawRetailTextState(c *client.Client, p *ui.Panel, index int
 		return
 	}
 	text := retailGadgetText(p, index, gad)
+	// A label reaches the screen as the authored English key: the help line,
+	// the row captions and the status text are all one-line labels, and this
+	// painter never consulted the catalogue for them. Translate here, at the
+	// single text pump, rather than at each SetText site. A string that has no
+	// entry — a player name, a map name, an already translated run — comes
+	// back unchanged, so a second pass is harmless.
+	if gad.Kind == gui.KindLabel {
+		text = i18n.T(text)
+	}
 	if gad.Kind == gui.KindLabel && p.Window != nil && index > 0 && index < len(p.Window.Gadgets) {
 		oldX := gad.Rect.X
 		g.resolveRetailLabel(p.Window, index, text)
