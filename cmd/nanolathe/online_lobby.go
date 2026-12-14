@@ -989,11 +989,10 @@ func (g *gameShell) refreshOnlineHumanRow(row, seatIndex int, teams []uint8) {
 		p.SetHelp("Allies"+suffix, "This player's team.")
 	}
 	p.SetHelp("Player"+suffix, onlinePlayerHelp(name, seatIndex == 0, own))
-	if own {
-		p.SetHelp(lobbyLamp+suffix, "Click your lamp to ready the seat; click it again to clear.")
-	} else {
-		p.SetHelp(lobbyLamp+suffix, "This player's ready lamp.")
-	}
+	// The lamp carries no help of its own: the room's refusals are what the
+	// status line has to say, and a caption here would overwrite them whenever
+	// the pointer rests on the lamp.
+	p.SetHelp(lobbyLamp+suffix, "")
 }
 
 // setOnlineReadyLamp lights one seat's row lamp: frames 0 and 1 of
