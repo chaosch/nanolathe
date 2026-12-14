@@ -6539,9 +6539,12 @@ sides' names in index order.
   commongui.gaf's BUTTONS0 entry, frames 0 and 1 for the dark and lit lamp,
   the lobby's only ready control — a press on the local seat's lamp readies
   or clears it, and the lamp greys while the seat cannot be readied;
-  Start for the host, enabled when everyone present is ready, the digests
-  agree and the player count fits the map or Survival's limit; Leave. Ready
-  composes, prepares and rehearses off the game goroutine before reporting.
+  Start for the host as the lounge door, anims/lounge2.gaf's battlestart,
+  closed on its first frame without a caption until the room can start and
+  opened once with servsml6, captioned on its last frame, enabled when
+  everyone present is ready, the digests agree and the player count fits the
+  map or Survival's limit; Leave. Ready composes, prepares and rehearses
+  off the game goroutine before reporting.
 - **Colours**: the lobby shows the colour the relay gave each arrival, the
   lowest free one. A left click on the player's own colour steps it one on
   and a right click one back, skipping every colour another present player

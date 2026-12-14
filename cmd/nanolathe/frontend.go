@@ -84,8 +84,11 @@ type menuAssets struct {
 	// asset-inspection tests can still inspect a partially built value. The
 	// frontend constructor always checks it before installing a panel [07 §5
 	// "Frontend asset failure boundaries"].
-	err               error
-	common            *formats.GAF
+	err    error
+	common *formats.GAF
+	// lounge carries the lobby's own animation art: anims/lounge2.gaf, whose
+	// battlestart is the Start door.
+	lounge            *formats.GAF
 	logos             *formats.GAF
 	font              *formats.FNT
 	gafFont           *formats.GAF
@@ -814,6 +817,11 @@ func loadMenuAssets(cs *contentSet) *menuAssets {
 	}
 	if g, err := formats.LoadGAFFile(cs.fs, presentationResource(cs.presentation.TeamLogos, "textures/logos.gaf")); err == nil {
 		a.logos = g
+	}
+	// The lobby's Start door. A missing file leaves Start as the skirmish
+	// control rather than failing the front end.
+	if g, err := formats.LoadGAFFile(cs.fs, "anims/lounge2.gaf"); err == nil {
+		a.lounge = g
 	}
 	// The frontend installs hattfont12 as primary GAF font slot 0 and
 	// hattfont11 as secondary slot 1. Generic frontend controls prefer the

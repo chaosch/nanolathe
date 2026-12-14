@@ -5,7 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
@@ -387,6 +389,72 @@ func TestOnlineLobbyLampClearsSelectMap(t *testing.T) {
 	}
 	if hit := p.PressTest(r.X+r.W/2, r.Y+r.H/2); hit != i {
 		t.Fatalf("a press on the lamp hit gadget %d, want %d", hit, i)
+	}
+}
+
+// onlineLoungeArt is the lobby's door art for tests: battlestart, nine frames.
+func onlineLoungeArt() *formats.GAF {
+	frames := make([]formats.GAFFrameRef, lobbyStartLastFrame+1)
+	for i := range frames {
+		frames[i].Frame = &formats.GAFFrame{Width: 1, Height: 1, Compressed: 1, Pixels: []byte{byte(i + 1)}, Transparent: []bool{false}}
+	}
+	return &formats.GAF{Entries: []formats.GAFEntry{{Name: lobbyStartArt, Frames: frames}}}
+}
+
+// Start is the lounge door: closed on its first frame with no caption while
+// the room cannot start, opened a frame at a time once it can with the caption
+// on the last frame, and shut again when a seat stops being ready.
+func TestOnlineLobbyStartDoorOpensWhenTheRoomCanStart(t *testing.T) {
+	useOnlineSessionSeams(t, 4)
+	g := onlineTestShell(t)
+	g.assets.lounge = onlineLoungeArt()
+	fake := newFakeOnlineLobby(0, 0, 1, 2)
+	openTestLobby(t, g, fake, onlineTestCatalog())
+	r := &g.online.room
+	p := r.panel
+	i := p.Index("Start")
+	if i < 0 {
+		t.Fatal("the lobby has no Start control")
+	}
+	door := func() gui.Gadget { return p.Window.Gadgets[i] }
+	// The authored door is a whole panel, so its frames are stretched across the
+	// gadget's own rectangle rather than stamped at their authored size.
+	if art := door().ButtonArt; art == nil || len(art.Frames) != lobbyStartLastFrame+1 {
+		t.Fatalf("the door has no stretched frames")
+	} else if f := art.Frames[0].Frame; f == nil || int(f.Width) != int(door().Rect.W) || int(f.Height) != int(door().Rect.H) {
+		t.Fatalf("the door frame is %vx%v, want %dx%d", f.Width, f.Height, door().Rect.W, door().Rect.H)
+	}
+	if door().Art != lobbyStartArt || door().ArtFrame != 0 || p.TextOf("Start") != "" {
+		t.Fatalf("the closed door: art %q frame %d caption %q", door().Art, door().ArtFrame, p.TextOf("Start"))
+	}
+	// Nothing is ready, so the door stays shut on its first frame.
+	g.stepOnlineStartShutter()
+	if door().ArtFrame != 0 || p.TextOf("Start") != "" {
+		t.Fatalf("a room that cannot start: frame %d caption %q", door().ArtFrame, p.TextOf("Start"))
+	}
+	for _, seat := range r.presentSeats() {
+		fake.state.Seats[seat].Ready = true
+	}
+	g.pollOnline()
+	if !g.onlineCanStart() {
+		t.Skipf("the fake room cannot start: %q", g.onlineLobbyBlock())
+	}
+	if !r.shutter.playing || p.TextOf("Start") != "" {
+		t.Fatalf("the door did not start opening: %+v", r.shutter)
+	}
+	for n := 0; n < lobbyStartLastFrame; n++ {
+		r.shutter.next = time.Now().Add(-time.Second)
+		g.stepOnlineStartShutter()
+	}
+	if r.shutter.playing || door().ArtFrame != lobbyStartLastFrame || p.TextOf("Start") != "Start" {
+		t.Fatalf("the open door: %+v frame %d caption %q", r.shutter, door().ArtFrame, p.TextOf("Start"))
+	}
+	// A seat that stops being ready shuts it again.
+	fake.state.Seats[r.presentSeats()[0]].Ready = false
+	g.pollOnline()
+	g.stepOnlineStartShutter()
+	if r.shutter.playing || door().ArtFrame != 0 || p.TextOf("Start") != "" {
+		t.Fatalf("the door did not shut: %+v frame %d caption %q", r.shutter, door().ArtFrame, p.TextOf("Start"))
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/ai"
@@ -57,6 +58,15 @@ const (
 	lobbyLampDark = 0
 	lobbyLampLit  = 1
 	lobbyLampSize = 16
+	// lobbyStartArt is Start's shutter: anims/lounge2.gaf's battlestart, nine
+	// frames that roll apart from either side, as the lounge door does. The
+	// room's startability plays it once and shows the caption on its last
+	// frame; a room that cannot start keeps the closed first frame and no
+	// caption at all.
+	lobbyStartArt       = "battlestart"
+	lobbyStartLastFrame = 8
+	lobbyStartFrameStep = 70 * time.Millisecond
+	lobbyStartCue       = "servsml6"
 )
 
 // onlineAddComputerCaption is the host's Add computer row: the name button of
@@ -112,6 +122,16 @@ type onlineRoomState struct {
 	readyErr error
 
 	chat onlineLobbyChat
+	// shutter drives Start's door: closed until the room can start.
+	shutter onlineStartShutter
+}
+
+// onlineStartShutter is Start's door animation: the frame shown, whether it is
+// still opening, and when the next frame is due.
+type onlineStartShutter struct {
+	frame   int32
+	playing bool
+	next    time.Time
 }
 
 // onlineRoomKey is what the final configuration depends on: the base
@@ -331,6 +351,10 @@ func buildOnlineLobbyWindow(window *gui.Window) {
 	if i := index("PrevMenu"); i >= 0 {
 		window.Gadgets[i].Text, window.Gadgets[i].Labels = "Leave", nil
 	}
+	// Start's caption arrives with its door's last frame (bindOnlineStartShutter).
+	if i := index("Start"); i >= 0 {
+		window.Gadgets[i].Text, window.Gadgets[i].Labels = "", nil
+	}
 	// The status line takes two rows, and stops short of the right column,
 	// so a longer reason or help reads whole.
 	if i := index(lobbyStatus); i >= 0 {
@@ -338,6 +362,119 @@ func buildOnlineLobbyWindow(window *gui.Window) {
 		r.Y, r.W, r.H = onlineStatusY, onlineStatusW, onlineStatusH
 	}
 	buildOnlineChatLine(window)
+}
+
+// bindOnlineStartShutter pins Start to the lounge door, anims/lounge2.gaf's
+// battlestart: the ordinary lookup searches the skirmish window's own GAF
+// first, which is what carries the setup screen's Start art. A room without
+// the file keeps the skirmish control, caption and all.
+func (g *gameShell) bindOnlineStartShutter(window *gui.Window) {
+	if g == nil || g.assets == nil || g.assets.lounge == nil || window == nil {
+		return
+	}
+	entry, ok := g.assets.lounge.Find(lobbyStartArt)
+	if !ok || len(entry.Frames) == 0 {
+		return
+	}
+	i := window.GadgetIndex("Start")
+	if i < 0 {
+		return
+	}
+	start := &window.Gadgets[i]
+	start.Art = lobbyStartArt
+	start.ButtonArt, start.ButtonArtResolved = scaleGAFFrames(entry, int(start.Rect.W), int(start.Rect.H)), true
+	start.ArtFrame = 0
+	start.Text, start.Labels = "", nil
+}
+
+// scaleGAFFrames stretches a door's frames across w x h so the lounge door fills
+// its Start gadget: the authored frames are the whole door panel, and the GUI
+// button stamps a frame at the gadget origin without scaling it.
+func scaleGAFFrames(entry *formats.GAFEntry, w, h int) *formats.GAFEntry {
+	if entry == nil || w <= 0 || h <= 0 {
+		return entry
+	}
+	out := *entry
+	out.Frames = make([]formats.GAFFrameRef, len(entry.Frames))
+	for i, ref := range entry.Frames {
+		out.Frames[i] = formats.GAFFrameRef{Offset: ref.Offset, Value: ref.Value, Frame: scaleGAFFrame(ref.Frame, w, h)}
+	}
+	out.FrameCount = uint16(len(out.Frames))
+	return &out
+}
+
+// scaleGAFFrame stretches one indexed frame across w x h by nearest neighbour:
+// no aspect is kept, the door takes the gadget's own proportions. The palette
+// indices and the colour-key mask are kept, and the frame is raw so the 1:1
+// blitter stamps it over the gadget's rectangle.
+func scaleGAFFrame(f *formats.GAFFrame, w, h int) *formats.GAFFrame {
+	if f == nil || f.Width == 0 || f.Height == 0 {
+		return f
+	}
+	sw, sh := int(f.Width), int(f.Height)
+	pixels := make([]byte, w*h)
+	transparent := make([]bool, w*h)
+	for y := 0; y < h; y++ {
+		sy := y * sh / h
+		for x := 0; x < w; x++ {
+			src, dst := sy*sw+x*sw/w, y*w+x
+			if src < len(f.Pixels) {
+				pixels[dst] = f.Pixels[src]
+			}
+			if src < len(f.Transparent) {
+				transparent[dst] = f.Transparent[src]
+			}
+		}
+	}
+	return &formats.GAFFrame{Width: uint16(w), Height: uint16(h), ColorKey: f.ColorKey, Compressed: 0, Pixels: pixels, Transparent: transparent}
+}
+
+// stepOnlineStartShutter advances Start's door: the frame the room first can
+// start, it opens one frame per step with its cue, and the caption joins its
+// last frame. A room that cannot start is closed on the first frame with no
+// caption, so a door that has opened shuts again.
+func (g *gameShell) stepOnlineStartShutter() {
+	if g.online == nil {
+		return
+	}
+	r := &g.online.room
+	p := r.panel
+	if p == nil || p.Window == nil {
+		return
+	}
+	i := p.Index("Start")
+	if i < 0 {
+		return
+	}
+	gad := &p.Window.Gadgets[i]
+	if gad.Art != lobbyStartArt {
+		return
+	}
+	if !g.onlineCanStart() {
+		if r.shutter.frame != 0 || r.shutter.playing || p.TextOf("Start") != "" {
+			r.shutter = onlineStartShutter{}
+			gad.ArtFrame = 0
+			p.SetText("Start", "")
+		}
+		return
+	}
+	now := time.Now()
+	switch {
+	case !r.shutter.playing && r.shutter.frame == lobbyStartLastFrame:
+		return
+	case !r.shutter.playing && r.shutter.next.IsZero():
+		// The room can start for the first time: open the door once.
+		r.shutter.playing, r.shutter.next = true, now.Add(lobbyStartFrameStep)
+		g.playMenuCue(lobbyStartCue)
+	case r.shutter.playing && !now.Before(r.shutter.next):
+		r.shutter.frame++
+		r.shutter.next = now.Add(lobbyStartFrameStep)
+		if r.shutter.frame >= lobbyStartLastFrame {
+			r.shutter.frame, r.shutter.playing = lobbyStartLastFrame, false
+			p.SetText("Start", "Start")
+		}
+		gad.ArtFrame = r.shutter.frame
+	}
 }
 
 // bindOnlineReadyLamps pins each row's lamp to the battle room's art:
@@ -431,6 +568,7 @@ func (g *gameShell) openOnlineLobby(lobby onlineLobby, cat *content.Catalog, bas
 	buildOnlineLobbyWindow(window)
 	g.installRetailWindowButtonArt(window, asset.art)
 	g.bindOnlineReadyLamps(window)
+	g.bindOnlineStartShutter(window)
 	g.installRetailListScrollbars(window, asset.art)
 	g.initializeRetailLabels(window)
 	panel := ui.NewPanel(window)
@@ -590,6 +728,8 @@ func (g *gameShell) pollOnlineLobby() {
 	if changed {
 		g.refreshOnlineLobby()
 	}
+	// The door follows the clock, not the room's state changes.
+	g.stepOnlineStartShutter()
 }
 
 // onlineReadyClearedReason says why the relay cleared every seat's ready.
