@@ -246,6 +246,108 @@ func (g *gameShell) postOnlineReadyCheck(p *onlinePrepared) {
 	}
 }
 
+// onlineReadyCheckParts names the four digests a report carries, in its order,
+// so a mismatch can say which one differs instead of only that one does.
+var onlineReadyCheckParts = [4]string{"content", "mod", "map, rules or settings", "the test run (different builds)"}
+
+// onlineReadyCheckReportOf reads a chat line's "<name> #xxxx xxxx xxxx xxxx"
+// back into the four digests it carried. A line that is not a report reads
+// false, and so does one whose tail is not four hex words.
+func onlineReadyCheckReportOf(line string) ([4][2]byte, bool) {
+	var out [4][2]byte
+	i := strings.LastIndexByte(line, '#')
+	if i < 0 {
+		return out, false
+	}
+	fields := strings.Split(line[i+1:], " ")
+	if len(fields) != 4 {
+		return out, false
+	}
+	for n, f := range fields {
+		if len(f) != 4 {
+			return out, false
+		}
+		v, err := strconv.ParseUint(f, 16, 16)
+		if err != nil {
+			return out, false
+		}
+		out[n] = [2]byte{byte(v >> 8), byte(v)}
+	}
+	return out, true
+}
+
+// onlineReadyCheckReportLine reads a chat line the way a player reads it: the
+// name in its angle brackets and the four digests after its "#". A line that
+// is not a report reads false.
+func onlineReadyCheckReportLine(line string) (string, [4][2]byte, bool) {
+	d, ok := onlineReadyCheckReportOf(line)
+	if !ok {
+		return "", d, false
+	}
+	i := strings.LastIndexByte(line, '#')
+	name := strings.TrimSpace(line[:i])
+	name = strings.TrimSuffix(strings.TrimPrefix(name, "<"), ">")
+	return name, d, true
+}
+
+// onlineDiffersText says which seats' reports differ from this seat's and in
+// which fields, reading the chat's "<name> #xxxx ..." lines: one entry per
+// reporting seat, naming every field on which it differs, so a room of more
+// than two says which player to compare with rather than only that the room
+// disagrees (DESIGN_MULTIPLAYER §16.7). When no other report is there to
+// compare against, or the two bytes shown agree, it falls back to the general
+// line.
+func (g *gameShell) onlineDiffersText() string {
+	r := &g.online.room
+	p := r.prepared
+	if p == nil {
+		return onlineMismatchText
+	}
+	mine := onlineReadyCheckDigests(p)
+	// One entry per reporting seat, in the order their lines first appear.
+	// This seat's own reports equal mine and are skipped, and a seat that
+	// reports no line is simply not compared.
+	type seatDiff struct {
+		name   string
+		fields []string
+		seen   [4]bool
+	}
+	var diffs []*seatDiff
+	byName := map[string]*seatDiff{}
+	for _, line := range r.chat.lines {
+		name, d, ok := onlineReadyCheckReportLine(line)
+		if !ok || d == mine {
+			continue
+		}
+		if name == "" {
+			name = "another player"
+		}
+		diff := byName[name]
+		if diff == nil {
+			diff = &seatDiff{name: name}
+			byName[name] = diff
+			diffs = append(diffs, diff)
+		}
+		for n := range mine {
+			if mine[n] != d[n] && !diff.seen[n] {
+				diff.seen[n] = true
+				diff.fields = append(diff.fields, onlineReadyCheckParts[n])
+			}
+		}
+	}
+	if len(diffs) == 0 {
+		return onlineMismatchText
+	}
+	if len(diffs) == 1 {
+		return "Games differ from " + diffs[0].name + ": " + strings.Join(diffs[0].fields, ", ") + "."
+	}
+	var parts []string
+	for _, diff := range diffs {
+		parts = append(parts, diff.name+" ("+strings.Join(diff.fields, ", ")+")")
+	}
+	return "Games differ: " + strings.Join(parts, "; ") + "."
+}
+
 // sendOnlineChat sends the typed line to every other present seat that
 // carries chat and shows it as this player's. An empty line just closes. A
 // line the relay or this client refuses is not shown as sent: the message
