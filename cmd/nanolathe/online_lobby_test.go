@@ -401,6 +401,27 @@ func onlineLoungeArt() *formats.GAF {
 	return &formats.GAF{Entries: []formats.GAFEntry{{Name: lobbyStartArt, Frames: frames}}}
 }
 
+// The panel's transparent margin is cropped before the stretch, so the door
+// sits tight against both edges of its gadget instead of off centre.
+func TestScaleGAFFramesCropsThePanelMargin(t *testing.T) {
+	f := &formats.GAFFrame{
+		Width: 4, Height: 2,
+		Pixels:      []byte{0, 0, 0, 0, 0, 1, 1, 0},
+		Transparent: []bool{true, true, true, true, true, false, false, true},
+	}
+	entry := &formats.GAFEntry{Name: "door", Frames: []formats.GAFFrameRef{{Frame: f}}}
+	out := scaleGAFFrames(entry, 2, 2)
+	got := out.Frames[0].Frame
+	if got.Width != 2 || got.Height != 2 {
+		t.Fatalf("stretched to %dx%d, want 2x2", got.Width, got.Height)
+	}
+	for i := range got.Transparent {
+		if got.Transparent[i] {
+			t.Fatalf("pixel %d is still transparent: the margin was not cropped", i)
+		}
+	}
+}
+
 // Start is the lounge door: closed on its first frame with no caption while
 // the room cannot start, opened a frame at a time once it can with the caption
 // on the last frame, and shut again when a seat stops being ready.

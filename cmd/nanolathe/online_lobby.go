@@ -387,41 +387,93 @@ func (g *gameShell) bindOnlineStartShutter(window *gui.Window) {
 	start.Text, start.Labels = "", nil
 }
 
-// scaleGAFFrames stretches a door's frames across w x h so the lounge door fills
-// its Start gadget: the authored frames are the whole door panel, and the GUI
-// button stamps a frame at the gadget origin without scaling it.
+// scaleGAFFrames stretches a door's frames across w x h, cropping the panel's
+// transparent margin first: the authored frames are the whole door panel and
+// carry empty columns, so stretching them whole leaves the door off centre in
+// its gadget. The margin is shared by every frame, so the door does not shift
+// from one frame to the next.
 func scaleGAFFrames(entry *formats.GAFEntry, w, h int) *formats.GAFEntry {
 	if entry == nil || w <= 0 || h <= 0 {
+		return entry
+	}
+	box, ok := gafOpaqueBounds(entry)
+	if !ok {
 		return entry
 	}
 	out := *entry
 	out.Frames = make([]formats.GAFFrameRef, len(entry.Frames))
 	for i, ref := range entry.Frames {
-		out.Frames[i] = formats.GAFFrameRef{Offset: ref.Offset, Value: ref.Value, Frame: scaleGAFFrame(ref.Frame, w, h)}
+		out.Frames[i] = formats.GAFFrameRef{Offset: ref.Offset, Value: ref.Value, Frame: scaleGAFFrame(ref.Frame, box, w, h)}
 	}
 	out.FrameCount = uint16(len(out.Frames))
 	return &out
 }
 
-// scaleGAFFrame stretches one indexed frame across w x h by nearest neighbour:
-// no aspect is kept, the door takes the gadget's own proportions. The palette
-// indices and the colour-key mask are kept, and the frame is raw so the 1:1
-// blitter stamps it over the gadget's rectangle.
-func scaleGAFFrame(f *formats.GAFFrame, w, h int) *formats.GAFFrame {
+// gafBounds is the rectangle the frames' opaque pixels share, its far edge
+// exclusive.
+type gafBounds struct{ x0, y0, x1, y1 int }
+
+// gafOpaqueBounds is the union of the frames' opaque pixels: the door panel
+// inside its transparent margin.
+func gafOpaqueBounds(entry *formats.GAFEntry) (gafBounds, bool) {
+	box := gafBounds{x0: -1, y0: -1}
+	for _, ref := range entry.Frames {
+		f := ref.Frame
+		if f == nil {
+			continue
+		}
+		sw, sh := int(f.Width), int(f.Height)
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				i := y*sw + x
+				if i >= len(f.Pixels) || i < len(f.Transparent) && f.Transparent[i] {
+					continue
+				}
+				if box.x0 < 0 || x < box.x0 {
+					box.x0 = x
+				}
+				if x > box.x1 {
+					box.x1 = x
+				}
+				if box.y0 < 0 || y < box.y0 {
+					box.y0 = y
+				}
+				if y > box.y1 {
+					box.y1 = y
+				}
+			}
+		}
+	}
+	if box.x0 < 0 {
+		return gafBounds{}, false
+	}
+	box.x1, box.y1 = box.x1+1, box.y1+1
+	return box, true
+}
+
+// scaleGAFFrame stretches box of one indexed frame across w x h by nearest
+// neighbour: no aspect is kept, the door takes the gadget's own proportions.
+// The palette indices and the colour-key mask are kept, and the frame is raw
+// so the 1:1 blitter stamps it over the gadget's rectangle.
+func scaleGAFFrame(f *formats.GAFFrame, box gafBounds, w, h int) *formats.GAFFrame {
 	if f == nil || f.Width == 0 || f.Height == 0 {
 		return f
 	}
-	sw, sh := int(f.Width), int(f.Height)
+	bw, bh := box.x1-box.x0, box.y1-box.y0
+	if bw <= 0 || bh <= 0 {
+		return f
+	}
+	sw := int(f.Width)
 	pixels := make([]byte, w*h)
 	transparent := make([]bool, w*h)
 	for y := 0; y < h; y++ {
-		sy := y * sh / h
+		sy := box.y0 + y*bh/h
 		for x := 0; x < w; x++ {
-			src, dst := sy*sw+x*sw/w, y*w+x
-			if src < len(f.Pixels) {
+			src, dst := sy*sw+box.x0+x*bw/w, y*w+x
+			if src >= 0 && src < len(f.Pixels) {
 				pixels[dst] = f.Pixels[src]
 			}
-			if src < len(f.Transparent) {
+			if src >= 0 && src < len(f.Transparent) {
 				transparent[dst] = f.Transparent[src]
 			}
 		}
