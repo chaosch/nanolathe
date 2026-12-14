@@ -149,7 +149,9 @@ func (g *gameShell) pollOnlineChat() bool {
 	r := &g.online.room
 	lines := r.lobby.DrainChat(nil)
 	for _, line := range lines {
-		r.chat.add("<" + r.seatDisplayName(int(line.Seat)) + "> " + line.Text)
+		name := r.seatDisplayName(int(line.Seat))
+		r.chat.add("<" + name + "> " + line.Text)
+		g.noteOnlineReadyReport(name, line.Text)
 	}
 	return len(lines) != 0
 }
@@ -244,6 +246,72 @@ func (g *gameShell) postOnlineReadyCheck(p *onlinePrepared) {
 	}
 	if err := r.lobby.SendChat(recipients, line); err != nil {
 		r.chat.add("Not sent: " + onlineRefusalText(err))
+	}
+	// Reports that arrived before this seat readied are answered now: the host
+	// answers, and it may ready last. Each answer is said once (postOnlineReadyDiff).
+	if r.isHost() {
+		for _, l := range append([]string(nil), r.chat.lines...) {
+			if name, _, ok := onlineReadyCheckReportLine(l); ok {
+				g.noteOnlineReadyReport(name, l)
+			}
+		}
+	}
+}
+
+// onlineDiffFields names the fields on which d differs from mine, in the
+// report's own order.
+func onlineDiffFields(mine, d [4][2]byte) []string {
+	var fields []string
+	for n := range mine {
+		if mine[n] != d[n] {
+			fields = append(fields, onlineReadyCheckParts[n])
+		}
+	}
+	return fields
+}
+
+// noteOnlineReadyReport compares another seat's report with this seat's the
+// moment it arrives and answers it in the chat as the host: one voice tells
+// the room who disagrees and where, instead of every seat speaking for itself.
+// A seat that readies before the host has nothing to answer until the host
+// readies, which then answers the reports already in the chat.
+func (g *gameShell) noteOnlineReadyReport(name, text string) {
+	r := &g.online.room
+	if !r.isHost() {
+		return
+	}
+	p := r.prepared
+	if p == nil {
+		return
+	}
+	d, ok := onlineReadyCheckReportOf(text)
+	if !ok {
+		return
+	}
+	fields := onlineDiffFields(onlineReadyCheckDigests(p), d)
+	if len(fields) == 0 {
+		return
+	}
+	if name == "" {
+		name = "another player"
+	}
+	g.postOnlineReadyDiff(name, fields)
+}
+
+// postOnlineReadyDiff says in the chat, as this seat, that its game differs
+// from name's in fields. A line the chat already shows is not said again.
+func (g *gameShell) postOnlineReadyDiff(name string, fields []string) {
+	r := &g.online.room
+	line := "my game differs from " + name + " in " + strings.Join(fields, ", ") + "."
+	shown := "<" + r.seatDisplayName(int(r.lobby.Seat())) + "> " + line
+	for _, l := range r.chat.lines {
+		if l == shown {
+			return
+		}
+	}
+	r.chat.add(shown)
+	if recipients := r.chatRecipients(); recipients != 0 {
+		_ = r.lobby.SendChat(recipients, line)
 	}
 }
 
