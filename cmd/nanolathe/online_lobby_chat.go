@@ -12,6 +12,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/internal/client"
@@ -201,6 +202,48 @@ func (g *gameShell) closeOnlineChat(drop bool) {
 	}
 	r.chat.editing = false
 	p.Window.Header.EscDefault = "PrevMenu"
+}
+
+// onlineReadyCheckLine is the lobby chat's report of a seat's Ready check:
+// two leading bytes each of content, mod, identity and rehearsal, in that
+// order, so two players can compare them at a glance when the Start door
+// stays shut. It is short enough to share the 214-pixel message area's line
+// with a player's name.
+const onlineReadyCheckLine = "#%x %x %x %x"
+
+// onlineReadyCheckDigests is the line's four digests in its fixed order.
+func onlineReadyCheckDigests(p *onlinePrepared) [4][2]byte {
+	var out [4][2]byte
+	out[0] = [2]byte{p.parts.Content[0], p.parts.Content[1]}
+	out[1] = [2]byte{p.parts.Mod.Archive[0], p.parts.Mod.Archive[1]}
+	out[2] = [2]byte{p.identity[0], p.identity[1]}
+	out[3] = [2]byte{p.rehearsal[0], p.rehearsal[1]}
+	return out
+}
+
+// postOnlineReadyCheck puts this seat's check in the lobby chat: the player's
+// own area always shows it, even alone, and the other seats that carry chat
+// receive it. The digests are a diagnostic, not a step of readiness, and a
+// refused line never changes whether Ready succeeded.
+func (g *gameShell) postOnlineReadyCheck(p *onlinePrepared) {
+	r := &g.online.room
+	if p == nil || r.lobby == nil {
+		return
+	}
+	d := onlineReadyCheckDigests(p)
+	line := fmt.Sprintf(onlineReadyCheckLine, d[0], d[1], d[2], d[3])
+	// The same "<name> text" form as a typed line, so the room reads it as
+	// the player's own report rather than a notice from the lobby. The
+	// player's own area always shows it, even alone, because it is the
+	// check's result first and a message second.
+	r.chat.add("<" + r.seatDisplayName(int(r.lobby.Seat())) + "> " + line)
+	recipients := r.chatRecipients()
+	if recipients == 0 {
+		return
+	}
+	if err := r.lobby.SendChat(recipients, line); err != nil {
+		r.chat.add("Not sent: " + onlineRefusalText(err))
+	}
 }
 
 // sendOnlineChat sends the typed line to every other present seat that

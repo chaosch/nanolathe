@@ -556,6 +556,9 @@ func (j *onlineReadyJob) abandon() {
 type onlineReadyResult struct {
 	prepared *onlinePrepared
 	err      error
+	// version is the room's configuration version the check composed from.
+	// A check that finishes after the host changed it is stale (§16.6.1).
+	version uint32
 }
 
 // setOnlineReady reports this seat ready, composing, preparing and
@@ -592,13 +595,14 @@ func (g *gameShell) setOnlineReady(ready bool) {
 		return
 	}
 	key, base, settings, cat, cs, opts, plan := r.key(), r.base, r.settings, r.cat, g.cs, g.opts, r.content
+	version := r.state.ConfigVersion
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &onlineReadyJob{cancel: cancel, done: make(chan onlineReadyResult, 1)}
 	r.readyJob = job
 	onlineWork.Add(1)
 	go func() {
 		defer onlineWork.Done()
-		job.done <- composeOnlineReady(ctx, cs, cat, opts, base, settings, seats, slot, key, plan)
+		job.done <- composeOnlineReady(ctx, cs, cat, opts, base, settings, seats, slot, key, version, plan)
 	}()
 	g.refreshOnlineLobby()
 }
@@ -609,7 +613,7 @@ func (g *gameShell) setOnlineReady(ready bool) {
 // (§16.6, §16.7). A room that names its content composes the battle's
 // simulation from plan's mount of it (§16.8), which the prepared battle then
 // owns.
-func composeOnlineReady(ctx context.Context, cs *contentSet, cat *content.Catalog, opts Options, base session.EffectiveMatchConfig, settings onlineSettings, seats []session.OnlineSeat, slot uint8, key onlineRoomKey, plan roomContentPlan) onlineReadyResult {
+func composeOnlineReady(ctx context.Context, cs *contentSet, cat *content.Catalog, opts Options, base session.EffectiveMatchConfig, settings onlineSettings, seats []session.OnlineSeat, slot uint8, key onlineRoomKey, version uint32, plan roomContentPlan) onlineReadyResult {
 	frozen := onlineFrozenOf(cs, base.Request())
 	simFS, roomFS := cs.fs, io.Closer(nil)
 	fail := func(err error) onlineReadyResult {
@@ -652,7 +656,7 @@ func composeOnlineReady(ctx context.Context, cs *contentSet, cat *content.Catalo
 	// Optional load-time art, prepared here as the loading screen's goroutine
 	// prepares it (DESIGN_GPU_RENDERER §14.4).
 	detail := detailArtFor(opts, cs, sess.World, nil)
-	return onlineReadyResult{prepared: &onlinePrepared{sess: sess, inputs: inputs, config: config, detail: detail, slot: slot, key: key,
+	return onlineReadyResult{version: version, prepared: &onlinePrepared{sess: sess, inputs: inputs, config: config, detail: detail, slot: slot, key: key,
 		identity: onlineIdentityDigest(identity), rehearsal: rehearsal, parts: identity, roomFS: roomFS}}
 }
 
@@ -667,6 +671,11 @@ func (g *gameShell) finishOnlineReady(result onlineReadyResult) {
 		}
 		fmt.Fprintf(os.Stderr, "nanolathe: online ready: %v\n", result.err)
 		r.readyErr = result.err
+	case result.version != r.state.ConfigVersion:
+		// The host changed the settings after this check started: what it
+		// composed is the old game, and reporting it would mismatch the room.
+		result.prepared.close()
+		r.notice = "The host changed the game while it was being checked. Choose Ready again."
 	case result.prepared.key != r.key():
 		result.prepared.close()
 		r.notice = "The game changed while it was being checked. Choose Ready again."
@@ -688,6 +697,7 @@ func (g *gameShell) reportOnlineReady(p *onlinePrepared) {
 		return
 	}
 	r.ready, r.notice = true, ""
+	g.postOnlineReadyCheck(p)
 	g.refreshOnlineLobby()
 }
 
