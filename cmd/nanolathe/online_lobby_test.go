@@ -358,3 +358,101 @@ func TestOnlineDefeatedSeatSeesItsResult(t *testing.T) {
 		t.Fatal("a failed transport showed a result")
 	}
 }
+
+// Ready is a SelectMap clone, but a press goes to the first gadget in index
+// order. Left on Select Map's own rect it opened the map picker instead of
+// readying the seat, so the button must sit clear of it and take the press.
+func TestOnlineLobbyReadyClearsSelectMap(t *testing.T) {
+	useOnlineSessionSeams(t, 4)
+	g := onlineTestShell(t)
+	fake := newFakeOnlineLobby(0, 0, 1, 2)
+	openTestLobby(t, g, fake, onlineTestCatalog())
+	p := g.online.room.panel
+	w := p.Window
+	i := w.GadgetIndex(lobbyReady)
+	if i < 0 {
+		t.Fatal("the lobby has no Ready button")
+	}
+	r := w.Gadgets[i].Rect
+	for _, name := range []string{"SelectMap", "PrevMenu", "Start"} {
+		j := w.GadgetIndex(name)
+		if j < 0 {
+			continue
+		}
+		o := w.Gadgets[j].Rect
+		if r.X < o.X+o.W && o.X < r.X+r.W && r.Y < o.Y+o.H && o.Y < r.Y+r.H {
+			t.Fatalf("%s %v overlaps %s %v", lobbyReady, r, name, o)
+		}
+	}
+	if hit := p.PressTest(r.X+r.W/2, r.Y+r.H/2); hit != i {
+		t.Fatalf("a press on Ready hit gadget %d, want %d", hit, i)
+	}
+}
+
+// A mod's SELMAP.GUI is a full 640x480 window, so openMenu replaces the panel
+// stack instead of pushing onto it. Leaving the picker must return to the
+// lobby either way, rather than to an empty screen.
+func TestOnlineLobbyLeavesMapPickerWithTheLobby(t *testing.T) {
+	useOnlineSessionSeams(t, 4)
+	g := onlineTestShell(t)
+	fake := newFakeOnlineLobby(0, 0, 1, 2)
+	openTestLobby(t, g, fake, onlineTestCatalog())
+	r := &g.online.room
+	r.choosingMap = true
+	g.setup.MapName = r.settings.mapName
+	picker := ui.NewPanel(gui.CloneWindow(r.panel.Window))
+	if picker == nil {
+		t.Fatal("the picker panel was not built")
+	}
+	g.frontend.Open(modeMenuMap, picker, false)
+	g.leaveMapPicker()
+	if top := g.frontend.Panels.Top(); top != r.panel {
+		t.Fatal("the lobby is not on top after the picker")
+	}
+	if g.frontend.Mode != modeMenuSkirmish || r.choosingMap {
+		t.Fatalf("mode %v, choosing %v", g.frontend.Mode, r.choosingMap)
+	}
+}
+
+// The metal column is the retail battle room's readiness lamp: commongui.gaf's
+// BUSY entry on a button, sixteen pixels square, with no caption.
+func TestOnlineLobbyMetalColumnIsTheReadyLamp(t *testing.T) {
+	w := onlineTestSkirmishWindow()
+	w.Gadgets = append(w.Gadgets,
+		gui.Gadget{Kind: gui.KindLabel, Name: "Metal0", Text: "Ready", Active: 1, Rect: gui.Rect{X: 420, Y: 30, W: 40, H: 14}},
+		gui.Gadget{Kind: gui.KindButton, Name: "Energy0", Active: 1, Rect: gui.Rect{X: 470, Y: 30, W: 40, H: 14}},
+	)
+	buildOnlineLobbyWindow(w)
+	i := w.GadgetIndex("Metal0")
+	if i < 0 {
+		t.Fatal("the lamp is gone")
+	}
+	lamp := w.Gadgets[i]
+	if lamp.Kind != gui.KindButton || lamp.Art != lobbyLampArt || lamp.Text != "" || lamp.Rect.W != lobbyLampSize || lamp.Rect.H != lobbyLampSize {
+		t.Fatalf("lamp %+v", lamp)
+	}
+}
+
+// A press on the local seat's lamp readies it, and the same press clears it
+// again while the seat is ready.
+func TestOnlineLobbyLampTogglesTheLocalSeat(t *testing.T) {
+	useOnlineSessionSeams(t, 4)
+	g := onlineTestShell(t)
+	fake := newFakeOnlineLobby(0, 0, 1, 2)
+	openTestLobby(t, g, fake, onlineTestCatalog())
+	r := &g.online.room
+	// A ready rehearsal for this room lets Ready report without composing.
+	r.prepared = &onlinePrepared{key: r.key(), identity: [32]byte{1}, rehearsal: [32]byte{2}}
+	g.activateGadget("Metal0")
+	if !r.ready {
+		t.Fatal("the lamp did not ready the seat")
+	}
+	g.activateGadget("Metal0")
+	if r.ready {
+		t.Fatal("the lamp did not clear the seat")
+	}
+	g.activateGadget("Metal1")
+	if r.ready {
+		t.Fatal("another seat's lamp readied the local seat")
+	}
+}

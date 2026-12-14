@@ -6528,9 +6528,15 @@ sides' names in index order.
   allows; a row per player with their name, team, side, colour and
   readiness, the local player's own team, side and colour changed by
   clicking while not ready; the host's settings (game type, Rules, Change
-  map through the ordinary map picker, Content (§16.8), Survival's options
-  and the standard skirmish options); a chat area whose line Enter opens;
-  Ready/Not ready; Start for the host, enabled when everyone present is
+  map through the ordinary map picker, which may replace the lobby window
+  instead of stacking on it because a mod's SELMAP is a full screen, so
+  leaving the picker re-attaches the lobby, Content (§16.8), Survival's
+  options and the standard skirmish options); a chat area whose line Enter
+  opens;
+  Ready/Not ready and, as in the retail battle room, a ready lamp on each
+  row's metal column — commongui.gaf's BUSY entry, frame 0 dark and frame 1
+  lit — the local seat's lamp readied or cleared by a press; Start for the
+  host, enabled when everyone present is
   ready, the digests agree and the player count fits the map or Survival's
   limit; Leave. Ready composes, prepares and rehearses off the game
   goroutine before reporting.

@@ -50,6 +50,12 @@ const (
 	// Energy n.
 	lobbyLevel  = "LEVEL"
 	lobbyStatus = "HELPTEXT"
+	// lobbyLamp names a row's ready lamp, lobbyLamp+"n" over Metal n. The lamp
+	// is the retail battle room's readiness column: commongui.gaf's BUSY
+	// entry, frame 0 dark and frame 1 lit.
+	lobbyLamp     = "Metal"
+	lobbyLampArt  = "BUSY"
+	lobbyLampSize = 16
 )
 
 // onlineAddComputerCaption is the host's Add computer row: the name button of
@@ -280,6 +286,18 @@ func buildOnlineLobbyWindow(window *gui.Window) {
 		button(lobbyCopy, "Copy", 480, 24),
 		ready,
 	)
+	// The metal column becomes each seat's ready lamp, as the retail battle
+	// room's last column was: commongui.gaf's BUSY entry, frame 0 dark and
+	// frame 1 lit. The local seat's lamp takes the press that readies it.
+	for row := range relay.HostedMaxSeats {
+		if i := index(lobbyLamp + strconv.Itoa(row)); i >= 0 {
+			lamp := &window.Gadgets[i]
+			lamp.Kind, lamp.Art = gui.KindButton, lobbyLampArt
+			lamp.Text, lamp.Labels = "", nil
+			lamp.Attribs &^= 0x10
+			lamp.Rect.W, lamp.Rect.H = lobbyLampSize, lobbyLampSize
+		}
+	}
 	// A computer's difficulty is written over its energy button in the
 	// headings' face: the button keeps its art and its click, and "Medium"
 	// in the button face is wider than the button.
@@ -704,9 +722,10 @@ func (g *gameShell) refreshOnlineHumanRow(row, seatIndex int, teams []uint8) {
 	p.SetStatus("Color"+suffix, int(seat.Color))
 	p.SetStatus("Allies"+suffix, onlineTeamIcon(seat.Team, teams))
 	p.SetActive("Allies"+suffix, !r.settings.survival)
-	p.SetActive("Metal"+suffix, seat.Ready)
+	p.SetActive("Metal"+suffix, true)
 	p.SetActive("Energy"+suffix, false)
-	p.SetText("Metal"+suffix, "Ready")
+	p.SetText("Metal"+suffix, "")
+	g.setOnlineReadyLamp(suffix, seat.Ready)
 	own := uint8(seatIndex) == local
 	switch {
 	case own && r.lobbyEditable():
@@ -723,6 +742,26 @@ func (g *gameShell) refreshOnlineHumanRow(row, seatIndex int, teams []uint8) {
 		p.SetHelp("Allies"+suffix, "This player's team.")
 	}
 	p.SetHelp("Player"+suffix, onlinePlayerHelp(name, seatIndex == 0, own))
+	if own {
+		p.SetHelp(lobbyLamp+suffix, "Click your lamp to ready the seat; click it again to clear.")
+	} else {
+		p.SetHelp(lobbyLamp+suffix, "This player's ready lamp.")
+	}
+}
+
+// setOnlineReadyLamp lights one seat's row lamp: frame 0 of commongui.gaf's
+// BUSY entry is the dark lamp, frame 1 the lit one.
+func (g *gameShell) setOnlineReadyLamp(suffix string, ready bool) {
+	p := g.online.room.panel
+	i := p.Index(lobbyLamp + suffix)
+	if i < 0 || p.Window == nil {
+		return
+	}
+	frame := int32(0)
+	if ready {
+		frame = 1
+	}
+	p.Window.Gadgets[i].ArtFrame = frame
 }
 
 // onlinePlayerHelp is a player row's help: who the player is, by name, and
@@ -1049,12 +1088,17 @@ func (g *gameShell) activateOnlineLobbyGadget(name string) bool {
 		g.activateOnlineChatLine()
 		return true
 	}
-	if r.readyJob == nil && r.ready && name != lobbyReady && name != lobbyCopy && name != "PrevMenu" && name != "Start" {
-		// A ready seat changes nothing; the relay would clear every seat.
+	if r.readyJob == nil && r.ready && name != lobbyReady && name != lobbyCopy && name != "PrevMenu" && name != "Start" && !lobbyLampName(name) {
+		// A ready seat changes nothing; the relay would clear every seat. Its
+		// own lamp is still a ready control, not a setting.
 		return true
 	}
 	g.playMenuCue("SmallButton")
 	if slot, kind, ok := dynamicSlot(name); ok {
+		if kind == lobbyLamp {
+			g.activateOnlineReadyLamp(slot)
+			return true
+		}
 		g.activateOnlineRow(slot, kind, 1)
 		return true
 	}
@@ -1154,6 +1198,30 @@ func (g *gameShell) activateOnlineRow(row int, kind string, delta int) {
 	case kind == "Player":
 		g.addOnlineComputer()
 	}
+}
+
+// lobbyLampName reports whether name is a row's ready lamp, the control a
+// ready seat may still press.
+func lobbyLampName(name string) bool {
+	_, kind, ok := dynamicSlot(name)
+	return ok && kind == lobbyLamp
+}
+
+// activateOnlineReadyLamp readies or clears the local seat from its row's
+// lamp. A lamp is a ready control, not a setting: it stays live while the
+// seat is ready, when the row's side, colour and team do not.
+func (g *gameShell) activateOnlineReadyLamp(row int) {
+	r := &g.online.room
+	rows := r.lobbyRows()
+	if row < 0 || row >= len(rows) {
+		return
+	}
+	seat := rows[row].seat
+	if seat < 0 || uint8(seat) != r.lobby.Seat() {
+		return
+	}
+	g.playMenuCue("SmallButton")
+	g.setOnlineReady(!r.ready)
 }
 
 // activateOnlineHumanRow cycles the local player's own side, colour or team.
