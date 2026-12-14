@@ -67,6 +67,10 @@ const (
 	lobbyStartLastFrame = 8
 	lobbyStartFrameStep = 70 * time.Millisecond
 	lobbyStartCue       = "servsml6"
+	// lobbyStartBackdrop is the GUI button face the open door shows through:
+	// the painter's ordinary fill word, resolved through GUIPAL like every
+	// other colour field.
+	lobbyStartBackdrop = 20
 )
 
 // onlineAddComputerCaption is the host's Add computer row: the name button of
@@ -382,7 +386,7 @@ func (g *gameShell) bindOnlineStartShutter(window *gui.Window) {
 	}
 	start := &window.Gadgets[i]
 	start.Art = lobbyStartArt
-	start.ButtonArt, start.ButtonArtResolved = scaleGAFFrames(entry, int(start.Rect.W), int(start.Rect.H)), true
+	start.ButtonArt, start.ButtonArtResolved = scaleGAFFrames(entry, int(start.Rect.W), int(start.Rect.H), g.guiColor(lobbyStartBackdrop)), true
 	start.ArtFrame = 0
 	start.Text, start.Labels = "", nil
 }
@@ -392,7 +396,7 @@ func (g *gameShell) bindOnlineStartShutter(window *gui.Window) {
 // carry empty columns, so stretching them whole leaves the door off centre in
 // its gadget. The margin is shared by every frame, so the door does not shift
 // from one frame to the next.
-func scaleGAFFrames(entry *formats.GAFEntry, w, h int) *formats.GAFEntry {
+func scaleGAFFrames(entry *formats.GAFEntry, w, h int, backdrop byte) *formats.GAFEntry {
 	if entry == nil || w <= 0 || h <= 0 {
 		return entry
 	}
@@ -403,7 +407,7 @@ func scaleGAFFrames(entry *formats.GAFEntry, w, h int) *formats.GAFEntry {
 	out := *entry
 	out.Frames = make([]formats.GAFFrameRef, len(entry.Frames))
 	for i, ref := range entry.Frames {
-		out.Frames[i] = formats.GAFFrameRef{Offset: ref.Offset, Value: ref.Value, Frame: scaleGAFFrame(ref.Frame, box, w, h)}
+		out.Frames[i] = formats.GAFFrameRef{Offset: ref.Offset, Value: ref.Value, Frame: scaleGAFFrame(ref.Frame, box, w, h, backdrop)}
 	}
 	out.FrameCount = uint16(len(out.Frames))
 	return &out
@@ -455,7 +459,7 @@ func gafOpaqueBounds(entry *formats.GAFEntry) (gafBounds, bool) {
 // neighbour: no aspect is kept, the door takes the gadget's own proportions.
 // The palette indices and the colour-key mask are kept, and the frame is raw
 // so the 1:1 blitter stamps it over the gadget's rectangle.
-func scaleGAFFrame(f *formats.GAFFrame, box gafBounds, w, h int) *formats.GAFFrame {
+func scaleGAFFrame(f *formats.GAFFrame, box gafBounds, w, h int, backdrop byte) *formats.GAFFrame {
 	if f == nil || f.Width == 0 || f.Height == 0 {
 		return f
 	}
@@ -476,6 +480,14 @@ func scaleGAFFrame(f *formats.GAFFrame, box gafBounds, w, h int) *formats.GAFFra
 			if src >= 0 && src < len(f.Transparent) {
 				transparent[dst] = f.Transparent[src]
 			}
+		}
+	}
+	// The door opens onto the button itself, not onto the panel behind it:
+	// every pixel the panel leaves transparent takes the button's own fill, so
+	// the frame drawn behind the caption reads as a button face.
+	for i, clear := range transparent {
+		if clear {
+			pixels[i], transparent[i] = backdrop, false
 		}
 	}
 	return &formats.GAFFrame{Width: uint16(w), Height: uint16(h), ColorKey: f.ColorKey, Compressed: 0, Pixels: pixels, Transparent: transparent}

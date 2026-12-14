@@ -410,7 +410,7 @@ func TestScaleGAFFramesCropsThePanelMargin(t *testing.T) {
 		Transparent: []bool{true, true, true, true, true, false, false, true},
 	}
 	entry := &formats.GAFEntry{Name: "door", Frames: []formats.GAFFrameRef{{Frame: f}}}
-	out := scaleGAFFrames(entry, 2, 2)
+	out := scaleGAFFrames(entry, 2, 2, 0)
 	got := out.Frames[0].Frame
 	if got.Width != 2 || got.Height != 2 {
 		t.Fatalf("stretched to %dx%d, want 2x2", got.Width, got.Height)
@@ -419,6 +419,19 @@ func TestScaleGAFFramesCropsThePanelMargin(t *testing.T) {
 		if got.Transparent[i] {
 			t.Fatalf("pixel %d is still transparent: the margin was not cropped", i)
 		}
+	}
+}
+
+// The open door shows the button face: a pixel the panel leaves clear takes the
+// backdrop, so the caption sits on the button rather than on the panel.
+func TestScaleGAFFrameFillsTheBackdrop(t *testing.T) {
+	f := &formats.GAFFrame{Width: 2, Height: 1, Pixels: []byte{1, 0}, Transparent: []bool{false, true}}
+	got := scaleGAFFrame(f, gafBounds{x0: 0, y0: 0, x1: 2, y1: 1}, 2, 1, 7)
+	if got.Pixels[0] != 1 || got.Transparent[0] {
+		t.Fatalf("the panel pixel is %d clear %v", got.Pixels[0], got.Transparent[0])
+	}
+	if got.Pixels[1] != 7 || got.Transparent[1] {
+		t.Fatalf("the clear pixel is %d clear %v, want the backdrop 7", got.Pixels[1], got.Transparent[1])
 	}
 }
 
