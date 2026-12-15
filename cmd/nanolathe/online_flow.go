@@ -512,13 +512,18 @@ func (g *gameShell) finishOnlineJob(r onlineJobResult) {
 // for its first grant, with what Ready reports and the room key it was
 // composed for.
 type onlinePrepared struct {
-	sess      *session.Session
-	inputs    *content.SimulationInputs
-	config    session.EffectiveMatchConfig
-	detail    *client.DetailArt
-	slot      uint8
-	key       onlineRoomKey
-	identity  [32]byte
+	sess     *session.Session
+	inputs   *content.SimulationInputs
+	config   session.EffectiveMatchConfig
+	detail   *client.DetailArt
+	slot     uint8
+	key      onlineRoomKey
+	identity [32]byte
+	// build names the binary that composed the check. It is a report field and
+	// not part of the identity digest: a build that differs is worth saying out
+	// loud, but only the test run's result speaks for the simulation, and that
+	// already decides whether the room can play.
+	build     [32]byte
 	rehearsal [32]byte
 	// parts are the identity's fields, which Ready writes to the log so two
 	// seats' logs show which one differs (§16.8).
@@ -657,7 +662,7 @@ func composeOnlineReady(ctx context.Context, cs *contentSet, cat *content.Catalo
 	// prepares it (DESIGN_GPU_RENDERER §14.4).
 	detail := detailArtFor(opts, cs, sess.World, nil)
 	return onlineReadyResult{version: version, prepared: &onlinePrepared{sess: sess, inputs: inputs, config: config, detail: detail, slot: slot, key: key,
-		identity: onlineIdentityDigest(identity), rehearsal: rehearsal, parts: identity, roomFS: roomFS}}
+		identity: onlineIdentityDigest(identity), build: onlineBuildDigest(), rehearsal: rehearsal, parts: identity, roomFS: roomFS}}
 }
 
 // finishOnlineReady reports Ready once the check passed for the room as it
@@ -690,8 +695,8 @@ func (g *gameShell) reportOnlineReady(p *onlinePrepared) {
 	// Each seat logs what it reports, so two logs show which part of the
 	// check differs (§16.8).
 	id := p.parts
-	fmt.Fprintf(os.Stderr, "nanolathe: online ready: content=%x map=%x rules=%s/%d/%x mod=%q/%q/%x configuration=%x identity=%x rehearsal=%x\n",
-		id.Content, id.Map, id.Rules.Name, id.Rules.Base, id.Rules.Community, id.Mod.ID, id.Mod.Version, id.Mod.Archive, id.Configuration, p.identity, p.rehearsal)
+	fmt.Fprintf(os.Stderr, "nanolathe: online ready: content=%x map=%x rules=%s/%d/%x mod=%q/%q/%x configuration=%x identity=%x build=%x rehearsal=%x\n",
+		id.Content, id.Map, id.Rules.Name, id.Rules.Base, id.Rules.Community, id.Mod.ID, id.Mod.Version, id.Mod.Archive, id.Configuration, p.identity, p.build, p.rehearsal)
 	if err := r.lobby.SetReady(true, p.identity, p.rehearsal); err != nil {
 		g.leaveOnlineLobby(onlineRefusalText(err))
 		return

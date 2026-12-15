@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"runtime/debug"
 	"strconv"
 
 	"github.com/nanolathe-gg/nanolathe/internal/content"
@@ -467,5 +468,54 @@ func onlineIdentityDigest(id netproto.Identity) [32]byte {
 	w.Text(id.Mod.Version)
 	w.Digest(id.Mod.Archive)
 	w.Digest(id.Configuration)
+	return sha256.Sum256(w.Bytes())
+}
+
+// onlineBuildDigest names the binary that composed a Ready check, so a room can
+// tell "same game, different build" from "different game" without reading
+// anyone's stderr. It covers the toolchain, every build setting that changes
+// generated code, and the VCS revision the linker stamped.
+//
+// GOOS is deliberately absent: the three amd64 desktop builds are expected to
+// play together, so only the knobs that alter arithmetic (GOARCH, GOAMD64) and
+// the source they compiled belong here. vcs.time is absent too; it describes
+// the commit, which vcs.revision already names.
+//
+// A binary built without VCS stamping still digests, but with empty revision
+// fields, so it can never match a stamped build. That is the honest answer:
+// such a binary cannot prove what it is, and a room should not pretend it can.
+func onlineBuildDigest() [32]byte {
+	var w netproto.Writer
+	w.Text("nanolathe/online-build/1")
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		w.Text("unreadable")
+		return sha256.Sum256(w.Bytes())
+	}
+	w.Text(info.GoVersion)
+	w.Text(info.Main.Path)
+	w.Text(info.Main.Version)
+	settings := make(map[string]string, len(info.Settings))
+	for _, s := range info.Settings {
+		settings[s.Key] = s.Value
+	}
+	// A fixed key order keeps the digest from depending on the order the
+	// linker happened to write its settings in.
+	for _, key := range []string{"vcs.revision", "vcs.modified", "GOARCH", "GOAMD64", "CGO_ENABLED", "-tags", "-ldflags", "-gcflags"} {
+		w.Text(key)
+		w.Text(settings[key])
+	}
+	for _, d := range info.Deps {
+		// Build info lists dependencies in path order already; the replacement
+		// keeps a swapped module from passing as the original.
+		w.Text(d.Path)
+		w.Text(d.Version)
+		w.Text(d.Sum)
+		if d.Replace != nil {
+			w.Text("replace")
+			w.Text(d.Replace.Path)
+			w.Text(d.Replace.Version)
+		}
+	}
 	return sha256.Sum256(w.Bytes())
 }

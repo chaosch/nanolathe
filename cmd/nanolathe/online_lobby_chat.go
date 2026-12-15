@@ -270,21 +270,30 @@ func (g *gameShell) closeOnlineChatLog() {
 	r.chat.log = nil
 }
 
-// onlineReadyCheckLine is the lobby chat's report of a seat's Ready check:
-// two leading bytes each of content, mod, identity and rehearsal, in that
-// order, so two players can compare them at a glance when the Start door
-// stays shut. It is short enough to share the 214-pixel message area's line
-// with a player's name.
-const onlineReadyCheckLine = "#%x %x %x %x"
+// onlineReadyCheckLine is the lobby chat's report of a seat's Ready check: the
+// leading twelve bits each of content, mod, identity, build and rehearsal, in
+// that order, so two players can compare them at a glance when the Start door
+// stays shut. Three hex digits per field rather than four keep the line inside
+// the 214-pixel message area beside a player's name now that the build has
+// joined the report; twelve bits still separate two builds, and a collision
+// only costs a seat its diagnosis, never its gate.
+const onlineReadyCheckLine = "#%03x %03x %03x %03x %03x"
 
-// onlineReadyCheckDigests is the line's four digests in its fixed order.
-func onlineReadyCheckDigests(p *onlinePrepared) [4][2]byte {
-	var out [4][2]byte
-	out[0] = [2]byte{p.parts.Content[0], p.parts.Content[1]}
-	out[1] = [2]byte{p.parts.Mod.Archive[0], p.parts.Mod.Archive[1]}
-	out[2] = [2]byte{p.identity[0], p.identity[1]}
-	out[3] = [2]byte{p.rehearsal[0], p.rehearsal[1]}
-	return out
+// onlineReadyCheckDigests is the line's five digests in its fixed order.
+func onlineReadyCheckDigests(p *onlinePrepared) [5]uint16 {
+	return [5]uint16{
+		onlineDigest12(p.parts.Content),
+		onlineDigest12(p.parts.Mod.Archive),
+		onlineDigest12(p.identity),
+		onlineDigest12(p.build),
+		onlineDigest12(p.rehearsal),
+	}
+}
+
+// onlineDigest12 is a digest's leading twelve bits, the width one field of a
+// report carries.
+func onlineDigest12(d [32]byte) uint16 {
+	return uint16(d[0])<<4 | uint16(d[1])>>4
 }
 
 // postOnlineReadyCheck puts this seat's check in the lobby chat: the player's
@@ -297,7 +306,7 @@ func (g *gameShell) postOnlineReadyCheck(p *onlinePrepared) {
 		return
 	}
 	d := onlineReadyCheckDigests(p)
-	line := fmt.Sprintf(onlineReadyCheckLine, d[0], d[1], d[2], d[3])
+	line := fmt.Sprintf(onlineReadyCheckLine, d[0], d[1], d[2], d[3], d[4])
 	// The same "<name> text" form as a typed line, so the room reads it as
 	// the player's own report rather than a notice from the lobby. The
 	// player's own area always shows it, even alone, because it is the
@@ -331,7 +340,7 @@ func (g *gameShell) postOnlineReadyCheck(p *onlinePrepared) {
 
 // onlineDiffFields names the fields on which d differs from mine, in the
 // report's own order.
-func onlineDiffFields(mine, d [4][2]byte) []string {
+func onlineDiffFields(mine, d [5]uint16) []string {
 	var fields []string
 	for n := range mine {
 		if mine[n] != d[n] {
@@ -394,40 +403,42 @@ func (g *gameShell) postOnlineReadyDiff(name string, fields []string) {
 	}
 }
 
-// onlineReadyCheckParts names the four digests a report carries, in its order,
-// so a mismatch can say which one differs instead of only that one does.
-var onlineReadyCheckParts = [4]string{"content", "mod", "map, rules or settings", "the test run (different builds)"}
+// onlineReadyCheckParts names the five digests a report carries, in its order,
+// so a mismatch can say which one differs instead of only that one does. The
+// build sits before the test run because it explains it: two different builds
+// diverge in the test run far more often than for any other reason.
+var onlineReadyCheckParts = [5]string{"content", "mod", "map, rules or settings", "the build", "the test run (different builds)"}
 
-// onlineReadyCheckReportOf reads a chat line's "<name> #xxxx xxxx xxxx xxxx"
-// back into the four digests it carried. A line that is not a report reads
-// false, and so does one whose tail is not four hex words.
-func onlineReadyCheckReportOf(line string) ([4][2]byte, bool) {
-	var out [4][2]byte
+// onlineReadyCheckReportOf reads a chat line's "<name> #xxx xxx xxx xxx xxx"
+// back into the five digests it carried. A line that is not a report reads
+// false, and so does one whose tail is not five three-digit hex words.
+func onlineReadyCheckReportOf(line string) ([5]uint16, bool) {
+	var out [5]uint16
 	i := strings.LastIndexByte(line, '#')
 	if i < 0 {
 		return out, false
 	}
 	fields := strings.Split(line[i+1:], " ")
-	if len(fields) != 4 {
+	if len(fields) != len(out) {
 		return out, false
 	}
 	for n, f := range fields {
-		if len(f) != 4 {
+		if len(f) != 3 {
 			return out, false
 		}
-		v, err := strconv.ParseUint(f, 16, 16)
+		v, err := strconv.ParseUint(f, 16, 12)
 		if err != nil {
 			return out, false
 		}
-		out[n] = [2]byte{byte(v >> 8), byte(v)}
+		out[n] = uint16(v)
 	}
 	return out, true
 }
 
 // onlineReadyCheckReportLine reads a chat line the way a player reads it: the
-// name in its angle brackets and the four digests after its "#". A line that
+// name in its angle brackets and the five digests after its "#". A line that
 // is not a report reads false.
-func onlineReadyCheckReportLine(line string) (string, [4][2]byte, bool) {
+func onlineReadyCheckReportLine(line string) (string, [5]uint16, bool) {
 	d, ok := onlineReadyCheckReportOf(line)
 	if !ok {
 		return "", d, false
@@ -458,7 +469,7 @@ func (g *gameShell) onlineDiffersText() string {
 	type seatDiff struct {
 		name   string
 		fields []string
-		seen   [4]bool
+		seen   [5]bool
 	}
 	var diffs []*seatDiff
 	bySeat := map[int]*seatDiff{}
