@@ -70,7 +70,11 @@ func Compose(h Header, c Content) (*session.Session, error) {
 	if recorded.Map == ([32]byte{}) {
 		recorded.Map = session.MatchMapIdentity(inputs)
 	}
-	if recorded.Content == ([32]byte{}) {
+	// A recorded digest this build has superseded still composes: the
+	// checksum that ends the playback decides whether the revision changed
+	// the simulation. A digest this build has never seen is left in place,
+	// so the identity comparison refuses it before the first tick.
+	if recorded.Content == ([32]byte{}) || supersededContent(recorded.Content) {
 		recorded.Content = inputs.Digest()
 	}
 	// An older command schema still plays: every newer schema decodes the
