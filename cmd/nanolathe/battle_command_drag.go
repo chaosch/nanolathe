@@ -109,6 +109,13 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 		// decides which rectangle is drawn first. The first release stores that
 		// box and keeps the latch armed, the second release submits the loop
 		// (see the commit branch in updateCommandDrag).
+		//
+		// Re-arming Load starts a new pair. The stored pickup box belongs to the
+		// gesture that was already submitted or abandoned, and leaving it on
+		// screen makes a fresh first box look like the old one came back.
+		if state.Latch == input.LatchPickup {
+			b.transportPickup = nil
+		}
 	case input.LatchNormal:
 		if modifiers.Ctrl {
 			return false
@@ -781,9 +788,34 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 		return hud.QueuePoint{X: x - camera.OriginX, Y: y - camera.OriginY}
 	}
 	mark := func(pos orders.ResolvePos) { p := project(pos); cl.UIFrameRect(int(p.X)-3, int(p.Y)-3, 7, 7, green) }
+	// An edge follows the ground instead of cutting through it: joining the two
+	// corners in screen space draws one chord over every hill between them, and
+	// an outline that ignores terrain reads as a floating rectangle. The edge is
+	// resampled every few cells, and each sample takes its own ground height the
+	// same way a placed build site does.
+	const dragGroundStep = 8
 	line := func(a, z dragPoint) {
-		p, q := project(dragGroundPosition(cl, a)), project(dragGroundPosition(cl, z))
-		cl.UIWorldLine(p.X, p.Y, q.X, q.Y, green)
+		dx, dz := z.x-a.x, z.z-a.z
+		span := dx
+		if span < 0 {
+			span = -span
+		}
+		if dz < 0 && -dz > span {
+			span = -dz
+		} else if dz > 0 && dz > span {
+			span = dz
+		}
+		steps := span / dragGroundStep
+		if steps < 1 {
+			steps = 1
+		}
+		prev := project(dragGroundPosition(cl, a))
+		for i := int32(1); i <= steps; i++ {
+			p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
+			cur := project(dragGroundPosition(cl, p))
+			cl.UIWorldLine(prev.X, prev.Y, cur.X, cur.Y, green)
+			prev = cur
+		}
 	}
 	box := func(a, z dragPoint) {
 		line(a, dragPoint{z.x, a.z})
