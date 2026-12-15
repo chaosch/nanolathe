@@ -71,19 +71,33 @@ func LoadGAFCommandButtons(fs *vfs.FS) (*formats.GAF, error) {
 }
 
 func TranslateCommands(gaf *formats.GAF, keys []string) {
-	for i, _ := range gaf.Entries {
-		cmd := gaf.Entries[i].Name
-		realCmd := ""
-		needTranslate := false
-		for _, k := range keys {
-			if strings.Contains(cmd, k) {
-				realCmd = i18n.T(k)
-				needTranslate = true
-				break
+	//for i, _ := range gaf.Entries {
+	//	cmd := gaf.Entries[i].Name
+	//	realCmd := ""
+	//	needTranslate := false
+	//	for _, k := range keys {
+	//		if strings.Contains(cmd, k) {
+	//			realCmd = i18n.T(k)
+	//			needTranslate = true
+	//			break
+	//		}
+	//	}
+	//	if needTranslate {
+	//		RenderCjkFontToGAF(&gaf.Entries[i], realCmd)
+	//	}
+	//}
+	for i := range gaf.Entries {
+		cmd := strings.ToUpper(gaf.Entries[i].Name)
+		key := commandButtonName(cmd) // longest suffix: ARMUNLOAD -> UNLOAD
+		if key == "" {                // fallback: name carries extra tail, e.g. ARMUNLOAD2
+			for _, k := range keys {
+				if len(k) > len(key) && strings.Contains(cmd, k) {
+					key = k
+				}
 			}
 		}
-		if needTranslate {
-			RenderCjkFontToGAF(&gaf.Entries[i], realCmd)
+		if key != "" {
+			RenderCjkFontToGAF(&gaf.Entries[i], i18n.T(key))
 		}
 	}
 }
