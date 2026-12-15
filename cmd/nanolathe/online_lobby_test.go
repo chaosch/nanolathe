@@ -141,6 +141,36 @@ func TestOnlineLobbyColours(t *testing.T) {
 	}
 }
 
+// Only this seat's row answers: another player's row takes no click on its
+// side, colour or team, plays no cue and changes nothing, which is what the
+// retail lobby does and what the row's own help already promises.
+func TestOnlineLobbyForeignRowsTakeNoClick(t *testing.T) {
+	useOnlineSessionSeams(t, 4)
+	g := onlineTestShell(t)
+	fake := newFakeOnlineLobby(1, 0, 1, 2)
+	openTestLobby(t, g, fake, onlineTestCatalog())
+	r := &g.online.room
+	if r.rowInteractive(0) || r.rowInteractive(2) {
+		t.Fatal("another player's row reports itself interactive")
+	}
+	if !r.rowInteractive(1) {
+		t.Fatal("this seat's own row does not report itself interactive")
+	}
+	for _, name := range []string{"Side0", "Color0", "Allies0", "Side2", "Color2", "Allies2"} {
+		g.activateGadget(name)
+		g.pollOnline()
+	}
+	if n := len(fake.sides) + len(fake.colors) + len(fake.teams); n != 0 {
+		t.Fatalf("a foreign row took %d changes: sides %v colours %v teams %v", n, fake.sides, fake.colors, fake.teams)
+	}
+	// The local row still answers, so the guard is not simply off every row.
+	g.activateGadget("Side1")
+	g.pollOnline()
+	if len(fake.sides) != 1 {
+		t.Fatalf("the local row sent %d sides, want 1", len(fake.sides))
+	}
+}
+
 func TestOnlineLobbyReadyClearingAndStartGating(t *testing.T) {
 	useOnlineSessionSeams(t, 4)
 	g := onlineTestShell(t)

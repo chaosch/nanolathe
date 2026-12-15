@@ -926,6 +926,26 @@ func (g *gameShell) refreshOnlineLobby() {
 // host its computers, now: not ready and not checking.
 func (r *onlineRoomState) lobbyEditable() bool { return !r.ready && r.readyJob == nil }
 
+// rowInteractive reports whether this seat may touch row at all: its own human
+// row, and the host's computer rows and the empty add row. Every other row
+// shows another player's settings and takes no click, as the help the row
+// already carries says ("This player's side.") and as the retail lobby does,
+// where only your own line answers.
+//
+// The check sits above the control dispatch so a left click, a right click and
+// a key all stop in one place: a row that is not yours plays no cue and
+// changes nothing, instead of clicking audibly and then refusing.
+func (r *onlineRoomState) rowInteractive(row int) bool {
+	rows := r.lobbyRows()
+	if row < 0 || row >= len(rows) {
+		return false
+	}
+	if line := rows[row]; line.seat >= 0 {
+		return uint8(line.seat) == r.lobby.Seat()
+	}
+	return r.isHost()
+}
+
 // lobbyTeams are the teams of the players present and the host's computers,
 // the rows the allegiance symbols count.
 func (r *onlineRoomState) lobbyTeams() []uint8 {
@@ -1341,6 +1361,11 @@ func (g *gameShell) activateOnlineLobbyGadget(name string) bool {
 		// own lamp is still a ready control, not a setting.
 		return true
 	}
+	if slot, _, ok := dynamicSlot(name); ok && !r.rowInteractive(slot) {
+		// Another player's row takes no click at all: no cue, no change, no
+		// focus step. Only this seat's own line answers.
+		return true
+	}
 	g.playMenuCue("SmallButton")
 	if slot, kind, ok := dynamicSlot(name); ok {
 		if kind == lobbyLamp {
@@ -1416,8 +1441,13 @@ func (g *gameShell) activateOnlineColorBack(row int) {
 	if !g.onlineLobbyActive() || g.online.room.readyJob == nil && g.online.room.ready {
 		return
 	}
-	if r := &g.online.room; r.chat.swallowRight {
+	r := &g.online.room
+	if r.chat.swallowRight {
 		r.chat.swallowRight = false
+		return
+	}
+	if !r.rowInteractive(row) {
+		// A right click on another player's colour is not a click on anything.
 		return
 	}
 	g.playMenuCue("SmallButton")
@@ -1431,7 +1461,7 @@ func (g *gameShell) activateOnlineColorBack(row int) {
 func (g *gameShell) activateOnlineRow(row int, kind string, delta int) {
 	r := &g.online.room
 	rows := r.lobbyRows()
-	if row >= len(rows) || !r.lobbyEditable() {
+	if row < 0 || row >= len(rows) || !r.lobbyEditable() || !r.rowInteractive(row) {
 		return
 	}
 	switch line := rows[row]; {
