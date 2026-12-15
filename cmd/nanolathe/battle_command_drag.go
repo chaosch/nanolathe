@@ -794,6 +794,58 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 	// resampled every few cells, and each sample takes its own ground height the
 	// same way a placed build site does.
 	const dragGroundStep = 8
+	// Edges are rasterised into the fill channel rather than the indexed line
+	// channel. The two are separate sink families, and a box whose whole outline
+	// is lines disappears completely when the line family emits nothing for it —
+	// the repair and reclaim boxes still show because they also draw corner
+	// frames and fills. Each row of the rasterised edge becomes one 1px-high
+	// fill, which is the same pixels the software line walker would write.
+	edge := func(p, q hud.QueuePoint) {
+		x0, y0, x1, y1 := p.X, p.Y, q.X, q.Y
+		dx, dy := x1-x0, y1-y0
+		adx, ady := dx, dy
+		if adx < 0 {
+			adx = -adx
+		}
+		if ady < 0 {
+			ady = -ady
+		}
+		sx, sy := int32(1), int32(1)
+		if dx < 0 {
+			sx = -1
+		}
+		if dy < 0 {
+			sy = -1
+		}
+		err := adx - ady
+		runY, minX, maxX := y0, x0, x0
+		flush := func() { cl.UIFillRect(int(minX), int(runY), int(maxX-minX+1), 1, green) }
+		for {
+			if y0 != runY {
+				flush()
+				runY, minX, maxX = y0, x0, x0
+			}
+			if x0 < minX {
+				minX = x0
+			}
+			if x0 > maxX {
+				maxX = x0
+			}
+			if x0 == x1 && y0 == y1 {
+				break
+			}
+			e2 := 2 * err
+			if e2 > -ady {
+				err -= ady
+				x0 += sx
+			}
+			if e2 < adx {
+				err += adx
+				y0 += sy
+			}
+		}
+		flush()
+	}
 	line := func(a, z dragPoint) {
 		dx, dz := z.x-a.x, z.z-a.z
 		span := dx
@@ -813,7 +865,7 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 		for i := int32(1); i <= steps; i++ {
 			p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
 			cur := project(dragGroundPosition(cl, p))
-			cl.UIWorldLine(prev.X, prev.Y, cur.X, cur.Y, green)
+			edge(prev, cur)
 			prev = cur
 		}
 	}
