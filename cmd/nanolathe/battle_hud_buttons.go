@@ -53,45 +53,6 @@ func ReplaceCommandButtons(fs *vfs.FS, target *formats.GAF) {
 
 }
 
-func RenderCommandButtons(fs *vfs.FS) *formats.GAF {
-	if !client.NeedCjkTranslate() {
-		return nil
-	}
-	//buttonnGAF是所有按钮GAF
-	butttonGAF, _ := LoadGAFCommandButtons(fs)
-	if butttonGAF == nil {
-		return nil
-	}
-	//翻译渲染所有按钮GAF
-	TranslateCommands(butttonGAF, commandButtonNames[:])
-	return butttonGAF
-	//for i, _ := range gafs.Entries {
-	//	cmd := ""
-	//	if commandButtonName(gafs.Entries[i].Name) != "" {
-	//		cmd = commandButtonName(gafs.Entries[i].Name)
-	//	}
-	//	if cmd != "" {
-	//		if cached, ok := renderedButtonCache.Load(gafs.Entries[i].Name); ok {
-	//			cachedEntry := cached.(*formats.GAFEntry)
-	//			// 命中緩存，直接覆蓋指針
-	//			gafs.Entries[i].Frames = cachedEntry.Frames
-	//			gafs.Entries[i].FrameCount = cachedEntry.FrameCount
-	//		} else {
-	//			//第三方阵营，只能用其中一个来其中一个来匹配。
-	//			fallbackName := commandButtonName(gafs.Entries[i].Name)
-	//			fallbackName = "ARM" + fallbackName
-	//			if fallbackCached, ex := renderedButtonCache.Load(fallbackName); ex {
-	//				fallbackCachedEntry := fallbackCached.(*formats.GAFEntry)
-	//				// 命中緩存，直接覆蓋指針
-	//				gafs.Entries[i].Frames = fallbackCachedEntry.Frames
-	//				gafs.Entries[i].FrameCount = fallbackCachedEntry.FrameCount
-	//			} else {
-	//				continue
-	//			}
-	//		}
-	//	}
-	//}
-}
 func LoadGAFCommandButtons(fs *vfs.FS) (*formats.GAF, error) {
 	data, err := LoadGAFFromArchive(fs, "totala1.hpi", "anims/commongui.GAF")
 	if err != nil {

@@ -356,7 +356,6 @@ const (
 	yardGeothermalControl YardCell = 0x8f
 )
 
-
 // ParseYardMap fills a footX*footZ row-major yard buffer from an authored
 // YardMap string using the retail character rules and a bounded exhausted-
 // input policy [04 §6.2] C10 [fmt fbi].

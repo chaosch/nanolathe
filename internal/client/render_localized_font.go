@@ -1,7 +1,6 @@
 package client
 
 import (
-	"fmt"
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/drawlist"
 	"github.com/nanolathe-gg/nanolathe/internal/i18n"
@@ -9,92 +8,77 @@ import (
 	"image/color"
 	"image/png"
 	"os"
-	"path/filepath"
-	"regexp"
-	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"unicode"
-	"unicode/utf8"
-)
-
-const COLOR_EDGE = 79
-
-type HAlign uint32
-
-const (
-	AlignLeft   HAlign = 0
-	AlignCenter HAlign = 2
-	AlignRight  HAlign = 4
 )
 
 var printed map[string]int
 
-func PrintDebug(args ...interface{}) {
-	defer printlock.Unlock()
-	printlock.Lock()
-	if printed == nil {
-		printed = make(map[string]int)
-	}
-	var pcindex int
-	pcindex = 4
-	pc, _, _, ok := runtime.Caller(pcindex)
-	if ok {
-		fn := runtime.FuncForPC(pc)
-		prompt := fmt.Sprintf("debug message: %s:%v\n", fn.Name(), args)
-		if fn != nil {
-			if _, exists := printed[prompt]; !exists {
-				fmt.Printf("%s", prompt)
-				printed[prompt]++
-			}
-		}
-	}
-}
-func PrintDebugInternal(args ...interface{}) {
-	defer printlock.Unlock()
-	printlock.Lock()
-	if printed == nil {
-		printed = make(map[string]int)
-	}
-	var pcindex int
-	pcindex = 3                                // 根据你的调用层级决定，如果层级不对，改成 2 或者 4
-	pc, _, line, ok := runtime.Caller(pcindex) // ★ 接住 file 和 line
-	if ok {
-		fn := runtime.FuncForPC(pc)
-		if fn != nil {
-			// 如果只想看文件名，可以用 filepath.Base(file) 取最后一部分
-			// 比如：prompt := fmt.Sprintf("debug message: %s (%s:%d):%v\n", fn.Name(), filepath.Base(file), line, args)
-			prompt := fmt.Sprintf("debug message: %s:%d:%v\n", fn.Name(), line, args)
-			if _, exists := printed[prompt]; !exists {
-				fmt.Printf("%s", prompt)
-				printed[prompt]++
-			}
-		}
-	}
-}
+//func PrintDebug(args ...interface{}) {
+//	defer printlock.Unlock()
+//	printlock.Lock()
+//	if printed == nil {
+//		printed = make(map[string]int)
+//	}
+//	var pcindex int
+//	pcindex = 4
+//	pc, _, _, ok := runtime.Caller(pcindex)
+//	if ok {
+//		fn := runtime.FuncForPC(pc)
+//		prompt := fmt.Sprintf("debug message: %s:%v\n", fn.Name(), args)
+//		if fn != nil {
+//			if _, exists := printed[prompt]; !exists {
+//				fmt.Printf("%s", prompt)
+//				printed[prompt]++
+//			}
+//		}
+//	}
+//}
+
+//func PrintDebugInternal(args ...interface{}) {
+//	defer printlock.Unlock()
+//	printlock.Lock()
+//	if printed == nil {
+//		printed = make(map[string]int)
+//	}
+//	var pcindex int
+//	pcindex = 3                                // 根据你的调用层级决定，如果层级不对，改成 2 或者 4
+//	pc, _, line, ok := runtime.Caller(pcindex) // ★ 接住 file 和 line
+//	if ok {
+//		fn := runtime.FuncForPC(pc)
+//		if fn != nil {
+//			// 如果只想看文件名，可以用 filepath.Base(file) 取最后一部分
+//			// 比如：prompt := fmt.Sprintf("debug message: %s (%s:%d):%v\n", fn.Name(), filepath.Base(file), line, args)
+//			prompt := fmt.Sprintf("debug message: %s:%d:%v\n", fn.Name(), line, args)
+//			if _, exists := printed[prompt]; !exists {
+//				fmt.Printf("%s", prompt)
+//				printed[prompt]++
+//			}
+//		}
+//	}
+//}
 
 var printlock sync.RWMutex
 var dumpedlock sync.RWMutex
 
-func PrintStackTrace() {
-	defer printlock.Unlock()
-	printlock.Lock()
-	if printed == nil {
-		printed = make(map[string]int)
-	}
-	pcs := make([]uintptr, 10)
-	n := runtime.Callers(2, pcs)
-	frames := runtime.CallersFrames(pcs[:n])
-
-	for {
-		frame, more := frames.Next()
-		fmt.Printf("%s\n  -> %s:%d\n", frame.Function, frame.File, frame.Line)
-		if !more {
-			break
-		}
-	}
-}
+//func PrintStackTrace() {
+//	defer printlock.Unlock()
+//	printlock.Lock()
+//	if printed == nil {
+//		printed = make(map[string]int)
+//	}
+//	pcs := make([]uintptr, 10)
+//	n := runtime.Callers(2, pcs)
+//	frames := runtime.CallersFrames(pcs[:n])
+//
+//	for {
+//		frame, more := frames.Next()
+//		fmt.Printf("%s\n  -> %s:%d\n", frame.Function, frame.File, frame.Line)
+//		if !more {
+//			break
+//		}
+//	}
+//}
 
 // ============================================================
 // 字体档位（与 Python NEW_FACE 一致）
@@ -391,20 +375,8 @@ func (c *Client) DrawRetailFilmCJKCylindrical(text string, x, baselineY, maxWidt
 	//}
 }
 
-func isAllASCII(s string) bool {
-	// 如果字节长度等于字符数量，说明全都是单字节字符
-	return len(s) == utf8.RuneCountInString(s)
-}
-
-// IsDigitsAndSymbols 判断字符串是否只包含数字和符号（不含字母、中文、空格）
-func IsDigitsAndSymbols(s string) bool {
-	var onlyDigitsAndSymbols = regexp.MustCompile(`^[0-9[:punct:]]+$`)
-	return onlyDigitsAndSymbols.MatchString(s)
-}
-
 type TranslateValue struct {
 	Key     TranslateCacheKey
-	GAEntry formats.GAFEntry
 	Sprites []drawlist.Sprite
 }
 
@@ -426,41 +398,41 @@ func init() {
 
 var dumped map[string]uint32
 
-func DumpGAFFrame(f *formats.GAFFrame, Name string) {
-	defer dumpedlock.Unlock()
-	dumpedlock.Lock()
-	if dumped == nil {
-		dumped = make(map[string]uint32)
-	}
-	var pcindex int
-	pcindex = 2                                // 根据你的调用层级决定，如果层级不对，改成 2 或者 4
-	pc, _, line, ok := runtime.Caller(pcindex) // ★ 接住 file 和 line
-	if ok {
-		fn := runtime.FuncForPC(pc)
-		if fn != nil {
-			// 如果只想看文件名，可以用 filepath.Base(file) 取最后一部分
-			// 比如：prompt := fmt.Sprintf("debug message: %s (%s:%d):%v\n", fn.Name(), filepath.Base(file), line, args)
-			prompt := fmt.Sprintf("%s——%d", fn.Name(), line)
-			prompt = strings.Replace(prompt, "*", "", -1)
-			//if _, exists := printed[prompt]; !exist
-			dumped[prompt]++
-			err := dumpGAFFramePNG(filepath.Join("E:/IdeaProjects/frames/", Name+".png"), f)
-			if err != nil {
-				fmt.Println(err)
-			} else {
-				PrintDebug(filepath.Join("E:/IdeaProjects/frames/", Name+".png"))
-			}
-			//}
-		}
-	}
+//func DumpGAFFrame(f *formats.GAFFrame, Name string) {
+//	defer dumpedlock.Unlock()
+//	dumpedlock.Lock()
+//	if dumped == nil {
+//		dumped = make(map[string]uint32)
+//	}
+//	var pcindex int
+//	pcindex = 2                                // 根据你的调用层级决定，如果层级不对，改成 2 或者 4
+//	pc, _, line, ok := runtime.Caller(pcindex) // ★ 接住 file 和 line
+//	if ok {
+//		fn := runtime.FuncForPC(pc)
+//		if fn != nil {
+//			// 如果只想看文件名，可以用 filepath.Base(file) 取最后一部分
+//			// 比如：prompt := fmt.Sprintf("debug message: %s (%s:%d):%v\n", fn.Name(), filepath.Base(file), line, args)
+//			prompt := fmt.Sprintf("%s——%d", fn.Name(), line)
+//			prompt = strings.Replace(prompt, "*", "", -1)
+//			//if _, exists := printed[prompt]; !exist
+//			dumped[prompt]++
+//			err := dumpGAFFramePNG(filepath.Join("E:/IdeaProjects/frames/", Name+".png"), f)
+//			if err != nil {
+//				fmt.Println(err)
+//			} else {
+//				PrintDebug(filepath.Join("E:/IdeaProjects/frames/", Name+".png"))
+//			}
+//			//}
+//		}
+//	}
+//
+//}
 
-}
-
-func DumpGAFEntry(gafEntry *formats.GAFEntry) {
-	for i, _ := range gafEntry.Frames {
-		DumpGAFFrame(gafEntry.Frames[i].Frame, gafEntry.Name+"-frame-"+strconv.Itoa(i))
-	}
-}
+//func DumpGAFEntry(gafEntry *formats.GAFEntry) {
+//	for i, _ := range gafEntry.Frames {
+//		DumpGAFFrame(gafEntry.Frames[i].Frame, gafEntry.Name+"-frame-"+strconv.Itoa(i))
+//	}
+//}
 
 func dumpGAFFramePNG(path string, f *formats.GAFFrame) error {
 	if f == nil {

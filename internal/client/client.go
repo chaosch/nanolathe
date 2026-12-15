@@ -114,8 +114,8 @@ type Client struct {
 	// framebuffer bound into the recorded command take the record extent
 	// instead: the pass composes inside the world region, where a mark near the
 	// record edge must survive until the executor shrinks it (§16.3).
-	groundPass bool
-	modelScratch       modelScratch
+	groundPass   bool
+	modelScratch modelScratch
 	// modelFrameSerial numbers composed frames. A retained lane's arenas record
 	// the serial of the last frame whose packets address them, so a second
 	// write to them inside that frame takes fresh storage instead of moving

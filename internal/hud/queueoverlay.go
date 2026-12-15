@@ -498,12 +498,13 @@ func appendUnitRanges(out []QueuePrimitive, base QueuePrimitive, center QueueWor
 		{set.RadarJam, "radar jam", RadarJamRingColor, true},
 		{set.SonarJam, "sonar jam", SonarJamRingColor, true},
 		{set.BuildDistance, "build", BuildRingColor, false},
-		//{set.Maneuver, "maneuver", ManeuverRingColor},
+		{set.Maneuver, "maneuver", ManeuverRingColor, false},
 		{set.KamikazeDistance, "kamikaze", KamikazeRingColor, false},
-		//{set.AttackRunLength, "attack runlength", AttackRunRingColor},
+		{set.AttackRunLength, "attack runlength", AttackRunRingColor, false},
 	}
 	for _, item := range unitRadii {
-		if item.radius == 0 {
+		//disable maneuver or attack runlength,too many rings.
+		if item.radius == 0 || item.label == "maneuver" || item.label == "attack runlength" {
 			continue
 		}
 		if skipSensors && item.sensor {

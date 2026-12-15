@@ -1,12 +1,8 @@
 package film
 
 import (
-	"encoding/json"
-	"fmt"
 	"image"
-	"image/png"
 	"math"
-	"os"
 	"path/filepath"
 	"sync"
 
@@ -47,89 +43,6 @@ var (
 
 	ingameAssetsDir = filepath.Join("internal", "film", "assets")
 )
-
-// InGameFaceNames 与 Python ALL_FACE 的 key 一致
-var InGameFaceNames = []string{"display", "body", "small", "normal", "medium", "large", "title"}
-
-// SetInGameAssetsDir 允许外部覆盖图集目录
-func SetInGameAssetsDir(dir string) { ingameAssetsDir = dir }
-
-// LoadInGameAtlases 加载全部字体面（幂等，可多次调用）
-func LoadInGameAtlases() error {
-	ingameFacesMu.Lock()
-	defer ingameFacesMu.Unlock()
-	for _, name := range InGameFaceNames {
-		if _, ok := ingameAtlasMap[name]; ok {
-			continue
-		}
-		f, err := loadInGameFace(name)
-		if err != nil {
-			return fmt.Errorf("load ingame face %s: %w", name, err)
-		}
-		ingameAtlasMap[name] = f
-	}
-	return nil
-}
-
-// InGameAtlasesReady 返回是否所有字体面都已加载
-func InGameAtlasesReady() bool {
-	ingameFacesMu.RLock()
-	defer ingameFacesMu.RUnlock()
-	for _, name := range InGameFaceNames {
-		if _, ok := ingameAtlasMap[name]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// InGameFace 按名称取字体面，未加载返回 nil
-func InGameFace(name string) *InGameAtlasFace {
-	ingameFacesMu.RLock()
-	defer ingameFacesMu.RUnlock()
-	return ingameAtlasMap[name]
-}
-
-// loadInGameFace 读取 {name}-cjk.json 与 {name}-cjk.png
-func loadInGameFace(name string) (*InGameAtlasFace, error) {
-	jsonPath := filepath.Join(ingameAssetsDir, name+"-cjk.json")
-	pngPath := filepath.Join(ingameAssetsDir, name+"-cjk.png")
-
-	raw, err := os.ReadFile(jsonPath)
-	if err != nil {
-		return nil, err
-	}
-	var meta ingameAtlasJSON
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", jsonPath, err)
-	}
-
-	pf, err := os.Open(pngPath)
-	if err != nil {
-		return nil, err
-	}
-	defer pf.Close()
-	img, err := png.Decode(pf)
-	if err != nil {
-		return nil, fmt.Errorf("decode %s: %w", pngPath, err)
-	}
-
-	glyphs := make(map[rune]ingameGlyphMeta, len(meta.Glyphs))
-	for s, gm := range meta.Glyphs {
-		rs := []rune(s)
-		if len(rs) != 1 {
-			continue
-		}
-		glyphs[rs[0]] = gm
-	}
-
-	return &InGameAtlasFace{
-		Name:   name,
-		Cap:    meta.Cap,
-		atlas:  img,
-		glyphs: glyphs,
-	}, nil
-}
 
 // ============================================================
 // 调色板反查（与 Python 端 PALETTE + DARKEN=0.85 完全一致）

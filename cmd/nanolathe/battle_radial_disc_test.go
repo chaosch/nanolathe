@@ -110,6 +110,7 @@ func TestRadialDiscRejectsACompositeWithoutAFacing(t *testing.T) {
 		t.Fatalf("disc = %dx%d, want nil when every child is a highlight", disc.Width, disc.Height)
 	}
 }
+
 // The authored unit picture wins over the page GAF: a mod that splits one
 // build cell into four facings leaves `unitpics` holding the building drawn
 // once, so the ring shows that picture and never the split composite.
