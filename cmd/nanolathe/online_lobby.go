@@ -693,6 +693,7 @@ func (g *gameShell) closeOnlineRoom() {
 		r.readyJob.abandon()
 	}
 	r.roomMap.stop()
+	g.closeOnlineChatLog()
 	r.prepared.close()
 	if r.lobby != nil {
 		_ = r.lobby.Close()
@@ -728,6 +729,7 @@ func (g *gameShell) pollOnlineLobby() {
 		g.leaveOnlineLobby(onlineRefusalText(err))
 		return
 	}
+	g.openOnlineChatLog()
 	if state.Started {
 		g.startOnlineBattle(state)
 		return

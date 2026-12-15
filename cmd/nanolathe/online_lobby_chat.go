@@ -13,8 +13,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/gui"
@@ -56,6 +59,15 @@ type onlineLobbyChat struct {
 	// lines are the players' "<name> text" lines and the lobby's own notices,
 	// such as why a line was not sent, oldest first.
 	lines []string
+	// from is the seat each of lines came from, in step with it: the sender's
+	// seat for a player's line, and -1 for this seat's own lines and the
+	// lobby's notices. A seat is who a line is from, so two players with one
+	// name are still told apart.
+	from []int
+	// log records every line in a file, so a room that disagreed can be read
+	// after the fact (§16.7). It is nil when the save directory could not take
+	// one, and the room then simply keeps no record.
+	log *os.File
 	// editing is set while the text line is open: Enter there sends it.
 	editing bool
 	// swallowRight is set by the right press that dropped the line, until the
@@ -64,9 +76,19 @@ type onlineLobbyChat struct {
 }
 
 func (c *onlineLobbyChat) add(line string) {
+	c.addFrom(-1, line)
+}
+
+// addFrom appends a line and the seat it came from, and records it.
+func (c *onlineLobbyChat) addFrom(seat int, line string) {
 	c.lines = append(c.lines, line)
+	c.from = append(c.from, seat)
+	if c.log != nil {
+		fmt.Fprintf(c.log, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), line)
+	}
 	if n := len(c.lines) - onlineChatKeep; n > 0 {
 		c.lines = append(c.lines[:0], c.lines[n:]...)
+		c.from = append(c.from[:0], c.from[n:]...)
 	}
 }
 
@@ -149,9 +171,9 @@ func (g *gameShell) pollOnlineChat() bool {
 	r := &g.online.room
 	lines := r.lobby.DrainChat(nil)
 	for _, line := range lines {
-		name := r.seatDisplayName(int(line.Seat))
-		r.chat.add("<" + name + "> " + line.Text)
-		g.noteOnlineReadyReport(name, line.Text)
+		seat := int(line.Seat)
+		r.chat.addFrom(seat, "<"+r.seatDisplayName(seat)+"> "+line.Text)
+		g.noteOnlineReadyReport(seat, line.Text)
 	}
 	return len(lines) != 0
 }
@@ -207,6 +229,47 @@ func (g *gameShell) closeOnlineChat(drop bool) {
 	p.Window.Header.EscDefault = "PrevMenu"
 }
 
+// openOnlineChatLog starts the room's record in the chat directory beside the
+// external locales directory (defaultLocalesDir): chat/<room code>.log, one
+// file per room, appended to when the same room is entered again so its
+// history stays in one place. A directory that cannot take it leaves the room
+// without one.
+func (g *gameShell) openOnlineChatLog() {
+	r := &g.online.room
+	if r.chat.log != nil || r.lobby == nil {
+		return
+	}
+	code := r.lobby.Code()
+	if code == "" {
+		return
+	}
+	locales, err := defaultLocalesDir()
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(filepath.Dir(locales), "chat")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, code+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	// A visit starts a new block, so the file shows where one session ended.
+	fmt.Fprintf(f, "--- %s ---\n", time.Now().Format("2006-01-02 15:04:05"))
+	r.chat.log = f
+}
+
+// closeOnlineChatLog closes the visit's record, if it has one.
+func (g *gameShell) closeOnlineChatLog() {
+	r := &g.online.room
+	if r.chat.log == nil {
+		return
+	}
+	_ = r.chat.log.Close()
+	r.chat.log = nil
+}
+
 // onlineReadyCheckLine is the lobby chat's report of a seat's Ready check:
 // two leading bytes each of content, mod, identity and rehearsal, in that
 // order, so two players can compare them at a glance when the Start door
@@ -250,9 +313,17 @@ func (g *gameShell) postOnlineReadyCheck(p *onlinePrepared) {
 	// Reports that arrived before this seat readied are answered now: the host
 	// answers, and it may ready last. Each answer is said once (postOnlineReadyDiff).
 	if r.isHost() {
-		for _, l := range append([]string(nil), r.chat.lines...) {
-			if name, _, ok := onlineReadyCheckReportLine(l); ok {
-				g.noteOnlineReadyReport(name, l)
+		self := int(r.lobby.Seat())
+		for i, l := range append([]string(nil), r.chat.lines...) {
+			seat := -1
+			if i < len(r.chat.from) {
+				seat = r.chat.from[i]
+			}
+			if seat < 0 || seat == self {
+				continue
+			}
+			if _, _, ok := onlineReadyCheckReportLine(l); ok {
+				g.noteOnlineReadyReport(seat, l)
 			}
 		}
 	}
@@ -275,9 +346,16 @@ func onlineDiffFields(mine, d [4][2]byte) []string {
 // the room who disagrees and where, instead of every seat speaking for itself.
 // A seat that readies before the host has nothing to answer until the host
 // readies, which then answers the reports already in the chat.
-func (g *gameShell) noteOnlineReadyReport(name, text string) {
+func (g *gameShell) noteOnlineReadyReport(seat int, text string) {
 	r := &g.online.room
 	if !r.isHost() {
+		return
+	}
+	// This seat's own reports are not other seats: an older one can carry
+	// digests of a configuration the host has since changed, and answering it
+	// would report a difference with itself. The seat says whose a line is,
+	// so a player who shares this seat's name is still answered.
+	if seat < 0 || seat == int(r.lobby.Seat()) {
 		return
 	}
 	p := r.prepared
@@ -292,6 +370,7 @@ func (g *gameShell) noteOnlineReadyReport(name, text string) {
 	if len(fields) == 0 {
 		return
 	}
+	name := r.seatDisplayName(seat)
 	if name == "" {
 		name = "another player"
 	}
@@ -382,19 +461,30 @@ func (g *gameShell) onlineDiffersText() string {
 		seen   [4]bool
 	}
 	var diffs []*seatDiff
-	byName := map[string]*seatDiff{}
-	for _, line := range r.chat.lines {
-		name, d, ok := onlineReadyCheckReportLine(line)
+	bySeat := map[int]*seatDiff{}
+	self := int(r.lobby.Seat())
+	for i, line := range r.chat.lines {
+		seat := -1
+		if i < len(r.chat.from) {
+			seat = r.chat.from[i]
+		}
+		// This seat's own older reports and the lobby's notices are not other
+		// seats' (§16.7); the seat, not the name, says whose a line is.
+		if seat < 0 || seat == self {
+			continue
+		}
+		_, d, ok := onlineReadyCheckReportLine(line)
 		if !ok || d == mine {
 			continue
 		}
-		if name == "" {
-			name = "another player"
-		}
-		diff := byName[name]
+		diff := bySeat[seat]
 		if diff == nil {
+			name := r.seatDisplayName(seat)
+			if name == "" {
+				name = "another player"
+			}
 			diff = &seatDiff{name: name}
-			byName[name] = diff
+			bySeat[seat] = diff
 			diffs = append(diffs, diff)
 		}
 		for n := range mine {

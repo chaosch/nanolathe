@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/nanolathe-gg/nanolathe/internal/client"
@@ -110,7 +111,8 @@ func TestOnlineLobbyChatRouting(t *testing.T) {
 	r.prepared = &onlinePrepared{key: r.key()}
 	g.activateGadget(localReadyLamp(g))
 	chatKeys(g, cl, append(append([]input.Token{chatEnter}, chatText("ready")...), chatEnter)...)
-	if !r.ready || len(fake.chats) != 3 || fake.chats[2].text != "ready" {
+	// Readying reports its check to the room, then the player's line follows.
+	if !r.ready || len(fake.chats) != 4 || !strings.HasPrefix(fake.chats[2].text, "#") || fake.chats[3].text != "ready" {
 		t.Fatalf("a ready player's chat: %+v", fake.chats)
 	}
 	// With only the older client left beside the host, chat is not offered.
