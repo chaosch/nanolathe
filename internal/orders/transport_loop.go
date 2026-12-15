@@ -367,12 +367,18 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 	if q == nil {
 		return 7
 	}
+	// Every arm below assigns n.Phase itself and returns 2 ("continue
+	// unchanged"). Returning 1 would increment the phase the arm just wrote and
+	// skip a step: the approach arm's 2 -> 3 advance became 2 -> 4, so the loop
+	// never spawned its unload record and the carrier sat still while the record
+	// re-armed forever. Code 1 is only for an arm that lets the pump advance the
+	// phase for it.
 	switch n.Phase {
 	case 0:
 		if len(u.Attachment.Cargo) != 0 {
 			n.Param1, n.Param3 = 0, 0 // a fresh approach window
 			n.Phase = 2
-			return 1
+			return 2
 		}
 		target := transportLoopScan(u, pickup)
 		if target == nil {
@@ -393,7 +399,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			n.RetailSubtypeUnitA = target.Handle
 			q.PushHead(id, NewNodeForOrder(id, target.Handle, target.X, target.Y, target.Z, tick, u.Handle, false))
 			n.Phase = 1
-			return 3
+			return 2
 		}
 		return 3
 	case 1:
@@ -401,14 +407,14 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			n.RetailSubtypeUnitA = 0  // the reservation is spent
 			n.Param1, n.Param3 = 0, 0 // a fresh approach window
 			n.Phase = 2
-			return 1
+			return 2
 		}
 		if transportLoopPendingPickup(u) {
 			return 3
 		}
 		n.RetailSubtypeUnitA = 0 // the pickup failed; release and rescan
 		n.Phase = 0
-		return 1
+		return 2
 	case 2:
 		// The retail unload drops the cargo the tick it runs, so the carrier has
 		// to be inside the drop box first. A carrier that cannot path there in
@@ -422,7 +428,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			n.Param1 = 0
 			n.Param3 = tick
 			n.Phase = 3
-			return 1
+			return 2
 		}
 		x, z, ok := transportLoopDropPoint(u, drop)
 		if !ok {
@@ -451,12 +457,12 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		q.PushHead(id, NewNodeForOrder(id, 0, x, u.Y, z, tick, u.Handle, false))
 		n.Param3 = tick // heartbeat: when the drop record was armed
 		n.Phase = 4
-		return 3
+		return 2
 	case 4:
 		if len(u.Attachment.Cargo) == 0 {
 			n.Param2 = 0 // a clean drop clears the retry budget
 			n.Phase = 0
-			return 1
+			return 2
 		}
 		if transportLoopPendingUnload(u) {
 			n.Param3 = tick
@@ -474,11 +480,11 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		if n.Param2 > transportLoopUnloadRetries {
 			n.Param2 = 0
 			n.Phase = 0
-			return 1
+			return 2
 		}
 		n.Param1, n.Param3 = 0, 0 // re-open the approach window
 		n.Phase = 2
-		return 1
+		return 2
 	}
 	return 7
 }
