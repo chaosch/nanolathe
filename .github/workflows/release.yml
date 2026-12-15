@@ -1,0 +1,112 @@
+# Builds the amd64 bundle for the three desktop platforms from a single runner.
+#
+# One runner, not a per-OS matrix: Go stamps vcs.modified from
+# `git status --porcelain`, and that counts untracked files. A macOS runner
+# leaves .DS_Store behind, a Windows runner leaves Thumbs.db, so under a
+# matrix each platform would stamp a different working-tree state and the
+# online build fingerprint would differ per platform with nothing in the log
+# to explain why. Cross-compiling from one runner keeps all three identical.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Every knob that decides build identity is set once, here. A stray GOFLAGS
+  # or GOAMD64 inherited from a developer shell is the classic way for two
+  # players' binaries to disagree while the commit is the same.
+  GOFLAGS: ''
+  CGO_ENABLED: '0'
+  GOAMD64: v1
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # vcs.revision only needs HEAD, but a tag build reads better with
+          # the tag object present.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          # Pinned to the `go` directive in go.mod (1.27.1), never a floating
+          # 1.27.x: the patch release alone changes generated code and with it
+          # the online build fingerprint.
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+
+      - name: refuse a dirty tree
+        run: |
+          # Untracked files count as a modification for VCS stamping, so an
+          # artifact directory inside the checkout would poison every stamp.
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+      - name: build the amd64 bundle
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dist"
+          mkdir -p "$out"
+          for target in windows/amd64 linux/amd64 darwin/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            ext=""
+            [ "$os" = windows ] && ext=.exe
+            GOOS=$os GOARCH=$arch go build \
+              -trimpath -buildvcs=true -mod=readonly -ldflags="-s -w" \
+              -o "$out/nanolathe-$os-$arch$ext" ./cmd/nanolathe
+            # The stamp ships beside the binary: it answers "which build is
+            # this player running?" without asking anyone for stderr output.
+            go version -m "$out/nanolathe-$os-$arch$ext" > "$out/$os-$arch.buildinfo"
+          done
+          ls -l "$out"
+
+      - name: check the bundle is reproducible
+        run: |
+          set -euo pipefail
+          # Two builds of the same tree must agree byte for byte. -trimpath,
+          # a pinned toolchain and no injected timestamps should guarantee it;
+          # if this ever fails, something path-, time- or environment-dependent
+          # has crept in and player fingerprints will drift for the same reason.
+          again="$RUNNER_TEMP/again"
+          mkdir -p "$again"
+          GOOS=linux GOARCH=amd64 go build \
+            -trimpath -buildvcs=true -mod=readonly -ldflags="-s -w" \
+            -o "$again/nanolathe-linux-amd64" ./cmd/nanolathe
+          first=$(sha256sum "$RUNNER_TEMP/dist/nanolathe-linux-amd64" | cut -d' ' -f1)
+          second=$(sha256sum "$again/nanolathe-linux-amd64" | cut -d' ' -f1)
+          echo "first=$first"
+          echo "again=$second"
+          test "$first" = "$second"
+
+      - name: confirm every stamp names this revision
+        run: |
+          set -euo pipefail
+          rev=$(git rev-parse HEAD)
+          for f in "$RUNNER_TEMP"/dist/*.buildinfo; do
+            echo "--- $f"
+            grep -E 'build[[:space:]]+(vcs\.(revision|modified)|GOOS|GOARCH|GOAMD64|CGO_ENABLED|GOFLAGS)' "$f" || true
+            grep -q "vcs.revision=$rev" "$f" \
+              || { echo "::error file=$f::$f was not stamped with $rev"; exit 1; }
+            grep -q 'vcs.modified=false' "$f" \
+              || { echo "::error file=$f::$f reports a dirty working tree"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nanolathe-amd64-${{ github.ref_name }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+# To publish instead of attaching an artifact, raise permissions to
+# `contents: write` and replace the upload step with a release step that
+# uploads ${{ runner.temp }}/dist/*. Keep the .buildinfo files in the release:
+# they are the only cheap record of what each player actually ran.
