@@ -278,6 +278,7 @@ type battleSession struct {
 	interfaceType         int
 	resourceQueueFeedback *resourceQueueFeedback // transient modern queue overlay; DESIGN_INTERFACE_HUD_INPUT §3.10
 	modernDrag            *battleCommandDrag     // modern command capture; DESIGN_INTERFACE_HUD_INPUT §3.11
+	transportPickup       *transportPickupRect   // first box of the two-rectangle transport gesture; nil until it is drawn
 	resourceClick         *resourceClick         // modern resource gesture receipt; DESIGN_INTERFACE_HUD_INPUT §3.10
 	economyPanel          economyPanelState      // Enhanced resource explanation and pointer capture
 	smartMakers           smartMakersState       // local input assistance; never serialized

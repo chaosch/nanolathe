@@ -255,6 +255,15 @@ var batch4 = []Descriptor{
 	{Name: "", StateLabel: "Ready", Class: 0x00, AckGroup: 15, StaticGate: 0x0, Presentation: HelperNone},
 }
 
+// batch5 is Nanolathe's extension batch. Its one row is the two-rectangle
+// transport loop: the carrier shuttles between a pickup area and a drop area
+// until the command is cancelled. The row is not a retail order, so it lives
+// in its own batch and the table sort below places it by name; every caller
+// reaches it through Lookup, never through a numeric identity [04 §3.1].
+var batch5 = []Descriptor{
+	{Name: "Transport_Loop", StateLabel: "Transporting", Class: 0x08, AckGroup: 12, StaticGate: 0x200, Presentation: HelperGoalResolveAck},
+}
+
 var table []Descriptor
 
 func init() { buildTable() }
@@ -311,16 +320,26 @@ func foldCompare(a, b string) int {
 // find Attack_Chase at all, which disables the chase attack of §3.5. No
 // other identity moves; GetBuilt keeps index 0x13 under either order.
 func buildTable() {
-	all := make([]Descriptor, 0, 68)
+	all := make([]Descriptor, 0, 69)
 	for _, batch := range [][]Descriptor{batch1, batch2, batch3, batch4} {
 		all = append(all, batch...)
 		sort.Slice(all, func(i, j int) bool { return foldCompare(all[i].Name, all[j].Name) < 0 })
 	}
-	table = all
+	// Extension rows follow the retail table so no retail identity moves: the
+	// researched numeric identities are the contract every authored order and
+	// every saved record depends on, and a new row inserted into the sorted
+	// run would shift VTOL_* and every name after it [04 §3.1][08 R-SAVE-02].
+	retailRows = len(all)
+	table = append(all, batch5...)
 	getBuiltID = Lookup("GetBuilt") // the row whose owner registers per queue
 	resolveRows()                   // every row this package names, resolved once
 	installHandlers()               // the table is not finished until its handlers are on it
 }
+
+// retailRows is the number of sorted retail descriptors at the front of the
+// table. Lookup binary-searches that prefix and scans the extension rows that
+// follow it.
+var retailRows int
 
 // The rows this package names by canonical string. Lookup is a fold-compare
 // binary search over 68 names, and the pump, the guard family, the parking
@@ -468,9 +487,16 @@ func Table() []Descriptor { return table }
 // the search and so silently reintroduced case-sensitive lookup for every name
 // spelled as the table spells it, leaving the fold to act only as a fallback.
 func Lookup(name string) ID {
-	i := sort.Search(len(table), func(i int) bool { return foldCompare(table[i].Name, name) >= 0 })
-	if i < len(table) && foldCompare(table[i].Name, name) == 0 {
+	i := sort.Search(retailRows, func(i int) bool { return foldCompare(table[i].Name, name) >= 0 })
+	if i < retailRows && foldCompare(table[i].Name, name) == 0 {
 		return ID(i)
+	}
+	// Extension rows are not part of the sorted run; they are few and are
+	// reached by a plain scan that cannot perturb a retail identity.
+	for j := retailRows; j < len(table); j++ {
+		if foldCompare(table[j].Name, name) == 0 {
+			return ID(j)
+		}
 	}
 	return 0
 }

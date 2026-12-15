@@ -395,6 +395,7 @@ var transportHandlers = []struct {
 	{"VTOL_Pickup", airTransportHandler},
 	{"VTOL_Unload", airTransportHandler},
 	{"BeCarried", beCarriedHandler},
+	{"Transport_Loop", transportLoopHandler},
 }
 
 func ensureTransportHandlers() {

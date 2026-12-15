@@ -8,8 +8,8 @@ import (
 
 func TestDescriptorTable(t *testing.T) {
 	tbl := Table()
-	if len(tbl) != 68 {
-		t.Fatalf("table len %d, want 68", len(tbl))
+	if len(tbl) != 69 {
+		t.Fatalf("table len %d, want 68 retail rows plus the Transport_Loop extension", len(tbl))
 	}
 	if tbl[0].Name != "" {
 		t.Fatalf("index 0 name %q, want empty sentinel", tbl[0].Name)
@@ -31,9 +31,10 @@ func TestDescriptorTable(t *testing.T) {
 			t.Fatalf("DescriptorFor Lookup %q got %q", name, DescriptorFor(id).Name)
 		}
 	}
-	// The table is sorted with the C runtime's case-insensitive compare, the
-	// same comparator Lookup searches with [04 R-STANCE-01 §9].
-	for i := 1; i < len(tbl); i++ {
+	// The retail prefix is sorted with the C runtime's case-insensitive compare,
+	// the same comparator Lookup searches with [04 R-STANCE-01 §9]. Extension
+	// rows follow it and are reached by Lookup's scan, not by that search.
+	for i := 1; i < retailRows; i++ {
 		if foldCompare(tbl[i-1].Name, tbl[i].Name) >= 0 {
 			t.Fatalf("table not sorted at %d: %q >= %q", i-1, tbl[i-1].Name, tbl[i].Name)
 		}
@@ -156,8 +157,14 @@ func TestDescriptorTableMatchesResearch(t *testing.T) {
 	if len(researchRows) != 68 {
 		t.Fatalf("transcription has %d rows, want 68", len(researchRows))
 	}
-	if len(tbl) != len(researchRows) {
-		t.Fatalf("table len %d, want %d", len(tbl), len(researchRows))
+	if len(tbl) != len(researchRows)+1 {
+		t.Fatalf("table len %d, want %d retail rows plus one extension", len(tbl), len(researchRows))
+	}
+	if retailRows != len(researchRows) {
+		t.Fatalf("retail rows %d, want %d", retailRows, len(researchRows))
+	}
+	if tbl[retailRows].Name != "Transport_Loop" {
+		t.Fatalf("extension row %q, want Transport_Loop", tbl[retailRows].Name)
 	}
 	for i, w := range researchRows {
 		d := tbl[i]

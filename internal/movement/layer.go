@@ -26,6 +26,8 @@
 package movement
 
 import (
+	"sync"
+
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
@@ -218,12 +220,22 @@ func (l *ClassLayer) Value(x, z int32) uint8 {
 	return uint8((l.cells[(z>>4)*l.W+x] >> (uint(z&15) * 2)) & 3)
 }
 
+// restampMu serializes restamps. The tier scratch the classifier reads is a
+// per-layer field rather than a local, so two restamps running at once — the
+// yard Transaction of a factory opening one while another commit stamps the
+// same layer — would interleave their windows and read one rectangle's offsets
+// against the other's buffer. Retail runs these synchronously inside the
+// calling phase, which is why the overlap is only reachable here.
+var restampMu sync.Mutex
+
 // RestampRect rewrites each candidate anchor through the footprint classifier
 // and clips the anchor rectangle to the layer [04 R-MOV-03 §3].
 func (l *ClassLayer) RestampRect(x1, z1, x2, z2 int32) {
 	if l == nil {
 		return
 	}
+	restampMu.Lock()
+	defer restampMu.Unlock()
 	if x1 < 0 {
 		x1 = 0
 	}
@@ -242,10 +254,15 @@ func (l *ClassLayer) RestampRect(x1, z1, x2, z2 int32) {
 	// bounds agree on a loaded map because those strips are voided
 	// [03 R-TERR-01 §2].
 	fx, fz := l.footprintSize()
-	l.fillRestampTiers(x1, z1, x2, z2, fx, fz)
+	ax2, az2 := l.fillRestampTiers(x1, z1, x2, z2, fx, fz)
 	for z := z1; z <= z2; z++ {
 		for x := x1; x <= x2; x++ {
-			if x+fx >= l.W || z+fz >= l.H {
+			// Only the anchors the window actually covers reach the
+			// classifier. The two tests agree by construction — ax2 is
+			// min(x2, W-fx-1) — but the window bound is the one that keeps
+			// classifyTiers inside restampTiers, so it is stated here rather
+			// than inferred at the read.
+			if x+fx >= l.W || z+fz >= l.H || x > ax2 || z > az2 {
 				l.setValue(x, z, LayerBlocked)
 				continue
 			}
@@ -265,11 +282,15 @@ func (l *ClassLayer) RestampRect(x1, z1, x2, z2 int32) {
 // a restamp writes, so reading each cell once gives every anchor the same
 // tiers; classifyTiers then applies classify's own rule to them. Only the
 // anchors the restamp bound leaves to the classifier are covered.
-func (l *ClassLayer) fillRestampTiers(x1, z1, x2, z2, fx, fz int32) {
+//
+// It returns the clipped high corner of the classified anchors so the caller
+// walks exactly the rectangle this window covers.
+func (l *ClassLayer) fillRestampTiers(x1, z1, x2, z2, fx, fz int32) (int32, int32) {
 	ax2, az2 := min(x2, l.W-fx-1), min(z2, l.H-fz-1)
 	if ax2 < x1 || az2 < z1 {
 		l.restampW = 0
-		return
+		l.restampX, l.restampZ = x1-1, z1-1
+		return x1 - 1, z1 - 1
 	}
 	l.restampX, l.restampZ = x1-1, z1-1
 	l.restampW = ax2 + fx - l.restampX + 1
@@ -286,6 +307,7 @@ func (l *ClassLayer) fillRestampTiers(x1, z1, x2, z2, fx, fz int32) {
 			i++
 		}
 	}
+	return ax2, az2
 }
 
 // classifyTiers classifies one anchor fillRestampTiers covered, from the
@@ -302,11 +324,31 @@ func (l *ClassLayer) fillRestampTiers(x1, z1, x2, z2, fx, fz int32) {
 // (layer_reference_test.go), which this is tested against.
 func (l *ClassLayer) classifyTiers(x, z, fx, fz int32) uint8 {
 	stride := int(l.restampW)
+	if stride <= 0 {
+		// No window this restamp: nothing to classify against.
+		return LayerBlocked
+	}
 	// base addresses the ring's low corner, (x-1, z-1).
 	base := int(z-1-l.restampZ)*stride + int(x-1-l.restampX)
+	// The scratch is truncated rather than indexed past: an anchor whose ring
+	// reaches beyond the window reads what the window holds. Reading the
+	// scratch out of range was the crash; clamping keeps the verdict on the
+	// conservative side and the stamp alive.
+	window := func(lo, hi int) []uint8 {
+		if lo < 0 {
+			return nil
+		}
+		if hi > len(l.restampTiers) {
+			hi = len(l.restampTiers)
+		}
+		if lo >= hi {
+			return nil
+		}
+		return l.restampTiers[lo:hi]
+	}
 	result := LayerClear
 	for dz := 1; dz <= int(fz); dz++ {
-		row := l.restampTiers[base+dz*stride+1 : base+dz*stride+1+int(fx)]
+		row := window(base+dz*stride+1, base+dz*stride+1+int(fx))
 		for _, v := range row {
 			switch v {
 			case LayerBlocked:
@@ -320,7 +362,7 @@ func (l *ClassLayer) classifyTiers(x, z, fx, fz int32) uint8 {
 		return result
 	}
 	for dz := 0; dz < int(fz)+2; dz++ {
-		row := l.restampTiers[base+dz*stride : base+dz*stride+int(fx)+2]
+		row := window(base+dz*stride, base+dz*stride+int(fx)+2)
 		for _, v := range row {
 			if v != LayerClear {
 				return LayerSteep

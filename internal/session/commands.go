@@ -1854,6 +1854,13 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
 // feature entries keep their place (§7.4.3).
 func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutcome {
 	c := &b.c
+	// Transport_Loop is one record per carrier, not one record per point. The
+	// four targets are the two rectangles' opposite corners, so the batch
+	// expansion below (which is right for a reclaim area) would spawn four
+	// loops per carrier. Fold them into one record instead.
+	if int(c.Order.Code) == int(orders.Lookup("Transport_Loop")) {
+		return s.applyBoundTransportLoop(b, tick)
+	}
 	handles, outcome := s.boundActorList(b)
 	for _, h := range handles {
 		u := s.humanUnit(h)
@@ -1890,6 +1897,70 @@ func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutc
 		}
 	}
 	return outcome
+}
+
+// applyBoundTransportLoop folds the four corner targets of the transport
+// gesture into one loop record per carrier. The targets arrive as pickup
+// corner A, pickup corner B, drop corner A, drop corner B; each rectangle is
+// stored as vertex plus size in the record's RetailSubtypeWords32, which the
+// checkpoint codec already preserves [see orders/transport_loop.go].
+func (s *Session) applyBoundTransportLoop(b *boundCommand, tick uint32) CommandOutcome {
+	c := &b.c
+	if len(c.Order.Targets) != 4 {
+		return CommandNoOp
+	}
+	handles, outcome := s.boundActorList(b)
+	if outcome != CommandApplied {
+		return outcome
+	}
+	id := orders.Lookup("Transport_Loop")
+	if id == 0 {
+		return CommandNoOp
+	}
+	px, pz, pw, ph := transportRectFromCorners(c.Order.Targets[0].Position, c.Order.Targets[1].Position)
+	dx, dz, dw, dh := transportRectFromCorners(c.Order.Targets[2].Position, c.Order.Targets[3].Position)
+	words := orders.PackTransportLoopWords(px, pz, pw, ph, dx, dz, dw, dh, nil)
+	queued := c.Order.Queued
+	for _, h := range handles {
+		u := s.humanUnit(h)
+		if u == nil || u.Def == nil || !u.Def.CanLoad {
+			continue
+		}
+		s.bindOrderQueue(u)
+		q := orders.QueueForUnit(u)
+		if q == nil {
+			continue
+		}
+		if !queued {
+			q.PurgeUnprotected()
+			q.DropLeadingAutoOps()
+		}
+		n := orders.NewNodeForOrder(id, 0, px, u.Y, pz, tick, u.Handle, queued)
+		n.RetailSubtypeWords32 = words
+		q.Push(id, n)
+		queued = true
+	}
+	return outcome
+}
+
+// transportRectFromCorners turns two opposite corners into vertex plus size.
+func transportRectFromCorners(a, b orders.ResolvePos) (x, z, w, h numeric.Fixed) {
+	x, z = a.X, a.Z
+	if b.X < x {
+		x = b.X
+	}
+	if b.Z < z {
+		z = b.Z
+	}
+	w = a.X - b.X
+	if w < 0 {
+		w = -w
+	}
+	h = a.Z - b.Z
+	if h < 0 {
+		h = -h
+	}
+	return x, z, w, h
 }
 
 // applyBoundCancelQueuedMove removes the tracked queued moves the named

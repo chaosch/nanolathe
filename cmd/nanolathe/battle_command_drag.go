@@ -96,6 +96,11 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 			return false
 		}
 	case input.LatchRepair, input.LatchReclaim, input.LatchMove:
+	case input.LatchPickup, input.LatchUnload:
+		// Load and Unload both arm the two-rectangle transport gesture; the key
+		// decides which rectangle is drawn first. The first release stores that
+		// box and keeps the latch armed, the second release submits the loop
+		// (see the commit branch in updateCommandDrag).
 	case input.LatchNormal:
 		if modifiers.Ctrl {
 			return false
@@ -268,6 +273,40 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				return true
 			}
 			b.dispatchAreaWork(f, hud.LatchToCode(d.latch), targets, modifiers.Shift)
+		case input.LatchPickup, input.LatchUnload:
+			// A click is not a box. It keeps the retail single-target meaning
+			// of the latch — pick the unit under the pointer — so an armed
+			// Load/Unload never swallows the click that would select a unit.
+			if !d.dragged {
+				code := hud.LatchToCode(d.latch)
+				if code != 0 && b.orderSelected(code, d.pressX, d.pressY, modifiers.Shift) {
+					if modifiers.Shift {
+						b.battleState().Input.ShiftLatchSticky = true
+					} else {
+						b.resetOrderLatch()
+					}
+				}
+				return true
+			}
+			// Two drags make the loop: the first stores one rectangle and
+			// keeps the latch armed, the second submits both. Load draws the
+			// pickup box first, Unload draws the drop box first.
+			if b.transportPickup == nil {
+				b.transportPickup = &transportPickupRect{start: d.start, end: d.end, drop: d.latch == input.LatchUnload}
+				b.playUICue(cl, "oktobuild")
+				return true
+			}
+			if len(b.selectedHandlesInSlotOrder()) == 0 {
+				// The gesture outlived its selection; disarm instead of leaving
+				// the player with a latch that keeps drawing boxes.
+				b.resetOrderLatch()
+				return true
+			}
+			b.dispatchTransportLoop(cl, d, modifiers.Shift)
+			// One loop per gesture: disarm, or every later drag would draw a
+			// command box instead of selecting units.
+			b.resetOrderLatch()
+			return true
 		default:
 			actors := b.dragMoveActors(f)
 			points := make([]dragPoint, len(actors))
@@ -644,6 +683,48 @@ func dragGroundPosition(cl *client.Client, p dragPoint) orders.ResolvePos {
 	return orders.ResolvePos{X: x, Y: cl.GroundHeightAt(x, z), Z: z}
 }
 
+// transportPickupRect is the first box of the two-rectangle transport
+// gesture, held between the two releases. It is presentation state only: the
+// submitted command carries both rectangles, so nothing here survives a
+// reload or reaches the simulation.
+type transportPickupRect struct {
+	start, end dragPoint
+	// drop is set when this first box is the drop rectangle, which is what an
+	// Unload-armed gesture draws before the pickup box.
+	drop bool
+}
+
+// dispatchTransportLoop folds the stored pickup box and the current drop box
+// into one Transport_Loop command. The four targets are the rectangles'
+// opposite corners, in pickup-then-drop order; the session folds them into a
+// single record per carrier instead of one record per point.
+func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleCommandDrag, queued bool) {
+	if b.transportPickup == nil || cl == nil {
+		return
+	}
+	// The gesture may have drawn either rectangle first; the command always
+	// carries pickup then drop, so the stored box is swapped into place.
+	pickup, drop := *b.transportPickup, transportPickupRect{start: d.start, end: d.end}
+	if pickup.drop {
+		pickup, drop = drop, pickup
+	}
+	handles := b.selectedHandlesInSlotOrder()
+	if len(handles) == 0 {
+		return
+	}
+	code := int(orders.Lookup("Transport_Loop"))
+	if code == 0 {
+		return
+	}
+	targets := []session.HumanOrderTarget{
+		{Position: dragGroundPosition(cl, pickup.start)},
+		{Position: dragGroundPosition(cl, pickup.end)},
+		{Position: dragGroundPosition(cl, drop.start)},
+		{Position: dragGroundPosition(cl, drop.end)},
+	}
+	_ = b.DispatchOrderCommand(session.HumanOrderCommand{Handles: handles, Code: code, Targets: targets, Queued: queued})
+}
+
 // All markers use the same world overlay transform as queued orders. Keeping
 // pointer coordinates out of this bracket preserves detail and strategic zoom.
 func (b *battleSession) drawCommandDrag(cl *client.Client) {
@@ -688,12 +769,21 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 		p, q := project(dragGroundPosition(cl, a)), project(dragGroundPosition(cl, z))
 		cl.UIWorldLine(p.X, p.Y, q.X, q.Y, green)
 	}
-	if d.latch == input.LatchRepair || d.latch == input.LatchReclaim {
-		a, z := d.start, d.end
+	box := func(a, z dragPoint) {
 		line(a, dragPoint{z.x, a.z})
 		line(dragPoint{z.x, a.z}, z)
 		line(z, dragPoint{a.x, z.z})
 		line(dragPoint{a.x, z.z}, a)
+	}
+	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
+		// The stored pickup box stays on screen while the drop box is drawn.
+		if b.transportPickup != nil {
+			box(b.transportPickup.start, b.transportPickup.end)
+		}
+		box(d.start, d.end)
+	} else if d.latch == input.LatchRepair || d.latch == input.LatchReclaim {
+		a, z := d.start, d.end
+		box(a, z)
 		for _, target := range b.dragAreaTargets(presented, d) {
 			mark(target.Position)
 		}

@@ -386,6 +386,11 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 			} else {
 				b.resetOrderLatch()
 			}
+		} else if b.battleState().Input.Latch == input.LatchPickup || b.battleState().Input.Latch == input.LatchUnload {
+			// These two lead a two-box gesture rather than a re-aim, so a
+			// refused click must not leave the latch armed: that would trap
+			// every later press in box-drawing mode.
+			b.resetOrderLatch()
 		}
 		b.battleState().Input.PlaceCaptured = true
 		return
