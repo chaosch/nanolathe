@@ -84,7 +84,15 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 		return false
 	}
 	f, ok := b.currentSnapshot()
-	if !ok || len(f.Selection.Handles) == 0 {
+	if !ok {
+		return false
+	}
+	// The two-box transport gesture is drawn before it needs carriers: the
+	// player arms Load/Unload, drags a region, and expects the outline at
+	// once. Every other gesture keeps the retail precondition that the command
+	// has a selection to apply to, but a region still has to be picked before
+	// there is anything to test against it.
+	if len(f.Selection.Handles) == 0 && state.Latch != input.LatchPickup && state.Latch != input.LatchUnload {
 		return false
 	}
 	button := input.MouseButtonLeft
@@ -160,8 +168,16 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 	}
 	state := &b.battleState().Input
 	f, ok := b.currentSnapshot()
+	// The two-box transport gesture picks its carriers from the region it
+	// draws, so a selection that changes between the boxes is expected and
+	// must not cancel the capture; the other gestures apply to the selection
+	// they captured on the press edge and retire when it moves.
+	selectionMoved := !slices.Equal(f.Selection.Handles, d.selection)
+	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
+		selectionMoved = false
+	}
 	cancelled := !ok || cl == nil || !cl.Enhanced() || !cl.IsFocused() || b.palettePointerOwned ||
-		state.Latch != d.latch || state.BuildDef != d.product || !slices.Equal(f.Selection.Handles, d.selection) ||
+		state.Latch != d.latch || state.BuildDef != d.product || selectionMoved ||
 		(d.product != "" && f.CommandPage.Builder != d.builder)
 	// The two gap keys belong to this capture: they widen or narrow the row
 	// while the button is still down, and no other consumer sees the press

@@ -27,11 +27,19 @@ func (b *battleSession) resetOrderLatch() {
 	}
 	// These panels are presentation-only; their iteration order has no effect
 	// on simulation or on another panel's state.
+	//
+	// Every command button is authored as a toggle (attribute 0x40), and the
+	// keyboard path flips that toggle before it dispatches: a button left
+	// depressed by an earlier arm makes the NEXT accelerator press write
+	// status 0, which orderButtonGate reads as gate zero and ParseButtonLatch
+	// turns into the idle latch. The arm then silently does nothing — for the
+	// two-box Load/Unload gesture that is "no rectangle ever appears". Resetting
+	// the group with the latch is what keeps the next press an arm instead of a
+	// cancel.
 	for window, panel := range b.hud.palettePanels {
 		for i, gad := range window.Gadgets {
-			if gad.Kind == gui.KindButton && commandButtonName(gad.Name) == "STOP" {
+			if gad.Kind == gui.KindButton && commandButtonName(gad.Name) != "" {
 				panel.ClearButtonGroup(i)
-				break
 			}
 		}
 	}

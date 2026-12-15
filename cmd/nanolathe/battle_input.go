@@ -369,9 +369,15 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 
-	if mouse.Pressed(input.MouseButtonLeft) && b.battleState().Input.Latch != input.LatchNormal {
+	// Load and Unload lead the two-box region gesture. beginCommandDrag owns
+	// their press whenever it can start; when it cannot, the press must fall
+	// through to plain selection instead of being swallowed here, so the
+	// player can still pick carriers first and keep the armed latch.
+	pressLatch := b.battleState().Input.Latch
+	twoBoxLatch := pressLatch == input.LatchPickup || pressLatch == input.LatchUnload
+	if mouse.Pressed(input.MouseButtonLeft) && pressLatch != input.LatchNormal && !twoBoxLatch {
 		issued := false
-		code := hud.LatchToCode(b.battleState().Input.Latch)
+		code := hud.LatchToCode(pressLatch)
 		if code != 0 {
 			// A Community wreck-snap reclaim is resolved inside orderSelected.
 			issued = b.orderSelected(code, mx, my, pointerModifiers.Shift)
@@ -386,11 +392,6 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 			} else {
 				b.resetOrderLatch()
 			}
-		} else if b.battleState().Input.Latch == input.LatchPickup || b.battleState().Input.Latch == input.LatchUnload {
-			// These two lead a two-box gesture rather than a re-aim, so a
-			// refused click must not leave the latch armed: that would trap
-			// every later press in box-drawing mode.
-			b.resetOrderLatch()
 		}
 		b.battleState().Input.PlaceCaptured = true
 		return
