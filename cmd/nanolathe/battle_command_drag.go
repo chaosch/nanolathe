@@ -75,10 +75,21 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 	if !mouse.Pressed(input.MouseButtonLeft) && !mouse.Pressed(input.MouseButtonRight) {
 		return false
 	}
-	if cl == nil || !cl.Enhanced() || !cl.IsFocused() || b.cam == nil || b.cat == nil || b.sess == nil {
+	if cl == nil || !cl.IsFocused() || b.cam == nil || b.cat == nil || b.sess == nil {
 		return false
 	}
 	state := &b.battleState().Input
+	// Classic presents the same Fill and Line primitives as Modern, so the armed
+	// command captures run there too. Only the build drag and the Alt-left move
+	// stay Modern-only: Classic binds Alt to additive selection and keeps
+	// placement on the plain click path.
+	if !cl.Enhanced() {
+		switch state.Latch {
+		case input.LatchRepair, input.LatchReclaim, input.LatchMove, input.LatchPickup, input.LatchUnload:
+		default:
+			return false
+		}
+	}
 	mx, my := int32(mouse.X), int32(mouse.Y)
 	if state.HUDCaptured || state.PlaceCaptured || state.DragActive || b.palettePointerOwned || b.classifyPointer(mx, my) != battlePointerViewport {
 		return false
@@ -152,6 +163,13 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 	d := &battleCommandDrag{button: button, latch: state.Latch, product: state.BuildDef, builder: f.CommandPage.Builder,
 		selection: slices.Clone(f.Selection.Handles), start: p, end: p, pressX: mx, pressY: my, path: []dragPoint{p}, grid: modifiers.Alt,
 		gap: b.buildDragGap()}
+	// Load and Unload own their box. A build product left selected in the sidebar
+	// survives the latch write, and drawCommandDrag tests d.product before d.latch:
+	// with a product set the transport gesture takes the build branch, draws its
+	// (empty) site list and returns before a single edge is emitted.
+	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
+		d.product = ""
+	}
 	if state.Latch == input.LatchMobileBuild {
 		b.updatePlacement(mx, my)
 		if def, ok := b.cat.Unit(d.product); ok {
@@ -180,12 +198,16 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 	// must not cancel the capture; the other gestures apply to the selection
 	// they captured on the press edge and retire when it moves.
 	selectionMoved := !slices.Equal(f.Selection.Handles, d.selection)
-	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
+	// The two-box transport gesture owns its box end to end: the sidebar's build
+	// product and the builder page are not inputs to it, so neither may retire
+	// the capture between the two rectangles.
+	transport := d.latch == input.LatchPickup || d.latch == input.LatchUnload
+	if transport {
 		selectionMoved = false
 	}
-	cancelled := !ok || cl == nil || !cl.Enhanced() || !cl.IsFocused() || b.palettePointerOwned ||
-		state.Latch != d.latch || state.BuildDef != d.product || selectionMoved ||
-		(d.product != "" && f.CommandPage.Builder != d.builder)
+	cancelled := !ok || cl == nil || !cl.IsFocused() || b.palettePointerOwned ||
+		state.Latch != d.latch || (!transport && state.BuildDef != d.product) || selectionMoved ||
+		(!transport && d.product != "" && f.CommandPage.Builder != d.builder)
 	// The two gap keys belong to this capture: they widen or narrow the row
 	// while the button is still down, and no other consumer sees the press
 	// (interface §3.11).
@@ -745,14 +767,33 @@ func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleComman
 		{Position: dragGroundPosition(cl, drop.start)},
 		{Position: dragGroundPosition(cl, drop.end)},
 	}
-	_ = b.DispatchOrderCommand(session.HumanOrderCommand{Handles: handles, Code: code, Targets: targets, Queued: queued})
+	if err := b.DispatchOrderCommand(session.HumanOrderCommand{Handles: handles, Code: code, Targets: targets, Queued: queued}); err != nil {
+		// A rejected dispatch used to vanish here, which reads as "nothing
+		// happened" at the pointer. Surface it where the player is looking.
+		if ring := b.messageRing(); ring != nil {
+			ring.PostSilent(err.Error(), 0, b.currentTick())
+		}
+		return
+	}
+	// Keep both rectangles on the ground: the latch retires on dispatch, and a
+	// loop whose area is invisible afterwards is impossible to reason about.
+	b.transportMarks = []transportPickupRect{
+		{start: pickup.start, end: pickup.end},
+		{start: drop.start, end: drop.end, drop: true},
+	}
+	// Confirm the dispatch on screen. Without it the only difference between
+	// "the gesture never submitted" and "the order was dropped server-side" is
+	// silence, which reads the same to the player.
+	if ring := b.messageRing(); ring != nil {
+		ring.PostSilent("Transport loop dispatched", 0, b.currentTick())
+	}
 }
 
 // All markers use the same world overlay transform as queued orders. Keeping
 // pointer coordinates out of this bracket preserves detail and strategic zoom.
 func (b *battleSession) drawCommandDrag(cl *client.Client) {
 	d := b.modernDrag
-	if d == nil || cl == nil || !cl.Enhanced() || b.cam == nil {
+	if d == nil || cl == nil || b.cam == nil {
 		return
 	}
 	green, red := cl.GUIColor(hud.GhostColorLegal), cl.GUIColor(hud.GhostColorIllegal)
@@ -783,116 +824,157 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 		return
 	}
 	presented, _ := b.presentedSnapshot(cl)
-	project := func(pos orders.ResolvePos) hud.QueuePoint {
-		x, y := cl.WorldToScreenPx(pos.X, pos.Y, pos.Z)
-		return hud.QueuePoint{X: x - camera.OriginX, Y: y - camera.OriginY}
-	}
+	project := func(pos orders.ResolvePos) hud.QueuePoint { return b.dragProject(cl, pos) }
 	mark := func(pos orders.ResolvePos) { p := project(pos); cl.UIFrameRect(int(p.X)-3, int(p.Y)-3, 7, 7, green) }
-	// An edge follows the ground instead of cutting through it: joining the two
-	// corners in screen space draws one chord over every hill between them, and
-	// an outline that ignores terrain reads as a floating rectangle. The edge is
-	// resampled every few cells, and each sample takes its own ground height the
-	// same way a placed build site does.
-	const dragGroundStep = 8
-	// Edges are rasterised into the fill channel rather than the indexed line
-	// channel. The two are separate sink families, and a box whose whole outline
-	// is lines disappears completely when the line family emits nothing for it —
-	// the repair and reclaim boxes still show because they also draw corner
-	// frames and fills. Each row of the rasterised edge becomes one 1px-high
-	// fill, which is the same pixels the software line walker would write.
-	edge := func(p, q hud.QueuePoint) {
-		x0, y0, x1, y1 := p.X, p.Y, q.X, q.Y
-		dx, dy := x1-x0, y1-y0
-		adx, ady := dx, dy
-		if adx < 0 {
-			adx = -adx
-		}
-		if ady < 0 {
-			ady = -ady
-		}
-		sx, sy := int32(1), int32(1)
-		if dx < 0 {
-			sx = -1
-		}
-		if dy < 0 {
-			sy = -1
-		}
-		err := adx - ady
-		runY, minX, maxX := y0, x0, x0
-		flush := func() { cl.UIFillRect(int(minX), int(runY), int(maxX-minX+1), 1, green) }
-		for {
-			if y0 != runY {
-				flush()
-				runY, minX, maxX = y0, x0, x0
-			}
-			if x0 < minX {
-				minX = x0
-			}
-			if x0 > maxX {
-				maxX = x0
-			}
-			if x0 == x1 && y0 == y1 {
-				break
-			}
-			e2 := 2 * err
-			if e2 > -ady {
-				err -= ady
-				x0 += sx
-			}
-			if e2 < adx {
-				err += adx
-				y0 += sy
-			}
-		}
-		flush()
-	}
-	line := func(a, z dragPoint) {
-		dx, dz := z.x-a.x, z.z-a.z
-		span := dx
-		if span < 0 {
-			span = -span
-		}
-		if dz < 0 && -dz > span {
-			span = -dz
-		} else if dz > 0 && dz > span {
-			span = dz
-		}
-		steps := span / dragGroundStep
-		if steps < 1 {
-			steps = 1
-		}
-		prev := project(dragGroundPosition(cl, a))
-		for i := int32(1); i <= steps; i++ {
-			p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
-			cur := project(dragGroundPosition(cl, p))
-			edge(prev, cur)
-			prev = cur
-		}
-	}
-	box := func(a, z dragPoint) {
-		line(a, dragPoint{z.x, a.z})
-		line(dragPoint{z.x, a.z}, z)
-		line(z, dragPoint{a.x, z.z})
-		line(dragPoint{a.x, z.z}, a)
-	}
 	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
-		// The stored pickup box stays on screen while the drop box is drawn.
+		// The two boxes are different areas, so they carry different colours:
+		// the pickup rectangle is legal green, the drop rectangle is the amber
+		// clearance tone. The stored first box keeps its own meaning while the
+		// second one is drawn.
+		loadColor := cl.GUIColor(hud.GhostColorLegal)
+		dropColor := cl.GUIColor(hud.GhostColorClearance)
 		if b.transportPickup != nil {
-			box(b.transportPickup.start, b.transportPickup.end)
+			c := loadColor
+			if b.transportPickup.drop {
+				c = dropColor
+			}
+			b.dragBox(cl, b.transportPickup.start, b.transportPickup.end, c)
 		}
-		box(d.start, d.end)
+		cur := loadColor
+		if d.latch == input.LatchUnload {
+			cur = dropColor
+		}
+		b.dragBox(cl, d.start, d.end, cur)
 	} else if d.latch == input.LatchRepair || d.latch == input.LatchReclaim {
 		a, z := d.start, d.end
-		box(a, z)
+		b.dragBox(cl, a, z, green)
 		for _, target := range b.dragAreaTargets(presented, d) {
 			mark(target.Position)
 		}
 	} else {
 		for i := 1; i < len(d.path); i++ {
-			line(d.path[i-1], d.path[i])
+			b.dragLine(cl, d.path[i-1], d.path[i], green)
 		}
 		for _, p := range dragSamplePath(d.path, len(b.dragMoveActors(presented))) {
 			mark(dragGroundPosition(cl, p))
 		}
+	}
+}
+
+// dragProject maps a world position to the UI-space pixel the world overlay
+// draws in: the camera's own projection, minus the battle screen origin.
+func (b *battleSession) dragProject(cl *client.Client, pos orders.ResolvePos) hud.QueuePoint {
+	x, y := cl.WorldToScreenPx(pos.X, pos.Y, pos.Z)
+	return hud.QueuePoint{X: x - camera.OriginX, Y: y - camera.OriginY}
+}
+
+// dragGroundStep is how many cells one ground-following edge segment spans
+// before it resamples the terrain height.
+const dragGroundStep = 8
+
+// rasterDragEdge fills one edge segment as horizontal runs. Edges go through
+// the fill family rather than the indexed line family, so a box cannot vanish
+// when the line sink emits nothing for it; each run is three rows tall because
+// a single row is lost against terrain detail at the zooms players use.
+func rasterDragEdge(cl *client.Client, p, q hud.QueuePoint, color uint8) {
+	x0, y0, x1, y1 := p.X, p.Y, q.X, q.Y
+	dx, dy := x1-x0, y1-y0
+	adx, ady := dx, dy
+	if adx < 0 {
+		adx = -adx
+	}
+	if ady < 0 {
+		ady = -ady
+	}
+	sx, sy := int32(1), int32(1)
+	if dx < 0 {
+		sx = -1
+	}
+	if dy < 0 {
+		sy = -1
+	}
+	err := adx - ady
+	runY, minX, maxX := y0, x0, x0
+	flush := func() {
+		for off := -1; off <= 1; off++ {
+			cl.UIFillRect(int(minX), int(runY)+off, int(maxX-minX+1), 1, color)
+		}
+	}
+	for {
+		if y0 != runY {
+			flush()
+			runY, minX, maxX = y0, x0, x0
+		}
+		if x0 < minX {
+			minX = x0
+		}
+		if x0 > maxX {
+			maxX = x0
+		}
+		if x0 == x1 && y0 == y1 {
+			break
+		}
+		e2 := 2 * err
+		if e2 > -ady {
+			err -= ady
+			x0 += sx
+		}
+		if e2 < adx {
+			err += adx
+			y0 += sy
+		}
+	}
+	flush()
+}
+
+// dragLine resamples one rectangle edge along the ground, so the outline
+// follows hills instead of cutting a chord across them.
+func (b *battleSession) dragLine(cl *client.Client, a, z dragPoint, color uint8) {
+	dx, dz := z.x-a.x, z.z-a.z
+	span := dx
+	if span < 0 {
+		span = -span
+	}
+	if dz < 0 && -dz > span {
+		span = -dz
+	} else if dz > 0 && dz > span {
+		span = dz
+	}
+	steps := span / dragGroundStep
+	if steps < 1 {
+		steps = 1
+	}
+	prev := b.dragProject(cl, dragGroundPosition(cl, a))
+	for i := int32(1); i <= steps; i++ {
+		p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
+		cur := b.dragProject(cl, dragGroundPosition(cl, p))
+		rasterDragEdge(cl, prev, cur, color)
+		prev = cur
+	}
+}
+
+// dragBox outlines a rectangle with four ground-following edges.
+func (b *battleSession) dragBox(cl *client.Client, a, z dragPoint, color uint8) {
+	b.dragLine(cl, a, dragPoint{z.x, a.z}, color)
+	b.dragLine(cl, dragPoint{z.x, a.z}, z, color)
+	b.dragLine(cl, z, dragPoint{a.x, z.z}, color)
+	b.dragLine(cl, dragPoint{a.x, z.z}, a, color)
+}
+
+// drawTransportMarks paints both rectangles of the last submitted loop. They
+// stay on the ground after the latch retires, so the area a carrier is working
+// stays visible.
+func (b *battleSession) drawTransportMarks(cl *client.Client) {
+	if cl == nil || b.cam == nil || len(b.transportMarks) == 0 {
+		return
+	}
+	loadColor := cl.GUIColor(hud.GhostColorLegal)
+	dropColor := cl.GUIColor(hud.GhostColorClearance)
+	for _, r := range b.transportMarks {
+		c := loadColor
+		if r.drop {
+			c = dropColor
+		}
+		b.dragBox(cl, r.start, r.end, c)
 	}
 }

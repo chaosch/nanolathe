@@ -908,6 +908,7 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 		b.drawCommunityExitHint(c)
 		b.drawCommunityReclaimSnap(c)
 		b.drawCommandDrag(c)
+		b.drawTransportMarks(c)
 		b.drawCommunityOrderDrag(c)
 		if inkOverlay {
 			b.drawInk(c, cur)

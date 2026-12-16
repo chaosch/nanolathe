@@ -143,7 +143,10 @@ func groundPickupHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32) 
 		if u.Def == nil || !u.Def.CanMove || !u.Def.CanLoad {
 			return 7 // *cancel-all*: no live mover, or no `canload` [04 R-AIR-01 §9]
 		}
-		if int32(transportFootprintX(target)) > transportSizeByte(u) {
+		// A carrier that declares no transportsize reads as 0, which would make
+		// every candidate "too large" and strand the loop. Treat 0 as "no
+		// declared limit": the cargo the box covers is the player's choice.
+		if limit := transportSizeByte(u); limit > 0 && int32(transportFootprintX(target)) > limit {
 			workStatus(u, statusCant, groundTransportLargeMessage)
 			return 8
 		}
