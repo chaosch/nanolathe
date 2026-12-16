@@ -25,7 +25,6 @@
 package orders
 
 import (
-	"math"
 	"sort"
 
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -93,41 +92,6 @@ func (r transportLoopRect) center() (numeric.Fixed, numeric.Fixed) {
 	return r.X + r.W/2, r.Z + r.H/2
 }
 
-// nearest clamps a point into the box. The approach leg steers for this instead
-// of for a drop cell: the drop cell is derived from the hull's own position and
-// bounded by the arm, so chasing it made the carrier follow a point that moved
-// with every step. The nearest box point is fixed, parks the hull against the
-// box, and leaves the placement search the widest reachable area.
-// fanPoint is the i-th drop mark of a fan of n, thrown around the hull towards
-// the box centre. This is the shift-click pattern a player draws by hand: one
-// unload target per cargo, a few cells apart, all inside the box and all within
-// arm reach of where the carrier stands.
-//
-// One target for the whole hold is what the retail executor asks for, and a
-// carrier-facing arm answers it by stacking every piece on the same spot. Marks
-// spread over a fan give each cargo its own landing place, so a script that
-// refuses an occupied cell has somewhere else to go instead of retrying the
-// same one.
-func (r transportLoopRect) fanPoint(ox, oz numeric.Fixed, i, n int) (numeric.Fixed, numeric.Fixed) {
-	if n <= 1 {
-		return r.nearest(ox, oz)
-	}
-	midX, midZ := r.center()
-	base := math.Atan2(float64(midZ-oz), float64(midX-ox))
-	// A third of a turn, centred on the box: wide enough to separate the marks,
-	// narrow enough that none of them runs off the near edge of the box.
-	const spread = math.Pi * 2 / 3
-	angle := base - spread/2
-	if n > 1 {
-		angle += spread * float64(i) / float64(n-1)
-	}
-	// Inside the arm's reach, with margin for the height difference.
-	const radius = 100 << 16
-	x := ox + numeric.Fixed(int64(float64(radius)*math.Cos(angle)))
-	z := oz + numeric.Fixed(int64(float64(radius)*math.Sin(angle)))
-	return r.nearest(x, z)
-}
-
 func (r transportLoopRect) nearest(x, z numeric.Fixed) (numeric.Fixed, numeric.Fixed) {
 	if x < r.X {
 		x = r.X
@@ -189,6 +153,18 @@ func transportLoopClaims(qb *QueueBinding, self *units.Unit) map[pool.Handle]str
 // was never bound) the record's captured candidate snapshot is the fallback,
 // which is also what a gesture with no live world would have produced.
 func transportLoopScan(u *units.Unit, rect transportLoopRect) *units.Unit {
+	list := transportLoopScanList(u, rect)
+	if len(list) == 0 {
+		return nil
+	}
+	return list[0]
+}
+
+// transportLoopScanList is the same walk, nearest first, keeping every
+// candidate instead of only the winner. The loop hands them over one at a time
+// and steps down the list when the ground refuses one, so it needs the order and
+// not just the head.
+func transportLoopScanList(u *units.Unit, rect transportLoopRect) []*units.Unit {
 	if u == nil || u.Def == nil {
 		return nil
 	}
@@ -208,8 +184,7 @@ func transportLoopScan(u *units.Unit, rect transportLoopRect) *units.Unit {
 	cx, cz := rect.center()
 	radius := rect.W + rect.H
 	claims := transportLoopClaims(qb, u)
-	var best *units.Unit
-	bestDist := int64(-1)
+	var out []*units.Unit
 	walk(cx, cz, radius, func(_ pool.Handle, candidate *units.Unit) bool {
 		if candidate == nil || candidate.Handle == u.Handle || candidate.Dying {
 			return scanNext
@@ -223,15 +198,42 @@ func transportLoopScan(u *units.Unit, rect transportLoopRect) *units.Unit {
 		if _, taken := claims[candidate.Handle]; taken {
 			return scanNext
 		}
-		dx := int64(candidate.X - u.X)
-		dz := int64(candidate.Z - u.Z)
-		dist := dx*dx + dz*dz
-		if bestDist < 0 || dist < bestDist {
-			best, bestDist = candidate, dist
+		// Size is the one thing the engine will always refuse, and it refuses
+		// it silently, so a hull the hold can never take is kept out of the list
+		// rather than handed over for a guaranteed failure. Distance is NOT
+		// filtered: reach is the carrier's own business, and each hull answers
+		// it differently (a boom script, a flight, a script with no arm at all).
+		if !transportLoopFits(u, candidate) {
+			return scanNext
 		}
+		out = append(out, candidate)
 		return scanNext
 	})
-	return best
+	transportLoopSortByRange(u, out)
+	return out
+}
+
+// transportLoopSortByRange orders a candidate list nearest-first from the hull.
+// The handle breaks ties so the order is the same on every pass: the loop walks
+// this list by index, and an unstable order would make it skip and repeat
+// entries at random. Nothing here is stored on the record; the list is rebuilt
+// from the ground on the tick it is used.
+func transportLoopSortByRange(u *units.Unit, list []*units.Unit) {
+	if u == nil || len(list) < 2 {
+		return
+	}
+	rangeSq := func(c *units.Unit) int64 {
+		dx := int64(c.X - u.X)
+		dz := int64(c.Z - u.Z)
+		return dx*dx + dz*dz
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		di, dj := rangeSq(list[i]), rangeSq(list[j])
+		if di != dj {
+			return di < dj
+		}
+		return list[i].Handle < list[j].Handle
+	})
 }
 
 // transportLoopAdmit is the loop's own cargo gate. It deliberately keeps only
@@ -252,13 +254,49 @@ func transportLoopAdmit(carrier, candidate *units.Unit) bool {
 	if candidate.Attachment.Carrier != 0 {
 		return false
 	}
+	// Size alone. Reach is not a property of the carrier the engine can answer
+	// for: a hull with a boom, a VTOL with none, and a modified script with any
+	// limit it likes all disagree, so the loop leaves that judgement to the
+	// pickup executor and reacts to what comes back.
+	if !transportLoopFits(carrier, candidate) {
+		return false
+	}
 	return true
 }
 
+// transportLoopFits reports whether the hold can take this specific candidate.
+// The engine refuses a unit whose FootprintX exceeds the carrier's
+// `transportsize`, and it refuses it silently: a scan that ignores the bound
+// keeps handing over the one hull in the box that can never be loaded, the
+// pickup fails, the loop rescans, picks the same nearest unit again, and the
+// carrier reports a failure every couple of ticks without ever moving. Skipping
+// the candidates that do not fit is what lets the loop fall through to a
+// smaller one in the same box.
+func transportLoopFits(carrier, candidate *units.Unit) bool {
+	if carrier == nil || candidate == nil || carrier.Def == nil || candidate.Def == nil {
+		return false
+	}
+	limit := int(carrier.Def.TransportSize)
+	if limit <= 0 {
+		return true // no declared limit: the hold takes anything admissible
+	}
+	return int(candidate.Def.FootprintX) <= limit
+}
+
 // transportLoopHasRoom reports whether the carrier can take one more unit.
-// A missing/zero transportcapacity reads as a single slot: the loop must still
-// work for the smallest hull, which is exactly the case a zero capacity used
-// to refuse outright.
+//
+// The hold is measured in the cargo's own transport size against the carrier's
+// capacity, exactly as the units themselves declare it — not in a count. A hull
+// with capacity 24 and cargo that occupies 4 each is full at six, and a count
+// test said "still room for eighteen", so the loop kept firing pickups at a
+// hold that was already packed. The unit that the script then grabbed and
+// could not stow hung on the arm for the rest of the trip: not in the cargo
+// list, so nothing could drop it, and the hull kept trying to put it down
+// wherever it stood.
+//
+// A missing or zero capacity reads as a single slot: the loop must still work
+// for the smallest hull. A cargo entry that cannot be resolved falls back to
+// the count test for that pass, because guessing a size is worse than counting.
 func transportLoopHasRoom(u *units.Unit) bool {
 	if u == nil || u.Def == nil {
 		return false
@@ -267,7 +305,34 @@ func transportLoopHasRoom(u *units.Unit) bool {
 	if capacity <= 0 {
 		capacity = 1
 	}
-	return len(u.Attachment.Cargo) < capacity
+	used := 0
+	resolved := true
+	var lookup func(pool.Handle) *units.Unit
+	if b := bindingOfUnit(u); b != nil {
+		lookup = b.LookupHook()
+		if lookup == nil && b.World != nil {
+			lookup = b.World.LookupUnitHook()
+		}
+	}
+	for _, h := range u.Attachment.Cargo {
+		var c *units.Unit
+		if lookup != nil {
+			c = lookup(h)
+		}
+		if c == nil || c.Def == nil {
+			resolved = false
+			continue
+		}
+		size := int(c.Def.TransportSize)
+		if size <= 0 {
+			size = 1 // a unit that declares no size still takes a slot
+		}
+		used += size
+	}
+	if !resolved {
+		return len(u.Attachment.Cargo) < capacity
+	}
+	return used < capacity
 }
 
 // installTransportGoal installs one travel leg for the carrier on the arm that
@@ -293,13 +358,7 @@ func installTransportGoal(u *units.Unit, n *Node, x, y, z numeric.Fixed, radius 
 	}
 }
 
-// transportLoopScanWide is the last-resort pass. It repeats the rectangle walk
-// with every content-level property removed except the three the loop cannot
-// function without: live, not the carrier, not already aboard something. When
-// the strict pass comes back empty because a definition disagrees about what
-// may be carried, this pass still hands the box's contents to the pickup
-// executor, which owns the real attach decision.
-func transportLoopScanWide(u *units.Unit, rect transportLoopRect) *units.Unit {
+func transportLoopScanWideList(u *units.Unit, rect transportLoopRect) []*units.Unit {
 	if u == nil || u.Def == nil {
 		return nil
 	}
@@ -318,8 +377,7 @@ func transportLoopScanWide(u *units.Unit, rect transportLoopRect) *units.Unit {
 	cx, cz := rect.center()
 	radius := rect.W + rect.H
 	claims := transportLoopClaims(qb, u)
-	var best *units.Unit
-	bestDist := int64(-1)
+	var out []*units.Unit
 	walk(cx, cz, radius, func(_ pool.Handle, candidate *units.Unit) bool {
 		if candidate == nil || candidate.Handle == u.Handle || candidate.Dying {
 			return scanNext
@@ -333,23 +391,17 @@ func transportLoopScanWide(u *units.Unit, rect transportLoopRect) *units.Unit {
 		if _, taken := claims[candidate.Handle]; taken {
 			return scanNext
 		}
-		dx := int64(candidate.X - u.X)
-		dz := int64(candidate.Z - u.Z)
-		dist := dx*dx + dz*dz
-		if bestDist < 0 || dist < bestDist {
-			best, bestDist = candidate, dist
+		if !transportLoopFits(u, candidate) {
+			return scanNext
 		}
+		out = append(out, candidate)
 		return scanNext
 	})
-	return best
+	transportLoopSortByRange(u, out)
+	return out
 }
 
-// transportLoopScanFull repeats the rectangle test over every live unit
-// through the whole-map walk. The radius walk is a sector-index query: when a
-// binding's spatial grid disagrees about the carrier's own coordinates the
-// sector window can come back empty even though the box is full of units. This
-// pass has no window at all, so it is the answer when the other two return nil.
-func transportLoopScanFull(u *units.Unit, rect transportLoopRect) *units.Unit {
+func transportLoopScanFullList(u *units.Unit, rect transportLoopRect) []*units.Unit {
 	if u == nil || u.Def == nil {
 		return nil
 	}
@@ -366,8 +418,7 @@ func transportLoopScanFull(u *units.Unit, rect transportLoopRect) *units.Unit {
 		return nil
 	}
 	claims := transportLoopClaims(qb, u)
-	var best *units.Unit
-	bestDist := int64(-1)
+	var out []*units.Unit
 	walk(func(_ pool.Handle, candidate *units.Unit) bool {
 		if candidate == nil || candidate.Handle == u.Handle || candidate.Dying {
 			return scanNext
@@ -381,15 +432,50 @@ func transportLoopScanFull(u *units.Unit, rect transportLoopRect) *units.Unit {
 		if _, taken := claims[candidate.Handle]; taken {
 			return scanNext
 		}
-		dx := int64(candidate.X - u.X)
-		dz := int64(candidate.Z - u.Z)
-		dist := dx*dx + dz*dz
-		if bestDist < 0 || dist < bestDist {
-			best, bestDist = candidate, dist
+		if !transportLoopFits(u, candidate) {
+			return scanNext
 		}
+		out = append(out, candidate)
 		return scanNext
 	})
-	return best
+	transportLoopSortByRange(u, out)
+	return out
+}
+
+// transportLoopAllTried parks the load cursor when every unit in the box has
+// been handed to the pickup executor once and none of them came aboard. It is
+// stored in RetailSubtypeUnitB, a handle word this record does not otherwise
+// use.
+const transportLoopAllTried = ^pool.Handle(0)
+
+// transportLoopCandidates answers with every unit in the box, nearest first:
+// strict walk, then the property-free walk, then the whole map, each uniques by
+// handle. The three passes overlap, so a unit found by the first is not offered
+// again by the second.
+//
+// This is the list the loop counts down. It never stores the list: it is rebuilt
+// from the ground on every pass and the record only remembers how far down it
+// has got, so a unit that walks into the box, dies, or is picked up by somebody
+// else is simply there or not there on the next tick.
+func transportLoopCandidates(u *units.Unit, rect transportLoopRect) []*units.Unit {
+	var out []*units.Unit
+	seen := make(map[pool.Handle]struct{}, 8)
+	add := func(list []*units.Unit) {
+		for _, c := range list {
+			if c == nil {
+				continue
+			}
+			if _, dup := seen[c.Handle]; dup {
+				continue
+			}
+			seen[c.Handle] = struct{}{}
+			out = append(out, c)
+		}
+	}
+	add(transportLoopScanList(u, rect))
+	add(transportLoopScanWideList(u, rect))
+	add(transportLoopScanFullList(u, rect))
+	return out
 }
 
 // transportLoopNextCandidate picks the nearest candidate that is still alive,
@@ -511,6 +597,51 @@ func transportLoopPendingPickup(u *units.Unit) bool {
 	return false
 }
 
+// transportLoopLoadGiveUp is how many refusals in a row end the loading leg.
+// The engine's own capacity field is not the carrier's real limit: a script
+// caps its own hold, and a unit it grabbed but could not stow is not in
+// Attachment.Cargo at all, so the loop keeps believing there is room and keeps
+// grabbing. Two refusals is the point where "this particular unit is out of
+// reach" stops being the better explanation than "the hold is full".
+const transportLoopLoadGiveUp = 2
+
+// transportLoopPickupBudgetTicks bounds one hand-off. The pickup executor
+// re-arms its own record instead of dropping it when the ground gives it
+// nothing to attach — it treats that as "try the approach again" — so a unit
+// this hull can never take keeps one record queued for ever and the loop waits
+// on it for ever. Eight seconds is long enough for a genuine approach plus the
+// attach wake, and short enough that a refused unit costs one step of the list
+// rather than the rest of the order.
+const transportLoopPickupBudgetTicks = 240
+
+// transportLoopCoarse buckets a coordinate to 64 world units so a 16-bit field
+// can remember "where the hull was" across a whole map. It only has to answer
+// "did it move", never "where exactly".
+func transportLoopCoarse(v numeric.Fixed) int16 {
+	return int16(int32(v.Raw()>>16) >> 6)
+}
+
+// transportLoopCancelPickup drops the executor the loop spawned. The retail
+// pickup re-arms itself on failure instead of completing, so nothing else will
+// ever remove it and the loop would read "still working" into a record that has
+// already given up.
+func transportLoopCancelPickup(u *units.Unit) bool {
+	q := QueueOfUnit(u)
+	if q == nil {
+		return false
+	}
+	ground := Lookup("Ground_Pickup")
+	vtol := Lookup("VTOL_Pickup")
+	for i := range q.primary {
+		id := q.primary[i].ID
+		if id == ground || id == vtol {
+			q.unlinkPrimary(q.primary[i])
+			return true
+		}
+	}
+	return false
+}
+
 // transportLoopUnloadID is the unload executor the carrier's movement class
 // selects.
 func transportLoopUnloadID(u *units.Unit) ID {
@@ -518,199 +649,6 @@ func transportLoopUnloadID(u *units.Unit) ID {
 		return Lookup("VTOL_Unload")
 	}
 	return Lookup("Ground_Unload")
-}
-
-// transportLoopOpenCell returns an anchor inside the box where the cargo fits
-// whole, clear of everything already standing there, and within the carrier's
-// boom reach.
-//
-// Two facts in CORTSHIP.bos decide this function.
-//
-// The arm is short and its limit is hard. TransportDrop opens with
-// boomcalcunload(position, groundHeight + unitHeight), which sets
-// `Static_Var_4 = Static_Var_1 < [150]` on the boom length in world units, and
-// the entire drop sits inside `if(Static_Var_4)`. A target beyond that limit is
-// not refused with an error: the script does nothing, the cargo stays aboard,
-// and the carrier asks again for the same far cell forever. Checking every
-// corner of the box instead of the arm's own reach is what made the loop look
-// dead while it was in fact aiming out of range.
-//
-// A dropped unit is left where the arm ends, so the cell has to be free for the
-// cargo's whole footprint. The script retries `drop-unit` in a
-// `while(get UNIT_XZ(cargo) == get PIECE_XZ(link))` loop, and aiming at an
-// occupied cell parks it in that loop with nothing left to observe.
-//
-// World units and tiles differ by 16: one world unit is one numeric.Fixed, one
-// tile is 16 world units, and FootprintX/Z is authored in tiles. Reading the
-// footprint as world units made every obstacle six units wide instead of six
-// tiles, so nearly every cell tested free and the same spot won every time.
-func transportLoopOpenCell(carrier *units.Unit, qb *QueueBinding, rect transportLoopRect, cargo *units.Unit, skip int) (numeric.Fixed, numeric.Fixed, bool) {
-	if qb == nil || qb.World == nil {
-		return 0, 0, false
-	}
-	walk := qb.World.ForEachUnitHook()
-	if walk == nil {
-		return 0, 0, false
-	}
-	// A map tile is 16 world units.
-	const pxPerTile = int32(16)
-	// The script refuses a target past 150 world units, and the boom has to
-	// cover the height difference between hull and ground as well, so the
-	// horizontal budget stops short of the limit.
-	const reach = int64(130)
-	type cellBox struct {
-		x0, x1, z0, z1 int32
-	}
-	var taken []cellBox
-	// Only the cargo still in this carrier's hold is not an obstacle. Testing
-	// Attachment.Carrier instead was wrong: a unit dropped a moment ago keeps
-	// its carrier reference until the script's detach lands, so it was skipped
-	// while it was in fact standing in the box — and the next drop went straight
-	// back onto it.
-	aboard := make(map[pool.Handle]bool, 4)
-	if carrier != nil {
-		for _, h := range carrier.Attachment.Cargo {
-			aboard[h] = true
-		}
-	}
-	walk(func(_ pool.Handle, other *units.Unit) bool {
-		if other == nil || other.Dying {
-			return scanNext
-		}
-		if other == cargo || aboard[other.Handle] {
-			return scanNext
-		}
-		fx, fz := footprintCells(other)
-		cx := int32(other.X.Raw() >> 16)
-		cz := int32(other.Z.Raw() >> 16)
-		const margin = pxPerTile // one tile of clearance around every obstacle
-		x0, x1, z0, z1 := otherFootprintSpan(other, cx, cz, fx*pxPerTile, fz*pxPerTile)
-		taken = append(taken, cellBox{x0: x0 - margin, x1: x1 + margin, z0: z0 - margin, z1: z1 + margin})
-		return scanNext
-	})
-	fw, fh := footprintCells(cargo)
-	fw *= pxPerTile
-	fh *= pxPerTile
-	step := pxPerTile // search on the tile grid
-	overlaps := func(b cellBox) bool {
-		for _, t := range taken {
-			if b.x0 <= t.x1 && b.x1 >= t.x0 && b.z0 <= t.z1 && b.z1 >= t.z0 {
-				return true
-			}
-		}
-		return false
-	}
-	// Ground kind: a cargo that sits below the water line needs a wet cell, one
-	// above it needs dry land.
-	terrain := qb.World.TerrainHeightHook()
-	seaLevel := qb.World.SeaLevelHook()
-	var cargoY numeric.Fixed
-	if cargo != nil {
-		cargoY = cargo.Y
-	} else {
-		cargoY = rect.Z
-	}
-	wantsWater := false
-	matchGround := cargo != nil && seaLevel != nil
-	if matchGround {
-		wantsWater = int32(cargoY.Raw()>>16) < int32(seaLevel())
-	}
-	midX := int32((rect.X + rect.W/2).Raw() >> 16)
-	midZ := int32((rect.Z + rect.H/2).Raw() >> 16)
-	// Hull centre, the pole of the arm.
-	var ccx, ccz int32
-	bounded := carrier != nil
-	if bounded {
-		ccx = int32(carrier.X.Raw() >> 16)
-		ccz = int32(carrier.Z.Raw() >> 16)
-	}
-	// Rank: farthest from the hull first, within the reach bound, then most room
-	// around the spot. The player's rule is "as far as the arm goes, inside the
-	// box" — spreading the cargo away from the hull before it stacks up against
-	// it. Room only breaks ties between cells the arm can already touch.
-	type pick struct {
-		clear, hull, centre int64
-		x, z                numeric.Fixed
-	}
-	var picks []pick
-	pad := numeric.Fixed(int64(step) << 16)
-	const far = int64(1) << 40
-	for z := rect.Z; z <= rect.Z+rect.H; z += pad {
-		for x := rect.X; x <= rect.X+rect.W; x += pad {
-			cx := int32(x.Raw() >> 16)
-			cz := int32(z.Raw() >> 16)
-			if bounded {
-				dx := int64(cx - ccx)
-				dz := int64(cz - ccz)
-				if dx*dx+dz*dz > reach*reach {
-					continue
-				}
-			}
-			if matchGround && terrain != nil && seaLevel != nil {
-				if h, ok := terrain(x, z); ok {
-					wet := int32(h.Raw()>>16) < int32(seaLevel())
-					if wet != wantsWater {
-						continue
-					}
-				}
-			}
-			candidate := cellBox{
-				x0: cx - fw/2,
-				x1: cx + (fw - fw/2) - 1,
-				z0: cz - fh/2,
-				z1: cz + (fh - fh/2) - 1,
-			}
-			if overlaps(candidate) {
-				continue
-			}
-			clear := far
-			for _, t := range taken {
-				// Gap between this cell's box and the obstacle's box, in world
-				// units along each axis.
-				dx := int64(0)
-				if candidate.x1 < t.x0 {
-					dx = int64(t.x0 - candidate.x1)
-				} else if t.x1 < candidate.x0 {
-					dx = int64(candidate.x0 - t.x1)
-				}
-				dz := int64(0)
-				if candidate.z1 < t.z0 {
-					dz = int64(t.z0 - candidate.z1)
-				} else if t.z1 < candidate.z0 {
-					dz = int64(candidate.z0 - t.z1)
-				}
-				if d := dx*dx + dz*dz; d < clear {
-					clear = d
-				}
-			}
-			hull := int64(0)
-			if bounded {
-				dx := int64(cx - ccx)
-				dz := int64(cz - ccz)
-				hull = dx*dx + dz*dz
-			}
-			dxc := int64(cx - midX)
-			dzc := int64(cz - midZ)
-			picks = append(picks, pick{clear: clear, hull: hull, centre: dxc*dxc + dzc*dzc, x: x, z: z})
-		}
-	}
-	if len(picks) == 0 {
-		return 0, 0, false
-	}
-	sort.SliceStable(picks, func(i, j int) bool {
-		if picks[i].hull != picks[j].hull {
-			return picks[i].hull > picks[j].hull
-		}
-		if picks[i].clear != picks[j].clear {
-			return picks[i].clear > picks[j].clear
-		}
-		return picks[i].centre < picks[j].centre
-	})
-	if skip < 0 {
-		skip = 0
-	}
-	chosen := picks[skip%len(picks)]
-	return chosen.x, chosen.z, true
 }
 
 // transportLoopClearDropBox sends every mobile unit standing inside the drop box
@@ -811,6 +749,21 @@ func transportLoopClearDropBox(carrier *units.Unit, qb *QueueBinding, rect, keep
 	return moved
 }
 
+// transportLoopPick maps the retry counter onto the live candidate list. The
+// list is rebuilt from the world every time it is asked for, so its length
+// changes as units move in and out; a plain modulo keeps the walk inside it
+// while still stepping forward after a refusal.
+func transportLoopPick(retries uint32, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	i := int(retries) % n
+	if i < 0 {
+		i = 0
+	}
+	return i
+}
+
 // otherFootprintSpan is the cells another unit occupies, in whole cells.
 // A structure is anchored at its lower-left corner and grows up-right; a mobile
 // unit is anchored at its centre. Treating a structure as centre-anchored
@@ -841,67 +794,6 @@ func footprintCells(u *units.Unit) (int32, int32) {
 		fz = 1
 	}
 	return fx, fz
-}
-
-// transportLoopDropPoint finds a legal drop cell inside the rectangle for the
-// cargo currently aboard. The step-feasibility callback is the same gate the
-// movement planner uses, so a ship is only offered water and a ground unit
-// only offered walkable land; without an installed callback the rectangle's
-// centre is the answer the retail executor would have received anyway.
-func transportLoopDropPoint(u *units.Unit, rect transportLoopRect, skip int) (numeric.Fixed, numeric.Fixed, bool) {
-	cx, cz := rect.center()
-	if u == nil || len(u.Attachment.Cargo) == 0 {
-		return cx, cz, false
-	}
-	q := QueueOfUnit(u)
-	if q == nil {
-		return cx, cz, false
-	}
-	qb := q.Binding()
-	if qb == nil {
-		return cx, cz, false
-	}
-	var cargo *units.Unit
-	if qb.LookupHook() != nil {
-		cargo = qb.LookupHook()(u.Attachment.Cargo[0])
-	}
-	// Occupancy decides the answer, terrain only filters it. The step predicate
-	// reads terrain alone, so trusting it first is what put units on top of the
-	// units already standing in the box: it accepted the first walkable cell
-	// with no regard for what was on it.
-	if x, z, ok := transportLoopOpenCell(u, qb, rect, cargo, skip); ok {
-		return x, z, true
-	}
-	// The box is full. Hand the executor its centre and let its own placement
-	// answer rule; refusing here parked the loop with the cargo aboard.
-	return cx, cz, true
-}
-
-// transportLoopPick maps the retry counter onto the live candidate list. The
-// list is rebuilt from the world every time it is asked for, so its length
-// changes as units move in and out; a plain modulo keeps the walk inside it
-// while still stepping forward after a refusal.
-func transportLoopPick(retries uint32, n int) int {
-	if n <= 1 {
-		return 0
-	}
-	i := int(retries) % n
-	if i < 0 {
-		i = 0
-	}
-	return i
-}
-
-// transportLoopWithinReach reports whether the carrier can already work a mark.
-// The arm only spans about 130 world units, so a hull does not have to enter the
-// box at all: standing within reach of the mark is arrival. Requiring the hull
-// inside the rectangle parked every ship against an inland box for the whole
-// approach timeout.
-func transportLoopWithinReach(ux, uz, tx, tz numeric.Fixed) bool {
-	const reach = int64(130) << 16
-	dx := int64(tx - ux)
-	dz := int64(tz - uz)
-	return dx*dx+dz*dz <= reach*reach
 }
 
 // transportLoopStopSpacing is the gap between drop stops, in cells. Three cells
@@ -962,27 +854,41 @@ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, ox, oz numeric
 		}
 		return false
 	}
-	// Ranked from the box centre outwards: the order drives to the mark
-	// nearest the centre first and then works its way out, so the reachable
-	// band around the centre fills before the rim. Hull distance only breaks
-	// ties between two equally central marks.
-	midX, midZ := rect.center()
+	// Ranked outwards from the hull itself, not from the box centre: the
+	// carrier has already driven here, and the whole point of a drop box is to
+	// unload where it stands. Ranking from the centre sent it across the box
+	// for the first piece of every load, which reads as "it ignores the near
+	// ground and goes for the far".
+	//
+	// The lattice is phased on the hull for the same reason. Anchored on the
+	// box corner, the nearest lattice point could sit a whole spacing away from
+	// the carrier and the closest free ground beside it was never a candidate
+	// at all.
+	nearX := ox - rect.X
+	nearZ := oz - rect.Z
+	if nearX > 0 && step > 0 {
+		nearX = nearX % step
+	}
+	if nearZ > 0 && step > 0 {
+		nearZ = nearZ % step
+	}
 	type stop struct {
 		x, z numeric.Fixed
 		d    int64
 		tie  int64
 	}
 	var ranked []stop
-	for z := rect.Z; z <= rect.Z+rect.H; z += step {
-		for x := rect.X; x <= rect.X+rect.W; x += step {
+	for z := rect.Z + nearZ; z <= rect.Z+rect.H; z += step {
+		for x := rect.X + nearX; x <= rect.X+rect.W; x += step {
 			if blocked(x, z) {
 				continue
 			}
-			dx := int64(x - midX)
-			dz := int64(z - midZ)
-			hx := int64(x - ox)
-			hz := int64(z - oz)
-			ranked = append(ranked, stop{x: x, z: z, d: dx*dx + dz*dz, tie: hx*hx + hz*hz})
+			dx := int64(x - ox)
+			dz := int64(z - oz)
+			// A fixed tie-break keeps the order identical on every pass, so the
+			// nearest mark a carrier just refused is the same one it refuses
+			// next tick instead of a different one with the same distance.
+			ranked = append(ranked, stop{x: x, z: z, d: dx*dx + dz*dz, tie: int64(z)<<32 ^ int64(x)})
 		}
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -1100,20 +1006,31 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		// the drop on a non-empty cargo list was a silent dead end — a hull
 		// whose drop box has no legal cell for the cargo sat on the approach
 		// arm forever, which reads as "the order did nothing".
-		target := transportLoopScan(u, pickup)
-		if target == nil {
+		// One fresh list per pass, nearest first, rebuilt from the ground every
+		// tick. The record only remembers how far down the list it has got
+		// (RetailSubtypeUnitB), so nothing about the contents is ever cached.
+		cands := transportLoopCandidates(u, pickup)
+		if len(cands) == 0 {
 			// An unbound queue (headless tests) keeps the captured snapshot.
-			target = transportLoopNextCandidate(u, n)
+			if c := transportLoopNextCandidate(u, n); c != nil {
+				cands = []*units.Unit{c}
+			}
 		}
-		if target == nil {
-			target = transportLoopScanWide(u, pickup)
+		cursor := n.RetailSubtypeUnitB
+		if cursor == transportLoopAllTried || int(cursor) >= len(cands) {
+			cursor = transportLoopAllTried
 		}
-		if target == nil {
-			target = transportLoopScanFull(u, pickup)
+		var target *units.Unit
+		if cursor != transportLoopAllTried {
+			target = cands[int(cursor)]
 		}
-		if target == nil || !transportLoopHasRoom(u) {
+		// A refusal count at the cap ends the leg even when the capacity field
+		// still claims room: the real limit is the carrier's own, and the field
+		// is the engine's.
+		if target == nil || !transportLoopHasRoom(u) || n.GuardY >= transportLoopLoadGiveUp {
 			if len(u.Attachment.Cargo) != 0 {
 				n.Param1, n.Param3 = 0, 0 // a fresh approach window
+				n.RetailSubtypeUnitB = 0  // the next visit starts at the near end
 				n.Phase = 2
 				n.Deadline = int32(tick + 1)
 				n.DynamicGate |= gateDeadline
@@ -1141,6 +1058,13 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			// queued, so two carriers scanning in the same tick cannot both
 			// pick the same target.
 			n.RetailSubtypeUnitA = target.Handle
+			n.RetailSubtypeUnitB = cursor // where this attempt sits in the list
+			// The cargo count at hand-off is the only honest success test. A
+			// multi-slot hull that already holds something would otherwise read
+			// a refused pickup as "loaded", and a one-slot hull would read a
+			// successful one as "nothing happened".
+			n.GuardX = int16(len(u.Attachment.Cargo))
+			n.Param3 = 0 // the hand-off window starts on the next pass
 			q.PushHead(id, NewNodeForOrder(id, target.Handle, target.X, target.Y, target.Z, tick, u.Handle, false))
 			n.Phase = 1
 			n.Deadline = int32(tick + 1)
@@ -1153,8 +1077,18 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		cx, cz := pickup.center()
 		if !pickup.inside(u.X, u.Z) {
 			installTransportGoal(u, n, cx, u.Y, cz, 0)
-		} else {
-			workStatus(u, statusCant, transportLoopEmptyAreaText)
+		} else if len(u.Attachment.Cargo) == 0 {
+			// Nothing left that the hold can take, and nothing aboard to carry
+			// to the drop: report it once every second instead of every tick.
+			// The old tick-by-tick status is what read as the carrier standing
+			// in the box spamming a message over a bottom too big to lift.
+			// The same beat re-opens the list, so a unit that finishes building
+			// or walks in is picked up without waiting for a manual nudge.
+			if n.Param1 == 0 || tick-n.Param1 > 30 {
+				workStatus(u, statusCant, transportLoopEmptyAreaText)
+				n.Param1 = tick
+				n.RetailSubtypeUnitB = 0
+			}
 		}
 		// Every pass re-arms one tick ahead. The scan reads the ground fresh on
 		// each pass, and a box that someone fills a second from now has to be
@@ -1163,8 +1097,13 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		n.DynamicGate |= gateDeadline
 		return 2
 	case 1:
-		if len(u.Attachment.Cargo) != 0 {
+		if len(u.Attachment.Cargo) > int(n.GuardX) {
 			n.RetailSubtypeUnitA = 0 // the reservation is spent
+			n.GuardY = 0             // this hull can still take cargo
+			// The list cursor is kept, not rewound: a unit the ground already
+			// refused stays refused, and re-trying it before every later load
+			// is what would make a multi-slot hold crawl. A fresh visit from
+			// the drop box rewinds it.
 			// Hold full: leave at once. A one-slot carrier — every VTOL — has
 			// nothing left to do here, and making it walk back through the load
 			// scan before leaving is what made it sit on the pickup spot for
@@ -1189,11 +1128,46 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			// The pickup executor is running: look again next tick instead of
 			// taking the generic 30-45 tick backoff, which read as "it moves
 			// once every few seconds".
+			if n.Param3 == 0 {
+				n.Param3 = tick // the hand-off window starts here
+			}
+			if tick-n.Param3 > transportLoopPickupBudgetTicks {
+				// Nothing came aboard and the executor is still queued: it has
+				// given up on this unit and re-armed itself. Cut it loose and
+				// step down the list instead of waiting on it for ever.
+				transportLoopCancelPickup(u)
+				n.Param3 = 0
+				n.Param1 = 0
+				n.RetailSubtypeUnitA = 0
+				if n.GuardY < transportLoopLoadGiveUp {
+					n.GuardY++
+				}
+				if n.RetailSubtypeUnitB != transportLoopAllTried {
+					n.RetailSubtypeUnitB++
+				}
+				n.Phase = 0
+				n.Deadline = int32(tick + 1)
+				n.DynamicGate |= gateDeadline
+				return 2
+			}
 			n.Deadline = int32(tick + 1)
 			n.DynamicGate |= gateDeadline
 			return 2
 		}
-		n.RetailSubtypeUnitA = 0 // the pickup failed; release and rescan
+		// The pickup ended with the cargo list exactly as it was: the ground
+		// refused this one. Which reason it was does not matter and is not
+		// guessed at — out of reach for this hull's own arm, a script with no
+		// arm at all, an unloadable mix, a blocked tile. The list is walked down
+		// one entry at a time and the loop never picks the same unit twice in a
+		// row, so a box that holds one bad neighbour no longer parks the carrier
+		// on it for ever.
+		n.RetailSubtypeUnitA = 0 // the reservation is spent
+		if n.GuardY < transportLoopLoadGiveUp {
+			n.GuardY++
+		}
+		if n.RetailSubtypeUnitB != transportLoopAllTried {
+			n.RetailSubtypeUnitB++
+		}
 		n.Param1, n.Param3 = 0, 0
 		n.Phase = 0
 		n.Deadline = int32(tick + 1)
@@ -1205,6 +1179,16 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		// time still gets the drop: the unload executor owns its own approach.
 		if n.Param3 == 0 {
 			n.Param3 = tick // the approach window starts here
+			n.CachedX, n.CachedY = transportLoopCoarse(u.X), transportLoopCoarse(u.Z)
+		} else if px, pz := transportLoopCoarse(u.X), transportLoopCoarse(u.Z); px != n.CachedX || pz != n.CachedY {
+			// Still covering ground, so the window restarts. A fixed budget
+			// counted from the load box expired in mid-journey on every long
+			// leg, the drop was armed over open water, and the hull spent the
+			// whole trip failing to put a ground unit down at sea — the case
+			// where it "tries to unload out on the water and never reaches the
+			// drop box". The window now measures standing still, not distance.
+			n.CachedX, n.CachedY = px, pz
+			n.Param3 = tick
 		}
 		// Walk the previous cargo out while this leg is still travelling. Doing
 		// it only on arrival left every unit that had not finished its carrier
@@ -1218,17 +1202,23 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		var stopX, stopZ numeric.Fixed
 		haveStop := false
 		if len(stops) != 0 {
-			stop := stops[transportLoopPick(n.Param2, len(stops))]
+			// The nearest free mark every pass: the hull drives to the ground
+			// beside it and stops there. Stepping down a pre-built ladder here
+			// is what made the ship sail across the box between pieces.
+			stop := stops[0]
 			stopX, stopZ = stop[0], stop[1]
 			haveStop = true
 		}
 		// In the box, or close enough to the mark that the arm can reach it.
 		// Standing eight cells outside the rim is neither: the drop script only
 		// touches a point it can reach from where the hull actually sits.
+		// Inside the box is arrival. Not "close enough by some number": how far
+		// a hull can reach is the carrier's own business — a boom script, a
+		// flight, a modified script with no arm at all — and any constant picked
+		// here would be wrong for every hull that does not match it. A box the
+		// hull cannot enter still gets its drop when the approach window runs
+		// out, from where it stands, and the executor decides what it can touch.
 		arrived := drop.inside(u.X, u.Z)
-		if !arrived && haveStop {
-			arrived = transportLoopWithinReach(u.X, u.Z, stopX, stopZ)
-		}
 		overdue := tick-n.Param3 > transportLoopApproachBudget(u)
 		if arrived || overdue {
 			n.Param1 = 0
@@ -1280,7 +1270,11 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		x, z := drop.nearest(u.X, u.Z)
 		stops := transportLoopStops(drop, q.Binding(), u.X, u.Z)
 		if len(stops) != 0 {
-			stop := stops[transportLoopPick(n.Param2, len(stops))]
+			// Nearest free ground, re-read on this tick. It is one cell away
+			// from the hull in the normal case, so the carrier does not move at
+			// all between pieces; once that cell is filled the walk skips it and
+			// the next nearest takes over, again without a trip.
+			stop := stops[0]
 			x, z = stop[0], stop[1]
 		} else {
 			// Every mark is covered, usually by this loop's own earlier drops.
@@ -1304,8 +1298,13 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			// repeated call only picks up the units the previous one could not
 			// move yet.
 			transportLoopClearDropBox(u, q.Binding(), drop, pickup, tick)
-			n.Param2++                // next drop starts at the following mark
+			// Re-read the ground from the hull on the next pass instead of
+			// stepping down a ladder: the cell just used is occupied now, so the
+			// walk drops it by itself and the next nearest becomes the head.
+			n.Param2 = 0
 			n.Param1, n.Param3 = 0, 0 // a fresh load leg
+			n.RetailSubtypeUnitB = 0  // and a fresh load list, from the near end
+			n.GuardY = 0              // and a clean refusal count
 			n.Phase = 0
 			n.Deadline = int32(tick + 1)
 			n.DynamicGate |= gateDeadline
