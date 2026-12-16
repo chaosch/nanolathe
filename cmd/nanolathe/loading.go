@@ -325,6 +325,9 @@ func (g *gameShell) loadRetailSavePath(path string) error {
 		deps.EntryCommunity = &selection.entry.Entry
 		deps.UnitLimit = sidecar.UnitLimit
 		deps.AlliedSight = sidecar.AlliedSight
+		// The shared transport areas and the carriers on them; the retail bank
+		// carries neither rectangle pair.
+		deps.TransportZones, deps.TransportRoutes = sidecar.TransportZones, sidecar.TransportRoutes
 		// The Modern AI controllers resume their generators (DESIGN_SESSIONS_AI_SAVE
 		// "Modern AI computer player").
 		if deps.AIControllers, err = session.SidecarAIControllers(sidecar.AI); err != nil {

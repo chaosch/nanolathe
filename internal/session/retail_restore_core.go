@@ -322,7 +322,10 @@ func RestoreRetailBattleCore(stage *RetailBattleStage) error {
 					return fmt.Errorf("session: retail restore: unit %d head goal: %w", rec.StableID, err)
 				}
 			}
-			stage.unitProgress[id] = retailUnitOrdersRestored
+			// The bank keeps a transport loop's order id but not its rectangle
+			// pair, so a route comes back from the save's own record: repaired
+			// in place, or issued again when the order did not survive.
+			s.applyRestoredTransportRoute(owner, rec.StableID)
 		}
 		if script, ok := scripts[recIndex]; ok {
 			vm := owner.GetScript()
@@ -474,6 +477,9 @@ func RestoreRetailBattleCore(stage *RetailBattleStage) error {
 		}
 	}
 	stage.burnSounds = nil
+	// The shared transport areas come back after every unit, so a restored
+	// carrier's record can be matched against a layer that already exists.
+	s.restoreTransportZones(s.restoreZones)
 	stage.coreRestored = true
 	return nil
 }

@@ -1967,6 +1967,12 @@ func (s *Session) applyBoundTransportLoop(b *boundCommand, tick uint32) CommandO
 		}
 		n := orders.NewNodeForOrder(id, 0, px, u.Y, pz, tick, u.Handle, queued)
 		n.RetailSubtypeWords32 = words
+		// A carrier that joins while it is already holding something belongs on
+		// the drop leg: sending it back to the load box first is what made a
+		// hull with a full hold drive away from its own drop area.
+		if len(u.Attachment.Cargo) != 0 {
+			n.Phase = 2
+		}
 		q.Push(id, n)
 		queued = true
 	}

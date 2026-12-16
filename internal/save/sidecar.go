@@ -240,7 +240,44 @@ type Sidecar struct {
 	// battle and simply draws no ghost, which is presentation rather than a
 	// misread simulation.
 	FogMemory []SidecarFogEntry `json:"fogMemory,omitempty"`
+	// TransportZones are the shared load/drop areas the battle had drawn and
+	// TransportRoutes are the carriers working them. The zone layer is state
+	// the retail bank cannot carry: the rectangle pair lives in the order's
+	// subtype words, and the writer fills those from a movement goal, so a
+	// saved transport loop came back with an empty pair and its carrier
+	// stopped on the first arm. Like alliedSight this leaves the schema
+	// alone: a build that does not know the record loads the same units and
+	// simply has no route to resume.
+	TransportZones  []SidecarTransportZone  `json:"transportZones,omitempty"`
+	TransportRoutes []SidecarTransportRoute `json:"transportRoutes,omitempty"`
 }
+
+// SidecarTransportZone is one shared load/drop area: the owner that drew it
+// and the two rectangles as vertex plus size, in the record's own 16.16 words.
+type SidecarTransportZone struct {
+	Owner uint8    `json:"owner"`
+	Load  [4]int32 `json:"load"`
+	Drop  [4]int32 `json:"drop"`
+}
+
+// SidecarTransportRoute is one carrier attached to a route. Carrier is the
+// save-stable unit id, which is the unit's pool slot at save time, so a load
+// resolves it through the same table the restored order queues use.
+type SidecarTransportRoute struct {
+	Carrier uint16   `json:"carrier"`
+	Owner   uint8    `json:"owner"`
+	Load    [4]int32 `json:"load"`
+	Drop    [4]int32 `json:"drop"`
+}
+
+// transportZoneMaxEntries and transportRouteMaxEntries bound the records: a
+// corrupt file must not make a load allocate an unbounded table. The zone
+// bound is the layer's own limit; the route bound is the number of carriers a
+// 65536-slot pool could ever attach.
+const (
+	transportZoneMaxEntries  = 32
+	transportRouteMaxEntries = 256
+)
 
 // SidecarFogEntry is one remembered enemy structure: the pool slot, its owner,
 // its definition index and the tick the viewer last saw it. Presentation state
@@ -379,6 +416,12 @@ func ReadSidecar(bankPath string) (Sidecar, bool, error) {
 	}
 	if len(s.FogMemory) > fogMemoryMaxEntries {
 		return Sidecar{}, false, sidecarError(path, fmt.Sprintf("fog memory has %d entries, the limit is %d", len(s.FogMemory), fogMemoryMaxEntries))
+	}
+	if len(s.TransportZones) > transportZoneMaxEntries {
+		return Sidecar{}, false, sidecarError(path, fmt.Sprintf("transport zones are %d, the limit is %d", len(s.TransportZones), transportZoneMaxEntries))
+	}
+	if len(s.TransportRoutes) > transportRouteMaxEntries {
+		return Sidecar{}, false, sidecarError(path, fmt.Sprintf("transport routes are %d, the limit is %d", len(s.TransportRoutes), transportRouteMaxEntries))
 	}
 	switch {
 	case s.Schema == SidecarSchema && present.Restrictions != nil:

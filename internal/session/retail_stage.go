@@ -94,6 +94,12 @@ type RetailLoadDeps struct {
 	// sight, which the restored skirmish keeps in every gameplay mode, Strict
 	// 3.1 included, and its SeatDifficulties are the room's.
 	ContinuedOnline bool
+	// TransportZones and TransportRoutes are the shared transport areas and
+	// the carriers working them, recorded by the save's sidecar because the
+	// retail bank carries neither rectangle pair. They rebuild the zone layer
+	// and put every restored carrier back on its route (transport_zone.go).
+	TransportZones  []save.SidecarTransportZone
+	TransportRoutes []save.SidecarTransportRoute
 	// SeatDifficulties are the computer seats' own difficulty words a
 	// continued online replay's room gave them when they differed
 	// (SkirmishConfig.SeatDifficulty, docs/DESIGN_MULTIPLAYER.md §6.6). The
@@ -290,6 +296,8 @@ func StageRetailBattle(bank *save.Bank, deps RetailLoadDeps) (*RetailBattleStage
 		Units:            unitsWorld,
 		Econ:             &economy.Service{},
 		Latch:            NewEndLatch(),
+		restoreZones:     deps.TransportZones,
+		restoreRoutes:    deps.TransportRoutes,
 		CampaignSlot:     m.CampaignIndex,
 		Skirmish: SkirmishConfig{
 			MapName: image.Summary.MapName, NumPlayers: int(image.Summary.Players),
