@@ -796,6 +796,12 @@ func transportLoopClearDropBox(carrier *units.Unit, qb *QueueBinding, rect, keep
 	return moved
 }
 
+// transportLoopParkSlack is how close to a box the carrier counts as arrived.
+// A carrier that drives to the exact centre of every box spends its life
+// shuffling two or three cells to reach a point the arm already covers from
+// the rim; two cells of slack lets it start work where it stopped.
+const transportLoopParkSlack = numeric.Fixed(2 * 16 << 16)
+
 // transportLoopExitSlack is how far outside the drawn rim a piece is still
 // treated as standing in the box: a widened drop lands four cells out, and
 // those pieces have to be walked away with the rest.
@@ -1242,7 +1248,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		// firing it from across the map burns one cycle and changes nothing.
 		// A load box the hull cannot enter (an inland box and a ship) times out
 		// and loads from where it stands, so a bad box cannot park the loop.
-		if !pickup.inside(u.X, u.Z) && n.Flags&transportLoopFlagLoadApproachDone == 0 {
+		if !pickup.near(u.X, u.Z, transportLoopParkSlack) && n.Flags&transportLoopFlagLoadApproachDone == 0 {
 			if n.Param1 == 0 {
 				n.Param1 = tick
 			}
@@ -1256,7 +1262,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 				// one tile while the rest of the box stood empty.
 				x, z := pickup.center()
 				if stops := transportLoopStops(pickup, q.Binding(), nil, u.X, u.Z); len(stops) != 0 {
-					if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, int(u.Handle)); ok {
+					if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, 0); ok {
 						x, z = bx, bz
 					}
 				}
@@ -1496,7 +1502,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		// here would be wrong for every hull that does not match it. A box the
 		// hull cannot enter still gets its drop when the approach window runs
 		// out, from where it stands, and the executor decides what it can touch.
-		arrived := drop.inside(u.X, u.Z)
+		arrived := drop.near(u.X, u.Z, transportLoopParkSlack)
 		// Only a hull that has reached the box may run its window out and drop
 		// from where it stands. A carrier still crossing open water has not
 		// arrived at anything: counting its window down there is what made a

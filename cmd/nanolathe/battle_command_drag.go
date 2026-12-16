@@ -889,6 +889,16 @@ const dragGroundStep = 8
 // when the line sink emits nothing for it; each run is three rows tall because
 // a single row is lost against terrain detail at the zooms players use.
 func rasterDragEdge(cl *client.Client, p, q hud.QueuePoint, color uint8) {
+	rasterDragEdgeWeight(cl, p, q, color, 1)
+}
+
+// rasterDragEdgeWeight is the same run fill with a caller-chosen thickness:
+// half=1 is the three-row box edge, half=2 the heavier ink the transport
+// arrows are drawn with so they read over busy terrain.
+func rasterDragEdgeWeight(cl *client.Client, p, q hud.QueuePoint, color uint8, half int32) {
+	if half < 0 {
+		half = 0
+	}
 	x0, y0, x1, y1 := p.X, p.Y, q.X, q.Y
 	dx, dy := x1-x0, y1-y0
 	adx, ady := dx, dy
@@ -908,8 +918,8 @@ func rasterDragEdge(cl *client.Client, p, q hud.QueuePoint, color uint8) {
 	err := adx - ady
 	runY, minX, maxX := y0, x0, x0
 	flush := func() {
-		for off := -1; off <= 1; off++ {
-			cl.UIFillRect(int(minX), int(runY)+off, int(maxX-minX+1), 1, color)
+		for off := -half; off <= half; off++ {
+			cl.UIFillRect(int(minX), int(runY)+int(off), int(maxX-minX+1), 1, color)
 		}
 	}
 	for {
@@ -961,6 +971,31 @@ func (b *battleSession) dragLine(cl *client.Client, a, z dragPoint, color uint8)
 		p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
 		cur := b.dragProject(cl, dragGroundPosition(cl, p))
 		rasterDragEdge(cl, prev, cur, color)
+		prev = cur
+	}
+}
+
+// dragLineWeight is dragLine with a caller-chosen thickness.
+func (b *battleSession) dragLineWeight(cl *client.Client, a, z dragPoint, color uint8, half int32) {
+	dx, dz := z.x-a.x, z.z-a.z
+	span := dx
+	if span < 0 {
+		span = -span
+	}
+	if dz < 0 && -dz > span {
+		span = -dz
+	} else if dz > 0 && dz > span {
+		span = dz
+	}
+	steps := span / dragGroundStep
+	if steps < 1 {
+		steps = 1
+	}
+	prev := b.dragProject(cl, dragGroundPosition(cl, a))
+	for i := int32(1); i <= steps; i++ {
+		p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
+		cur := b.dragProject(cl, dragGroundPosition(cl, p))
+		rasterDragEdgeWeight(cl, prev, cur, color, half)
 		prev = cur
 	}
 }
