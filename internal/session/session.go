@@ -146,6 +146,10 @@ type Session struct {
 	// by admitted ink commands and read only by publication, so no simulation
 	// phase and no checksum depends on it.
 	ink inkLayer
+	// zones is the shared transport zone layer: presentation state written only
+	// by admitted zone commands and read only by publication. Deleting a zone
+	// also stops the loop records running on it.
+	zones transportZoneLayer
 
 	scriptSideMu sync.Mutex
 	// scriptMovMu serialises script attach/drop, which rewrite the move

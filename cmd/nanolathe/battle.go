@@ -279,7 +279,7 @@ type battleSession struct {
 	resourceQueueFeedback *resourceQueueFeedback // transient modern queue overlay; DESIGN_INTERFACE_HUD_INPUT §3.10
 	modernDrag            *battleCommandDrag     // modern command capture; DESIGN_INTERFACE_HUD_INPUT §3.11
 	transportPickup       *transportPickupRect   // first box of the two-rectangle transport gesture; nil until it is drawn
-	transportMarks        []transportPickupRect // rectangles of the last submitted transport loop; presentation only
+	zoneHold              transportZoneHold      // press-and-hold delete over a published transport zone
 	resourceClick         *resourceClick         // modern resource gesture receipt; DESIGN_INTERFACE_HUD_INPUT §3.10
 	economyPanel          economyPanelState      // Enhanced resource explanation and pointer capture
 	smartMakers           smartMakersState       // local input assistance; never serialized
@@ -881,6 +881,9 @@ func installBattleClient(cl *client.Client, b *battleSession) {
 		if b.inkOnGround() {
 			b.drawInk(cl, cur)
 		}
+		// The transport zones are terrain decals for the same reason: they mark
+		// an area of the ground, so units walk over them instead of under them.
+		b.drawTransportZones(cl, cur)
 	})
 	// The detail-art provider is installed with the terrain it belongs to and
 	// cleared by the SetTerrain(nil) of teardown (DESIGN_GPU_RENDERER §14.3).

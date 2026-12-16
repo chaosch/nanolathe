@@ -45,6 +45,33 @@ const HumanInkErase HumanCommandKind = 49
 // allies read, filtered by the same alliance rule as a drawn stroke.
 const HumanInkText HumanCommandKind = 50
 
+// HumanTransportZone publishes or deletes one shared transport zone: the pair
+// of load/drop rectangles a carrier loops between. A published zone stays on
+// the ground for the whole match and every ally sees it; deleting it stops the
+// transport loop records that were running on that pair of rectangles.
+const HumanTransportZone HumanCommandKind = 51
+
+// Transport zone operations, the wire's `op` values.
+const (
+	// TransportZoneAdd publishes a new zone. The identity is the layer's: the
+	// client sends zero and the session assigns the next one.
+	TransportZoneAdd uint8 = 0
+	// TransportZoneRemove deletes the zone named by Owner and ID, and stops
+	// the traffic on it.
+	TransportZoneRemove uint8 = 1
+)
+
+// HumanTransportZoneCommand is one zone publication or deletion. Load and Drop
+// are x, z, width, height in world units, the same four numbers the transport
+// loop record carries.
+type HumanTransportZoneCommand struct {
+	Op    uint8
+	Owner uint8
+	ID    uint32
+	Load  [4]numeric.Fixed
+	Drop  [4]numeric.Fixed
+}
+
 // HumanEconomyActivityCommand pauses until an explicit resume.
 // The selected activity controls both resources.
 type HumanEconomyActivityCommand struct {
@@ -411,6 +438,7 @@ type HumanCommand struct {
 	Ink                HumanInkCommand
 	InkErase           HumanInkEraseCommand
 	InkText            HumanInkTextCommand
+	TransportZone      HumanTransportZoneCommand
 	Selection          HumanSelectionCommand
 	Order              HumanOrderCommand
 	Stop               HumanStopCommand
@@ -1575,6 +1603,8 @@ func (s *Session) applyBoundPlayerCommand(b *boundCommand, tick uint32) bool {
 		s.eraseInk(c.InkErase, b.issuer, tick)
 	case HumanInkText:
 		s.applyInkText(c.InkText, b.issuer, tick)
+	case HumanTransportZone:
+		s.applyTransportZone(c.TransportZone, b.issuer, tick)
 	case HumanSpawn:
 		s.applySpawnCommand(c.Spawn, b.issuer, tick)
 	case HumanDeveloperSpawn:

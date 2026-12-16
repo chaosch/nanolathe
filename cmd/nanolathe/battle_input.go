@@ -158,6 +158,12 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 	b.updateResourceQueueFeedback(cl)
+	// The zone delete owns the right button only while it is held over a
+	// published zone; an ordinary right press never reaches it.
+	zoneFrame, _ := b.currentSnapshot()
+	if b.serviceTransportZoneHold(cl, mouse, pointerModifiers, zoneFrame) {
+		return
+	}
 	if b.serviceCommandDrag(in, cl, mouse, pointerModifiers) {
 		// The modern gesture already applies Escape's cancellation; applying
 		// it twice would deselect after clearing the latch.

@@ -82,9 +82,9 @@ type retailBattleHUD struct {
 	// same colour the label lands in.
 	inkLabelLine   bool
 	inkLabelColour byte
-	exitWin     *gui.Window
-	confirmWin  *gui.Window
-	restartWin  *gui.Window
+	exitWin        *gui.Window
+	confirmWin     *gui.Window
+	restartWin     *gui.Window
 	// info holds the three read-only children ARMOPT's `MISSION` and `HELP`
 	// reach — BRIEFING.GUI, GAMEOPTIONS.GUI and HELP.GUI — with their parsed
 	// records, retained widget state and printed rows [07 R-FE-01 §7].
@@ -908,7 +908,6 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 		b.drawCommunityExitHint(c)
 		b.drawCommunityReclaimSnap(c)
 		b.drawCommandDrag(c)
-		b.drawTransportMarks(c)
 		b.drawCommunityOrderDrag(c)
 		if inkOverlay {
 			b.drawInk(c, cur)

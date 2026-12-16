@@ -279,6 +279,12 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				b.disarmPlacement()
 				return true
 			}
+		} else if (d.latch == input.LatchPickup || d.latch == input.LatchUnload) && b.joinTransportZoneAt(cl, mx, my, modifiers.Shift) {
+			// A click inside a standing zone joins the traffic already running
+			// there: picking empty ground in the load area, picking a unit
+			// standing in it, clicking the drop area, or ordering an unload
+			// there are all the same act.
+			issued = true
 		} else {
 			code := hud.LatchToCode(d.latch)
 			if d.latch == input.LatchNormal && d.button == input.MouseButtonLeft {
@@ -761,11 +767,23 @@ func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleComman
 	if code == 0 {
 		return
 	}
+	// The zone is published first and from the same two rectangles the order
+	// carries: deleting the zone later matches the order records by these eight
+	// words, so a zone drawn a cell away from its records would strand them.
+	loadRect := zoneRectFromDrag(pickup.start, pickup.end)
+	dropRect := zoneRectFromDrag(drop.start, drop.end)
+	b.publishTransportZone(cl, loadRect, dropRect)
+	at := func(r [4]numeric.Fixed) orders.ResolvePos {
+		return dragGroundPosition(cl, dragPoint{int32(r[0].Floor()), int32(r[1].Floor())})
+	}
+	far := func(r [4]numeric.Fixed) orders.ResolvePos {
+		return dragGroundPosition(cl, dragPoint{int32((r[0] + r[2]).Floor()), int32((r[1] + r[3]).Floor())})
+	}
 	targets := []session.HumanOrderTarget{
-		{Position: dragGroundPosition(cl, pickup.start)},
-		{Position: dragGroundPosition(cl, pickup.end)},
-		{Position: dragGroundPosition(cl, drop.start)},
-		{Position: dragGroundPosition(cl, drop.end)},
+		{Position: at(loadRect)},
+		{Position: far(loadRect)},
+		{Position: at(dropRect)},
+		{Position: far(dropRect)},
 	}
 	if err := b.DispatchOrderCommand(session.HumanOrderCommand{Handles: handles, Code: code, Targets: targets, Queued: queued}); err != nil {
 		// A rejected dispatch used to vanish here, which reads as "nothing
@@ -774,12 +792,6 @@ func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleComman
 			ring.PostSilent(err.Error(), 0, b.currentTick())
 		}
 		return
-	}
-	// Keep both rectangles on the ground: the latch retires on dispatch, and a
-	// loop whose area is invisible afterwards is impossible to reason about.
-	b.transportMarks = []transportPickupRect{
-		{start: pickup.start, end: pickup.end},
-		{start: drop.start, end: drop.end, drop: true},
 	}
 	// Confirm the dispatch on screen. Without it the only difference between
 	// "the gesture never submitted" and "the order was dropped server-side" is
@@ -959,22 +971,4 @@ func (b *battleSession) dragBox(cl *client.Client, a, z dragPoint, color uint8) 
 	b.dragLine(cl, dragPoint{z.x, a.z}, z, color)
 	b.dragLine(cl, z, dragPoint{a.x, z.z}, color)
 	b.dragLine(cl, dragPoint{a.x, z.z}, a, color)
-}
-
-// drawTransportMarks paints both rectangles of the last submitted loop. They
-// stay on the ground after the latch retires, so the area a carrier is working
-// stays visible.
-func (b *battleSession) drawTransportMarks(cl *client.Client) {
-	if cl == nil || b.cam == nil || len(b.transportMarks) == 0 {
-		return
-	}
-	loadColor := cl.GUIColor(hud.GhostColorLegal)
-	dropColor := cl.GUIColor(hud.GhostColorClearance)
-	for _, r := range b.transportMarks {
-		c := loadColor
-		if r.drop {
-			c = dropColor
-		}
-		b.dragBox(cl, r.start, r.end, c)
-	}
 }

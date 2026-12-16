@@ -174,6 +174,19 @@ func seatWireLayouts() []seatWireCase {
 		cases = append(cases, seatWireCase{name: "ink erase", context: context,
 			command: SeatCommand{Kind: SeatInkErase, InkErase: InkErasePayload{Owner: 3, ID: 258}},
 			wire:    cat(49, 3, 0x82, 0x02), since: seatSchemaV4})
+		cases = append(cases, seatWireCase{name: "transport zone add", context: context,
+			command: SeatCommand{Kind: SeatTransportZone, TransportZone: TransportZonePayload{
+				Op:   TransportZoneAdd,
+				Load: [4]numeric.Fixed{0, 0, 320, 320},
+				Drop: [4]numeric.Fixed{640, 0, 320, 320},
+			}},
+			wire:  cat(51, 0, 0, 0, 0, 0, 0x80, 0x05, 0x80, 0x05, 0x80, 0x0a, 0, 0x80, 0x05, 0x80, 0x05),
+			since: seatSchemaV5})
+		cases = append(cases, seatWireCase{name: "transport zone remove", context: context,
+			command: SeatCommand{Kind: SeatTransportZone, TransportZone: TransportZonePayload{
+				Op: TransportZoneRemove, Owner: 3, ID: 258,
+			}},
+			wire: cat(51, 1, 3, 0x82, 0x02, 0, 0, 0, 0, 0, 0, 0, 0), since: seatSchemaV5})
 	}
 
 	sharing("share metal", SeatCommand{Kind: SeatShareMetal, ShareMetal: ShareMetalPayload{On: true}}, cat(35, 1))
@@ -308,7 +321,12 @@ func checkSeatDecodeEverywhere(t testing.TB, payload []byte) bool {
 		if ok3 != (ok4 && !inkKind) || ok3 && !sameSeatCommand(v3, v4) {
 			t.Fatalf("payload %x in context %d: version 3 accepted %v (%+v), version 4 accepted %v (%+v)", payload, context, ok3, v3, ok4, v4)
 		}
-		accepted = accepted || ok4
+		v5, ok5 := decodeSeatChecked(t, seatSchemaV5, context, payload)
+		zoneKind := ok5 && v5.Kind == SeatTransportZone
+		if ok4 != (ok5 && !zoneKind) || ok4 && !sameSeatCommand(v4, v5) {
+			t.Fatalf("payload %x in context %d: version 4 accepted %v (%+v), version 5 accepted %v (%+v)", payload, context, ok4, v4, ok5, v5)
+		}
+		accepted = accepted || ok5
 	}
 	return accepted
 }
@@ -361,8 +379,8 @@ func TestSeatCommandWireLayouts(t *testing.T) {
 // entry points, which speak netproto.CommandSchemaVersion. Older versions
 // refuse exactly the kinds added after them.
 func TestSeatCommandNewVersionsKeepEarlierPayloads(t *testing.T) {
-	if netproto.CommandSchemaVersion != seatSchemaV4 {
-		t.Fatalf("this build speaks command schema version %d, want 4", netproto.CommandSchemaVersion)
+	if netproto.CommandSchemaVersion != seatSchemaV5 {
+		t.Fatalf("this build speaks command schema version %d, want 5", netproto.CommandSchemaVersion)
 	}
 	for _, c := range seatWireLayouts() {
 		got, err := EncodeSeatCommand(c.context, c.command)

@@ -84,6 +84,7 @@ const (
 	SeatInk                SeatCommandKind = 48 // D, online, schema 4
 	SeatInkErase           SeatCommandKind = 49 // D, online, schema 4
 	SeatInkText            SeatCommandKind = 50 // D, online, schema 4
+	SeatTransportZone      SeatCommandKind = 51 // D, online, schema 5
 	SeatGameplay           SeatCommandKind = 255
 )
 
@@ -418,6 +419,18 @@ type GameplayPayload struct {
 	Mode gameplay.Mode
 }
 
+// TransportZonePayload is kind 51: one shared transport zone publication or
+// deletion. Op selects the branch; ID names the zone on a deletion and is zero
+// on a publication, where the layer assigns the identity. Load and Drop are
+// x, z, width, height in world units.
+type TransportZonePayload struct {
+	Op    uint8
+	Owner uint8
+	ID    uint32
+	Load  [4]numeric.Fixed
+	Drop  [4]numeric.Fixed
+}
+
 // SeatCommand is the tagged seat-command value. Kind selects one payload
 // record; every other record must be zero, so no field can be silently
 // discarded (§7.4.4). Fieldless kinds have no record.
@@ -461,6 +474,7 @@ type SeatCommand struct {
 	Ink                InkPayload
 	InkErase           InkErasePayload
 	InkText            InkTextPayload
+	TransportZone      TransportZonePayload
 }
 
 // clone deep-copies the variable payload storage, so a caller may reuse its
