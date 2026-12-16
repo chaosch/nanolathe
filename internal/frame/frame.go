@@ -1136,13 +1136,6 @@ type TransportZone struct {
 	DropH numeric.Fixed
 	// Tick is the tick the zone was published on, for the HUD's recency order.
 	Tick uint32
-	// OwnerColor is the owner's lobby colour index, resolved at publication the
-	// way a unit's OwnerColor is. The zone is drawn in the side's own ink so a
-	// player reads whose area it is without a legend, and so an ally's area is
-	// told apart from an enemy's. OwnerColorKnown is false for a slot with no
-	// player record, and the client falls back to the stock ghost colours.
-	OwnerColor      uint8
-	OwnerColorKnown bool
 }
 
 // SurvivalStatus is one tick's Survival director state: the wave the phase

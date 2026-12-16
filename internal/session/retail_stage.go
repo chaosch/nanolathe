@@ -296,8 +296,6 @@ func StageRetailBattle(bank *save.Bank, deps RetailLoadDeps) (*RetailBattleStage
 		Units:            unitsWorld,
 		Econ:             &economy.Service{},
 		Latch:            NewEndLatch(),
-		restoreZones:     deps.TransportZones,
-		restoreRoutes:    deps.TransportRoutes,
 		CampaignSlot:     m.CampaignIndex,
 		Skirmish: SkirmishConfig{
 			MapName: image.Summary.MapName, NumPlayers: int(image.Summary.Players),
@@ -317,6 +315,10 @@ func StageRetailBattle(bank *save.Bank, deps RetailLoadDeps) (*RetailBattleStage
 		s.LocalOwner = uint8(image.HumanPlayer)
 		s.ViewingOwner = uint8(image.HumanPlayer)
 	}
+	// The saved transport areas and routes ride on the zone layer, so the
+	// session literal itself needs no extra fields.
+	s.zones.restoreZones = deps.TransportZones
+	s.zones.restoreRoutes = deps.TransportRoutes
 	s.SeedSessionRNG(deps.SimSeed, deps.CRTSeed)
 	if err := s.Clock.LoadBoxChecked(image.Scheduler); err != nil {
 		return nil, fmt.Errorf("session: restore scheduler: %w", err)

@@ -22,7 +22,6 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/path"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
-	"github.com/nanolathe-gg/nanolathe/internal/save"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/rng"
 	"github.com/nanolathe-gg/nanolathe/internal/triggers"
@@ -151,11 +150,6 @@ type Session struct {
 	// by admitted zone commands and read only by publication. Deleting a zone
 	// also stops the loop records running on it.
 	zones transportZoneLayer
-	// restoreZones and restoreRoutes are a load's saved transport record,
-	// applied while the restored units come back (transport_zone.go). They are
-	// empty in a battle that was not loaded from a sidecar.
-	restoreZones  []save.SidecarTransportZone
-	restoreRoutes []save.SidecarTransportRoute
 
 	scriptSideMu sync.Mutex
 	// scriptMovMu serialises script attach/drop, which rewrite the move

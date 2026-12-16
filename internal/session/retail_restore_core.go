@@ -479,7 +479,7 @@ func RestoreRetailBattleCore(stage *RetailBattleStage) error {
 	stage.burnSounds = nil
 	// The shared transport areas come back after every unit, so a restored
 	// carrier's record can be matched against a layer that already exists.
-	s.restoreTransportZones(s.restoreZones)
+	s.restoreTransportZones(s.zones.restoreZones)
 	stage.coreRestored = true
 	return nil
 }
