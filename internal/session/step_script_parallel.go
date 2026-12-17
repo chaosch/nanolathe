@@ -322,8 +322,11 @@ func (p *drainPool) worker() {
 // the whole block has drained and the slot sweep keeps its per-block order:
 // weapon steps, then their drains, then the acts that read them.
 func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
-	if s == nil || workers <= 1 || len(vms) == 0 {
+	if s == nil || len(vms) == 0 {
 		return
+	}
+	if workers < 1 {
+		workers = 1
 	}
 	// Cargo attach/drop rewrite the occupancy tables, so the block collects
 	// them and applies them in carrier order once every VM has drained. The
@@ -333,6 +336,17 @@ func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
 		s.endCargoQueue(prevQueue)
 		s.flushCargoQueue()
 	}()
+	if workers == 1 {
+		// A deterministic block on one worker drains on this thread but keeps
+		// the block's drain-then-cargo order, so a one-worker playback reaches
+		// the same state as a wide recording of the same tick.
+		for _, vm := range vms {
+			if vm != nil {
+				vm.Drain(1)
+			}
+		}
+		return
+	}
 	p := s.drainPoolFor(workers)
 	// The whole block is one handoff: a worker that sees a fresh last use can
 	// never retire between the liveness check and its own receive, which is

@@ -623,6 +623,17 @@ func (s *Session) OnlineCommandContext() bool {
 	return s.seatCommands.online != nil
 }
 
+// SetScriptDeterministic marks this session as one that must reproduce another
+// run tick for tick. The recording side sets it so the recording and its
+// playback sweep the script drain the same way whatever width each host chose;
+// a playback sets it on its own before its first step.
+func (s *Session) SetScriptDeterministic(v bool) {
+	if s == nil {
+		return
+	}
+	s.scriptDeterministic = v
+}
+
 // EnqueueHumanCommand appends one command for the next authoritative input
 // phase. It performs no simulation mutation.
 func (s *Session) EnqueueHumanCommand(c HumanCommand) error {

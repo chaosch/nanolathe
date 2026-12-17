@@ -32,6 +32,10 @@ func runHeadless(opts Options, cs *contentSet, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A headless run is the recording side of a playback: sweep the script
+	// drain the way the playback will, so the width this host picked cannot
+	// change what the recording contains.
+	authoritative.Session.SetScriptDeterministic(true)
 	if _, err := installHeadlessModelTextureRegistry(authoritative.Session, cs.unmappedMount, cs.presentation.TeamLogos); err != nil {
 		return err
 	}

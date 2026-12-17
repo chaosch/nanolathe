@@ -750,7 +750,12 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			s.finalizePhase2Death(h, tick)
 			s.markSubPhase("phase2-units/finalize", tick)
 		}
-		if drainWorkers > 1 {
+		// A run that must reproduce another run sweeps the whole tick as one
+		// block whatever the width: the recording may have run twenty workers
+		// and its playback one, and the batch/cross-unit interleaving has to
+		// match draw for draw. The retail-aligned single-player run keeps its
+		// per-unit interleaving instead.
+		if drainWorkers > 1 || drainDeterministic {
 			// The sweep walks contiguous slot blocks: inside one block the
 			// weapon steps run first, their drains run on the workers, then the
 			// acts that read those drains. Every script still drains in the same
@@ -759,6 +764,15 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			var slots []units.SlotVisit
 			s.Units.VisitActiveSlots(func(v units.SlotVisit) { slots = append(slots, v) })
 			block := scriptDrainBlock(drainWorkers)
+			if drainDeterministic {
+				// One block for the whole tick: a boundary that moved with the
+				// width would let a one-worker playback diverge from a wide
+				// recording.
+				block = len(slots)
+			}
+			if block < 1 {
+				block = 1
+			}
 			for lo := 0; lo < len(slots); lo += block {
 				hi := lo + block
 				if hi > len(slots) {
