@@ -11,7 +11,7 @@ func resetScriptCaches() {
 	scriptStreamOnce = sync.Once{}
 	scriptStreamDerived = false
 	onlineParallelOnce = sync.Once{}
-	onlineParallelAllowed = false
+	onlineParallelAllowed = true
 }
 
 // TestParseDrainSetting pins the NANOLATHE_COB_PARALLEL contract: the automatic
@@ -135,18 +135,18 @@ func TestDrainWorkersForFollowsStreamMode(t *testing.T) {
 	})
 }
 
-// TestOnlineParallelIsOptIn pins the last gate: a lockstep battle still drains
-// on one worker by default even with the derived stream, until the operator
-// opts in for a test.
-func TestOnlineParallelIsOptIn(t *testing.T) {
-	resetScriptCaches()
-	if onlineDrainMayRunParallel() {
-		t.Fatal("online parallel drain must default to off")
-	}
-	t.Setenv("NANOLATHE_COB_ONLINE_PARALLEL", "1")
+// TestOnlineParallelIsDefaultOn pins the gate: a lockstep battle drains on
+// every admitted worker by default, and NANOLATHE_COB_ONLINE_PARALLEL=0 is the
+// field fallback that restores one worker.
+func TestOnlineParallelIsDefaultOn(t *testing.T) {
 	resetScriptCaches()
 	if !onlineDrainMayRunParallel() {
-		t.Fatal("NANOLATHE_COB_ONLINE_PARALLEL=1 must enable the parallel lockstep drain")
+		t.Fatal("online parallel drain must default to on")
+	}
+	t.Setenv("NANOLATHE_COB_ONLINE_PARALLEL", "0")
+	resetScriptCaches()
+	if onlineDrainMayRunParallel() {
+		t.Fatal("NANOLATHE_COB_ONLINE_PARALLEL=0 must restore the single-worker drain")
 	}
 }
 

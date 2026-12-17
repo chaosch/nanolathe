@@ -109,22 +109,22 @@ func drainWorkersFor(setting int, explicit, deterministic bool) int {
 	return 1
 }
 
-// onlineDrainMayRunParallel gates the lockstep drain width while the derived
-// stream proves itself in the field. A lockstep battle still defaults to one
-// worker because a divergence there kills the game for both seats, and the
-// remaining order-sensitive side effects (cargo attach/drop) are not yet
-// merged. NANOLATHE_COB_ONLINE_PARALLEL=1 turns it on for a test.
+// onlineDrainMayRunParallel gates the lockstep drain width. It is on by
+// default: a deterministic block freezes the picture that ports 9/10/11 read
+// and queues cargo attach/drop to the block end, so the drain no longer depends
+// on which worker claimed which unit, and a lockstep match can run on every
+// admitted worker. NANOLATHE_COB_ONLINE_PARALLEL=0 falls back to one worker.
 //
 // A playback never reaches this gate: it is deterministic by construction once
 // the stream is derived, and a wrong width there costs a replay, not a match.
 var onlineParallelOnce sync.Once
-var onlineParallelAllowed bool
+var onlineParallelAllowed = true
 
 func onlineDrainMayRunParallel() bool {
 	onlineParallelOnce.Do(func() {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv("NANOLATHE_COB_ONLINE_PARALLEL"))) {
-		case "1", "true", "on", "yes":
-			onlineParallelAllowed = true
+		case "0", "false", "off", "no":
+			onlineParallelAllowed = false
 		}
 	})
 	return onlineParallelAllowed
@@ -324,6 +324,15 @@ func (p *drainPool) worker() {
 func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
 	if s == nil || len(vms) == 0 {
 		return
+	}
+	// A block that must reproduce another run freezes every other unit's
+	// position before it starts, so ports 9/10/11 answer from the tick's
+	// starting state instead of from however far a neighbouring unit's script
+	// happens to have run. The recording host and its playback then read the
+	// same world whatever width each of them chose.
+	if s.scriptDeterministic {
+		s.beginScriptView()
+		defer s.endScriptView()
 	}
 	if workers < 1 {
 		workers = 1

@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nanolathe-gg/nanolathe/internal/ai"
 	"github.com/nanolathe-gg/nanolathe/internal/audio"
@@ -171,6 +172,13 @@ type Session struct {
 	// the derived per-unit stream does not, so the pin costs nothing.
 	// Written on the simulation thread only, before its first step.
 	scriptDeterministic bool
+	// scriptView is the tick-start picture ports 9/10/11 answer from while a
+	// deterministic drain runs, and nil outside it. See script_view.go.
+	scriptView atomic.Pointer[scriptView]
+	// scriptViewBuf backs scriptView. Reused across ticks: the pointer is
+	// cleared before the buffer is refilled, so a worker never sees a map
+	// being written.
+	scriptViewBuf map[pool.Handle]scriptViewUnit
 
 	Gameplay gameplay.Mode
 	// Community is the resolved, session-owned feature table (DESIGN_COMMUNITY_PATCH §3).

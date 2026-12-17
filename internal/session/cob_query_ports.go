@@ -73,6 +73,12 @@ func (s *Session) bindQueryPorts(binding *cob.Binding, u *units.Unit) {
 		if masked == 0 {
 			return [3]numeric.Fixed{}, 0, false // zero identifier reads zero [04 §4.4]
 		}
+		// A deterministic drain answers from the tick-start picture: the
+		// target's own script may already have moved it this tick, and which
+		// worker got there first must not decide what this read sees.
+		if frozen, ok := s.scriptViewLookup(pool.Handle(masked)); ok {
+			return [3]numeric.Fixed{frozen.x, frozen.y, frozen.z}, frozen.height, true
+		}
 		target := s.Units.Unit(pool.Handle(masked)) // alive gate [04 R-COB-03 §2]
 		if target == nil {
 			return [3]numeric.Fixed{}, 0, false
