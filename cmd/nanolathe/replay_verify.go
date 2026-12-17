@@ -73,7 +73,10 @@ func verifyReplay(data []byte, cs *contentSet, opts Options) (replayVerification
 	// one worth reporting: the full install's refusal above is expected and
 	// says nothing about the recording.
 	fmt.Fprintf(os.Stderr, "nanolathe: verify replay: the displayless mount refused it too: %v\n", retryErr)
-	return v, retryErr
+	// Report the retry's own progress: v belongs to the refused first attempt
+	// and is zero, which printed "0 ticks and 0 matched checksums" beside a
+	// mismatch at tick 20640 and made a late divergence look like an early one.
+	return retried, retryErr
 }
 
 // verifyReplayOn is verifyReplay on one content set, without the retry.
