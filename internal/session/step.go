@@ -478,6 +478,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 	if !drainExplicit && drainWorkers > 1 && s.OnlineCommandContext() && !onlineDrainMayRunParallel() {
 		drainWorkers = 1
 	}
+	s.reportDrainWidth(drainWorkers, drainSetting, drainExplicit, drainDeterministic)
 	// 2 one deterministic active unit-slot traversal ascending [01 §4.4][01 §6.1][INVARIANTS I1]
 	// Each active unit visited exactly once under researched rule; new/dead units follow same-tick visibility [01 §4.4] R-P0-04
 	if s.Units != nil {

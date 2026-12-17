@@ -109,6 +109,30 @@ func drainWorkersFor(setting int, explicit, deterministic bool) int {
 	return 1
 }
 
+// drainWidthReportOnce keeps the width census to one line per process. The
+// width is fixed for a run, and a line per tick would bury the log a replay
+// verification is read from.
+var drainWidthReportOnce sync.Once
+
+// reportDrainWidth prints the width the drain really used, beside the width
+// the environment asked for. Six verifications of one replay are otherwise
+// indistinguishable in the log: the per-setting line is silent at one worker
+// and says nothing about the width a playback actually chose.
+func (s *Session) reportDrainWidth(workers, requested int, explicit, deterministic bool) {
+	drainWidthReportOnce.Do(func() {
+		stream := "shared"
+		if scriptStreamPerVM() {
+			stream = "per-vm"
+		}
+		live := 0
+		if s != nil && s.Units != nil {
+			live = len(s.Units.IterSliced())
+		}
+		fmt.Fprintf(os.Stderr, "nanolathe: sim: drain width=%d requested=%d explicit=%t deterministic=%t stream=%s live=%d\n",
+			workers, requested, explicit, deterministic, stream, live)
+	})
+}
+
 // onlineDrainMayRunParallel gates the lockstep drain width. It is on by
 // default: a deterministic block freezes the picture that ports 9/10/11 read
 // and queues cargo attach/drop to the block end, so the drain no longer depends
@@ -333,6 +357,9 @@ func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
 	if s.scriptDeterministic {
 		s.beginScriptView()
 		defer s.endScriptView()
+		// The probe runs after the block joins and before the picture drops, so
+		// two widths of one replay can be compared tick by tick.
+		defer s.dumpScriptProbe()
 	}
 	if workers < 1 {
 		workers = 1
