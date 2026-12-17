@@ -103,6 +103,8 @@ type VM struct {
 	pieceFlags   []uint8     // per-piece draw/cache/shade/shadow flags [04 §4.3] — fallback for fixture VMs; production flags live on units.Unit.RenderPieceFlags [04 §"Piece flag polarity"]
 	simRng       *rng.Simulation
 	simMu        *sync.Mutex                       // serialises draws from a shared stream across parallel drains
+	detRng       rng.Simulation                    // per-VM stream for order-independent drains
+	detOn        bool                              // detRng replaces simRng when set
 	portFuncs    map[Port]func(args []int32) int32 // legacy combined hook; nil means default 0 [04 §4.4]
 	portBindings map[Port]PortBinding              // explicit read/write hooks [04 R-COB-03 §1]
 	// Dense index over the engine port range (1..20). The maps above stay
@@ -2508,9 +2510,51 @@ func (v *VM) setStatic(idx int, val int32) {
 	v.statics[idx] = val
 }
 
+// SeedUnitStream installs the per-VM stream that makes a parallel drain
+// order-independent. The shared Park-Miller stream is consumed in instruction
+// order, so two workers reaching their draws in a different order hand out
+// different values and two peers of the same battle diverge. Deriving a stream
+// from (battle seed, unit handle, tick) fixes the draws to the unit instead of
+// to the schedule: the same battle draws the same values at any worker count.
+//
+// The trade is deliberate and must be documented where the stream is chosen:
+// retail's single stream is seed-faithful but cannot be parallelised, so this
+// path is a Nanolathe determinism policy, not a retail clone.
+func (v *VM) SeedUnitStream(seed, handle, tick uint32) {
+	if v == nil {
+		return
+	}
+	v.detRng = rng.NewSimulation(mixStream(seed, handle, tick))
+	v.detOn = true
+}
+
+// UseSharedStream drops the per-VM stream and returns to the retail single
+// stream. A VM created outside the battle sweep keeps this default.
+func (v *VM) UseSharedStream() {
+	if v == nil {
+		return
+	}
+	v.detOn = false
+	v.detRng = rng.Simulation{}
+}
+
+// mixStream derives a 32-bit stream seed from the three identity words. It is
+// splitmix32's finalizer with the words folded in: cheap, and it separates
+// adjacent handles and ticks so neighbouring units do not share a sequence.
+func mixStream(seed, handle, tick uint32) uint32 {
+	x := seed ^ (handle * 0x9e3779b9) ^ (tick * 0x85ebca6b)
+	x ^= x >> 16
+	x *= 0x7feb352d
+	x ^= x >> 15
+	x *= 0x846ca68b
+	x ^= x >> 16
+	return x
+}
+
 // BindSimulationMutex attaches the mutex guarding the shared simulation stream.
 // The parallel COB drain runs on several workers, so one shared stream must be
-// serialised; a nil mutex leaves draws unguarded.
+// serialised; a nil mutex leaves draws unguarded. A VM seeded through
+// SeedUnitStream never reaches this mutex.
 func (v *VM) BindSimulationMutex(mu *sync.Mutex) {
 	if v == nil {
 		return
@@ -2519,6 +2563,9 @@ func (v *VM) BindSimulationMutex(mu *sync.Mutex) {
 }
 
 func (v *VM) simRandN(bound uint32) uint32 {
+	if v.detOn {
+		return v.detRng.Uint32n(bound)
+	}
 	if v.simMu != nil {
 		v.simMu.Lock()
 		defer v.simMu.Unlock()

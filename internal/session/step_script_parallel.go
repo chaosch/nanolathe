@@ -13,54 +13,193 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/cob"
 )
 
-// scriptDrainWorkers resolves the worker count of the COB drain phase. One is
-// retail's per-unit order; anything higher drains the tick's scripts ahead of
-// the unit sweep on that many workers. Nanolathe's own builds default to the
-// machine's width because the script work is per-unit and VM-local.
-var scriptDrainWorkersOnce sync.Once
+// scriptDrainSetting resolves the worker count of the COB drain phase and
+// whether the operator named it explicitly. One is retail's per-unit order;
+// anything higher drains the tick's scripts ahead of the unit sweep on that
+// many workers. Nanolathe's own builds default to the machine's width because
+// the script work is per-unit and VM-local, but an online battle must not take
+// that default: see stepBattlePhase2Units.
+var scriptDrainSettingOnce sync.Once
 var scriptDrainWorkersCached int
+var scriptDrainExplicitCached bool
 
-func scriptDrainWorkers() int {
-	scriptDrainWorkersOnce.Do(func() {
-		switch strings.TrimSpace(os.Getenv("NANOLATHE_COB_PARALLEL")) {
-		case "0", "off", "false":
-			scriptDrainWorkersCached = 1
+func scriptDrainSetting() (workers int, explicit bool) {
+	scriptDrainSettingOnce.Do(func() {
+		raw := strings.TrimSpace(os.Getenv("NANOLATHE_COB_PARALLEL"))
+		limit := drainWidthLimit()
+		scriptDrainWorkersCached, scriptDrainExplicitCached = parseDrainSetting(raw, limit)
+		if scriptDrainWorkersCached <= 1 {
 			return
 		}
-		n := runtime.GOMAXPROCS(0)
-		if n < 1 {
-			n = 1
+		if n, err := strconv.Atoi(raw); err == nil && n > limit {
+			fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=%d capped to %d (GOMAXPROCS)\n", n, limit)
+			return
 		}
-		if n > 8 {
-			n = 8
+		if scriptDrainExplicitCached {
+			fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=%d (explicit)\n", scriptDrainWorkersCached)
+			return
 		}
-		scriptDrainWorkersCached = n
-		if n > 1 {
-			fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=%d\n", n)
+		fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=%d\n", scriptDrainWorkersCached)
+	})
+	return scriptDrainWorkersCached, scriptDrainExplicitCached
+}
+
+// parseDrainSetting resolves the raw NANOLATHE_COB_PARALLEL value against the
+// machine's width. Unset or unrecognised values take the automatic width, which
+// now follows GOMAXPROCS with no fixed ceiling; "0"/"off"/"false" pin retail's
+// one worker; a positive count pins that many, capped only by what the machine
+// can run. An explicit count overrides the online default, so an online battle
+// can still be forced parallel for a comparison.
+func parseDrainSetting(raw string, limit int) (workers int, explicit bool) {
+	if limit < 1 {
+		limit = 1
+	}
+	switch strings.TrimSpace(raw) {
+	case "0", "off", "false":
+		return 1, true
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 1 {
+		if n > limit {
+			n = limit
+		}
+		return n, true
+	}
+	return limit, false
+}
+
+// drainWidthLimit is the widest drain the machine can actually run in
+// parallel, never below one.
+func drainWidthLimit() int {
+	n := runtime.GOMAXPROCS(0)
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// scriptDrainWorkers keeps the single-value accessor for callers that only
+// need the resolved count.
+func scriptDrainWorkers() int {
+	n, _ := scriptDrainSetting()
+	return n
+}
+
+// drainWorkersFor resolves the drain width of one session.
+//
+// Determinism is decided by the stream, not by the worker count. With the
+// derived per-unit stream every VM draws from its own sequence, so the width
+// cannot change the result and a lockstep battle or a playback may run as wide
+// as the machine. With the retail shared stream the draw sequence follows
+// execution order, so any run that must reproduce another run has to stay on
+// retail's single worker.
+//
+// An explicit NANOLATHE_COB_PARALLEL always wins: it is the operator's escape
+// hatch for a run they are willing to see diverge.
+func drainWorkersFor(setting int, explicit, deterministic bool) int {
+	if explicit || !deterministic {
+		return setting
+	}
+	// The derived per-unit stream keeps the draws independent of the schedule,
+	// so the width cannot change the result.
+	if scriptStreamPerVM() {
+		return setting
+	}
+	// Retail's shared stream hands out values in consumption order: any run
+	// that must reproduce another run stays on retail's single worker.
+	return 1
+}
+
+// onlineDrainMayRunParallel gates the lockstep drain width while the derived
+// stream proves itself in the field. A lockstep battle still defaults to one
+// worker because a divergence there kills the game for both seats, and the
+// remaining order-sensitive side effects (cargo attach/drop) are not yet
+// merged. NANOLATHE_COB_ONLINE_PARALLEL=1 turns it on for a test.
+//
+// A playback never reaches this gate: it is deterministic by construction once
+// the stream is derived, and a wrong width there costs a replay, not a match.
+var onlineParallelOnce sync.Once
+var onlineParallelAllowed bool
+
+func onlineDrainMayRunParallel() bool {
+	onlineParallelOnce.Do(func() {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv("NANOLATHE_COB_ONLINE_PARALLEL"))) {
+		case "1", "true", "on", "yes":
+			onlineParallelAllowed = true
 		}
 	})
-	return scriptDrainWorkersCached
+	return onlineParallelAllowed
+}
+
+// scriptStreamPerVM reports whether a drain draws from a stream derived per
+// unit and tick instead of from the session's shared Park-Miller stream.
+//
+// The shared stream is retail-faithful and order-dependent: two workers that
+// reach their draws in a different order hand out different values, which is
+// exactly how two peers of one battle diverged at tick 35730. A derived stream
+// costs retail's exact draw sequence but buys order independence, so an online
+// battle, a replay and a single-player run all reproduce at any worker count.
+//
+// NANOLATHE_COB_STREAM=shared restores the retail stream for parity work; it
+// must then run with one drain worker.
+var scriptStreamOnce sync.Once
+var scriptStreamDerived bool
+
+func scriptStreamPerVM() bool {
+	scriptStreamOnce.Do(func() {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv("NANOLATHE_COB_STREAM"))) {
+		case "shared", "retail", "off", "0":
+			scriptStreamDerived = false
+		default:
+			scriptStreamDerived = true
+		}
+	})
+	return scriptStreamDerived
+}
+
+// seedScriptStream installs this tick's stream on one VM. Both the serial and
+// the parallel sweep call it before the drain, so the two paths draw the same
+// values and a replay of a parallel run matches a serial run.
+func (s *Session) seedScriptStream(vm *cob.VM, handle uint32, tick uint32) {
+	if vm == nil || !scriptStreamPerVM() {
+		return
+	}
+	seed := uint32(0)
+	if s != nil {
+		seed = s.RNGSimSeed
+	}
+	vm.SeedUnitStream(seed, handle, tick)
 }
 
 // scriptDrainBlock resolves the slot-block width of the parallel sweep. Inside
 // one block the weapon steps run before their drains; the block only bounds how
 // many units may see another unit's weapon step before their own drain. The
-// default is the widest window the join cost still pays for: one block's
-// meeting latency is roughly flat (about 200us at eight workers), so twice the
-// block buys half the joins. NANOLATHE_COB_BLOCK overrides it.
-var scriptDrainBlockOnce sync.Once
-var scriptDrainBlockCached int
+// default keeps about 32 VMs per worker, so the per-block join latency stays
+// amortised at any width: 256 at eight workers, 512 at sixteen, 1024 at
+// thirty-two. NANOLATHE_COB_BLOCK overrides it.
+var scriptDrainBlockEnvOnce sync.Once
+var scriptDrainBlockEnv int
 
-func scriptDrainBlock() int {
-	scriptDrainBlockOnce.Do(func() {
-		scriptDrainBlockCached = 256
+func scriptDrainBlock(workers int) int {
+	scriptDrainBlockEnvOnce.Do(func() {
 		if raw := strings.TrimSpace(os.Getenv("NANOLATHE_COB_BLOCK")); raw != "" {
 			if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 4096 {
-				scriptDrainBlockCached = n
+				scriptDrainBlockEnv = n
 			}
 		}
 	})
-	return scriptDrainBlockCached
+	if scriptDrainBlockEnv != 0 {
+		return scriptDrainBlockEnv
+	}
+	// Floor the width at the eight-worker default: narrower drain sets keep
+	// retail's measured window instead of shrinking it with the machine.
+	if workers < 8 {
+		workers = 8
+	}
+	block := workers * 32
+	if block > 4096 {
+		block = 4096
+	}
+	return block
 }
 
 // drainPool keeps the drain workers parked between slot blocks. The block's
@@ -186,6 +325,14 @@ func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
 	if s == nil || workers <= 1 || len(vms) == 0 {
 		return
 	}
+	// Cargo attach/drop rewrite the occupancy tables, so the block collects
+	// them and applies them in carrier order once every VM has drained. The
+	// queue is closed before the flush, so nothing appends while it applies.
+	prevQueue := s.beginCargoQueue()
+	defer func() {
+		s.endCargoQueue(prevQueue)
+		s.flushCargoQueue()
+	}()
 	p := s.drainPoolFor(workers)
 	// The whole block is one handoff: a worker that sees a fresh last use can
 	// never retire between the liveness check and its own receive, which is

@@ -695,6 +695,13 @@ func (s *Session) bindUnitCOBWith(fs vfs.FSOps, models unitModelResolver, u *uni
 				if s.Movement == nil || s.Units == nil {
 					return
 				}
+				// Inside a parallel block the operation is deferred: the block
+				// applies its queue in carrier order once every VM has drained,
+				// so the occupancy tables do not depend on which worker arrived
+				// first.
+				if s.queueCargo(cargoOp{handle: u.Handle, kind: cargoAttach, cargo: uint16(cargo), piece: piece, mode: mode}) {
+					return
+				}
 				// Attach/drop rewrite the occupancy tables the sweep reads, and
 				// they arrive on the drain workers, so the move service takes
 				// them one at a time.
@@ -704,6 +711,9 @@ func (s *Session) bindUnitCOBWith(fs vfs.FSOps, models unitModelResolver, u *uni
 			},
 			func(cargo int32) {
 				if s.Movement == nil || s.Units == nil {
+					return
+				}
+				if s.queueCargo(cargoOp{handle: u.Handle, kind: cargoDrop, cargo: uint16(cargo)}) {
 					return
 				}
 				s.scriptMovMu.Lock()

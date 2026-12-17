@@ -201,6 +201,10 @@ func (s *Session) StepGranted(tick uint32) error {
 	if s == nil || s.onlineResults == nil || s.Clock == nil || s.State != StateBattle || s.IsPendingBattle() || tick == 0 || tick != s.Clock.GlobalTick+1 {
 		return fmt.Errorf("nanolathe: granted tick refused: logical path tick %d, providers searched [session], expected the next tick of a ready online battle", tick)
 	}
+	// A granted tick is a shared stream step: it must reproduce on every seat,
+	// and an online recording replayed through this path must reproduce the
+	// recording. Both take retail's single drain worker.
+	s.scriptDeterministic = true
 	s.ExecuteStep(StepPlan{run: true, ticks: 1})
 	return nil
 }

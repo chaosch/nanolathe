@@ -155,11 +155,22 @@ type Session struct {
 	// scriptMovMu serialises script attach/drop, which rewrite the move
 	// service's occupancy tables from the drain workers.
 	scriptMovMu sync.Mutex
+	// cargo holds the attach/drop operations deferred by one parallel block.
+	// The block applies them in carrier order after the drain, which is what
+	// keeps the occupancy tables independent of worker arrival order.
+	cargo cargoQueue
 	// drainPool is the persistent COB drain worker set, started on the first
 	// parallel block and retired after scriptDrainIdle of disuse. Derived
 	// state with no save field: it carries no simulation value, and a restored
 	// session starts a fresh set on its next block.
 	drainPool *drainPool
+	// scriptDeterministic marks a session that must reproduce another run tick
+	// for tick: a playback, or an online battle continued from one. Whether
+	// that costs a worker depends on the stream: the shared retail stream
+	// hands out values in consumption order, so this pin forces one worker;
+	// the derived per-unit stream does not, so the pin costs nothing.
+	// Written on the simulation thread only, before its first step.
+	scriptDeterministic bool
 
 	Gameplay gameplay.Mode
 	// Community is the resolved, session-owned feature table (DESIGN_COMMUNITY_PATCH §3).

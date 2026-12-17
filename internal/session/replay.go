@@ -199,6 +199,9 @@ func (s *Session) StepRecordedPump(lastTick uint32) error {
 	if s == nil || s.onlineResults != nil || s.OnlineCommandContext() || s.Clock == nil || s.State != StateBattle || s.IsPendingBattle() {
 		return fmt.Errorf("nanolathe: recorded pump refused: logical path tick %d, providers searched [session], expected a prepared single-player battle", lastTick)
 	}
+	// A playback must reproduce the recording tick for tick, so its COB drain
+	// stays on retail's single worker whatever the host machine's width is.
+	s.scriptDeterministic = true
 	committed := s.Clock.GlobalTick
 	if lastTick <= committed {
 		return fmt.Errorf("nanolathe: recorded pump refused: logical path tick %d, providers searched [session], expected a tick after committed tick %d", lastTick, committed)

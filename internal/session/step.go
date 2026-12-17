@@ -468,7 +468,16 @@ func (s *Session) stepUnitPhase(tick uint32) {
 	}
 	// The script drain runs on its own worker phase when more than one worker
 	// is admitted; one worker keeps retail's per-unit interleaving.
-	drainWorkers := scriptDrainWorkers()
+	drainSetting, drainExplicit := scriptDrainSetting()
+	drainDeterministic := s.scriptDeterministic || s.OnlineCommandContext()
+	drainWorkers := drainWorkersFor(drainSetting, drainExplicit, drainDeterministic)
+	// A lockstep battle keeps retail's single drain worker until the derived
+	// stream has proven itself across a full match: a divergence there ends the
+	// game for both seats, and cargo attach/drop is still order-sensitive. A
+	// playback stays parallel, where a wrong result costs one replay.
+	if !drainExplicit && drainWorkers > 1 && s.OnlineCommandContext() && !onlineDrainMayRunParallel() {
+		drainWorkers = 1
+	}
 	// 2 one deterministic active unit-slot traversal ascending [01 §4.4][01 §6.1][INVARIANTS I1]
 	// Each active unit visited exactly once under researched rule; new/dead units follow same-tick visibility [01 §4.4] R-P0-04
 	if s.Units != nil {
@@ -500,6 +509,12 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			// and the weapon step belong to stage 0 (or to interleaved stage 2).
 			if stage != 1 {
 				s.stepWindGeneratorCallbacks(u)
+			}
+			// Pin this tick's draw stream to the unit before any drain. The
+			// serial sweep and the worker sweep both come through here, so a
+			// parallel run reproduces a serial one draw for draw.
+			if vm := u.GetScript(); vm != nil {
+				s.seedScriptStream(vm, uint32(h), tick)
 			}
 			s.markSubPhase("phase2-units/wind", tick)
 			// weapon slot/service step per unit [06 §3][06 §4] — stable weapon index once-compiled [ON-04].
@@ -743,7 +758,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 			// across blocks retail's order is untouched.
 			var slots []units.SlotVisit
 			s.Units.VisitActiveSlots(func(v units.SlotVisit) { slots = append(slots, v) })
-			block := scriptDrainBlock()
+			block := scriptDrainBlock(drainWorkers)
 			for lo := 0; lo < len(slots); lo += block {
 				hi := lo + block
 				if hi > len(slots) {
