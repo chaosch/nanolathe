@@ -285,7 +285,7 @@ func TestReplayWindowRecordingVerifiesRetail(t *testing.T) {
 			if len(sizes) < 3 || len(commands) < 20 {
 				t.Fatalf("pump sizes %v, %d commands", sizes, len(commands))
 			}
-			v, err := verifyReplay(data, cs)
+			v, err := verifyReplay(data, cs, Options{IgnoreSavedSelection: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -441,7 +441,7 @@ func TestReplayOnlineSeatsRecordTheSameStreamRetail(t *testing.T) {
 			t.Fatalf("seat %d listing %+v", seat, listing)
 		}
 		_, streams[seat], sums[seat] = readReplay(t, data)
-		v, err := verifyReplay(data, cs)
+		v, err := verifyReplay(data, cs, Options{IgnoreSavedSelection: true})
 		if err != nil {
 			t.Fatalf("seat %d: %v", seat, err)
 		}
@@ -610,7 +610,7 @@ func TestReplayShotRecordingVerifiesRetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := verifyReplay(data, cs)
+	v, err := verifyReplay(data, cs, Options{IgnoreSavedSelection: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +632,7 @@ func TestReplayShotRecordingVerifiesRetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mismatch *replay.Mismatch
-	if _, err := verifyReplay(broken, cs); !errors.As(err, &mismatch) || mismatch.Tick != 150 {
+	if _, err := verifyReplay(broken, cs, Options{IgnoreSavedSelection: true}); !errors.As(err, &mismatch) || mismatch.Tick != 150 {
 		t.Fatalf("damaged checksum: %v", err)
 	}
 	if code := runReplayCommand(t, out, errOut, "--root", testsupport.RetailRoot(t), "--verify-replay", brokenPath); code == 0 || !strings.Contains(readText(t, errOut), "logical path tick 150") {
@@ -960,7 +960,7 @@ func TestReplayMenuBattlesRecordRetail(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := verifyReplay(data, cs)
+		v, err := verifyReplay(data, cs, Options{IgnoreSavedSelection: true})
 		if err != nil {
 			t.Fatalf("%s: %v", l.Name, err)
 		}

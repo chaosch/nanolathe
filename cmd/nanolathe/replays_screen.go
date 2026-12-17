@@ -713,7 +713,7 @@ func (g *gameShell) startReplayLoad(l replayListing) {
 	onlineWork.Add(1)
 	go func() {
 		defer onlineWork.Done()
-		p, err := prepareReplayPlayback(l.Path, cs, job.progress.report)
+		p, err := prepareReplayPlayback(l.Path, cs, opts, job.progress.report)
 		var detail *client.DetailArt
 		if err == nil {
 			detail = detailArtFor(opts, cs, p.sess.World, job.progress.report)

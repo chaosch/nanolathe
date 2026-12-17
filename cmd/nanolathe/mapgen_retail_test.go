@@ -118,7 +118,7 @@ func TestGeneratedRetailMapPlaysAndReplays(t *testing.T) {
 	if n.shell.battle == nil || !strings.EqualFold(n.shell.battle.sess.Skirmish.MapName, made.recipe.Name) {
 		t.Fatal("the save did not load on its generated map")
 	}
-	v, err := verifyReplay(data, n.shell.cs)
+	v, err := verifyReplay(data, n.shell.cs, Options{IgnoreSavedSelection: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -69,7 +69,15 @@ func modSettingSelector(s settings.ModSelection) string { return modSelectorOf(s
 // never from the saved choice, so a run reproduces from its flags
 // (docs/DESIGN_MODS_MUTATORS.md §4.3, §6.6).
 func (o Options) ignoresSavedSelection() bool {
-	return o.multiplayerPlaytest() || o.Headless || o.Shot != "" || o.ShotModel != "" || o.ShotDebris != "" || o.Film != "" || o.NLShot != "" || o.BattleBenchmark != ""
+	return o.IgnoreSavedSelection || o.multiplayerPlaytest() || o.Headless || o.Shot != "" || o.ShotModel != "" || o.ShotDebris != "" || o.Film != "" || o.NLShot != "" || o.BattleBenchmark != ""
+}
+
+// withoutSavedSelection is this options set with the saved choice ignored: the
+// mount a displayless run uses, which a replay load retries on when a
+// recording refuses the full install's identity.
+func (o Options) withoutSavedSelection() Options {
+	o.IgnoreSavedSelection = true
+	return o
 }
 
 // resolveModSelection applies §4.3's precedence: several explicit roots are

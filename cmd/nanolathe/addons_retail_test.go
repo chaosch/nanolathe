@@ -402,12 +402,12 @@ func TestReplayRecordsItsAddonsRetail(t *testing.T) {
 	if got := r.Header().Addons; len(got) != 1 || got[0].ID != bonusAddon.ID || got[0].Version != bonusAddon.Version {
 		t.Fatalf("recorded add-ons %+v", got)
 	}
-	if _, err := verifyReplay(data, cs); err != nil {
+	if _, err := verifyReplay(data, cs, Options{IgnoreSavedSelection: true}); err != nil {
 		t.Fatal(err)
 	}
 	plain := replayTestContent(t, parse())
 	var refused *replayAddonsError
-	if _, err := verifyReplay(data, plain); !errors.As(err, &refused) || !errors.Is(err, replay.ErrIncompatible) {
+	if _, err := verifyReplay(data, plain, Options{IgnoreSavedSelection: true}); !errors.As(err, &refused) || !errors.Is(err, replay.ErrIncompatible) {
 		t.Fatalf("playback without the add-on: %v", err)
 	}
 }

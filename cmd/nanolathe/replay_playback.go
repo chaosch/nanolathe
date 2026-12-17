@@ -115,13 +115,23 @@ type replayPlayback struct {
 	// composed from (DESIGN_MULTIPLAYER §16.8), nil otherwise; release
 	// closes it once the playback is done.
 	roomFS io.Closer
+	// ownCS is the content set a retry mounted (see prepareReplayPlayback),
+	// nil for one composed from the window's; release closes it.
+	ownCS *contentSet
 }
 
 // release closes what the playback holds beyond its session.
 func (p *replayPlayback) release() {
-	if p != nil && p.roomFS != nil {
+	if p == nil {
+		return
+	}
+	if p.roomFS != nil {
 		_ = p.roomFS.Close()
 		p.roomFS = nil
+	}
+	if p.ownCS != nil {
+		_ = p.ownCS.Close()
+		p.ownCS = nil
 	}
 }
 
@@ -221,12 +231,38 @@ func (e *replayAddonsError) Unwrap() error { return replay.ErrIncompatible }
 // cs, prepared for its first recorded pump. It may run on a loader goroutine;
 // enterReplayPlayback adopts it. An install that cannot compose the recorded
 // battle returns an error wrapping replay.ErrIncompatible.
-func prepareReplayPlayback(path string, cs *contentSet, progress content.Progress) (*replayPlayback, error) {
+func prepareReplayPlayback(path string, cs *contentSet, opts Options, progress content.Progress) (*replayPlayback, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("nanolathe: reading a replay failed: logical path %s, providers searched [replays], expected a readable file: %w", path, err)
 	}
-	return newReplayPlayback(path, data, cs, progress)
+	p, err := newReplayPlayback(path, data, cs, progress)
+	if err == nil || cs == nil || opts.ignoresSavedSelection() || !errors.Is(err, replay.ErrIncompatible) {
+		return p, err
+	}
+	// A recording made by a displayless run mounts neither downloaded maps nor
+	// add-ons and takes no saved mutators or AI parameters, so its recorded
+	// identity is the identity of that smaller install. This install refused
+	// it; mount the same way and ask again. The full install's refusal stands
+	// when the retry fails too.
+	// The run replaced Root and Roots with the set it mounted, and that set
+	// carries the downloaded map packages; mounting from it again would put
+	// back exactly what the saved choice added. Mount from the base roots.
+	retryOpts := opts.withoutSavedSelection()
+	retryOpts.Root, retryOpts.Roots = cs.root, append([]string(nil), cs.baseRoots...)
+	retry, retryErr := openContent(retryOpts)
+	if retryErr != nil {
+		return p, err
+	}
+	retried, retryErr := newReplayPlayback(path, data, retry, progress)
+	if retryErr != nil {
+		_ = retry.Close()
+		// The retry mounts what the recording was made on; its refusal is the
+		// one the player needs to see.
+		return p, retryErr
+	}
+	retried.ownCS = retry
+	return retried, nil
 }
 
 func newReplayPlayback(path string, data []byte, cs *contentSet, progress content.Progress) (*replayPlayback, error) {

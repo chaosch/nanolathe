@@ -494,7 +494,7 @@ func newDirectBattleView(opts Options, cs *contentSet) (*gameShell, *client.Clie
 	if opts.multiplayerPlaytest() {
 		authoritative, identity, err = composeLocalMultiplayer(opts, cs)
 	} else if opts.Replay != "" {
-		if playback, err = prepareReplayPlayback(opts.Replay, cs, nil); err == nil {
+		if playback, err = prepareReplayPlayback(opts.Replay, cs, opts, nil); err == nil {
 			authoritative = playback.freshBattle()
 		}
 	} else if scene.Kind == "field" {

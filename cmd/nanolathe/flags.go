@@ -30,6 +30,11 @@ import (
 // Options is the command-line surface for the retail runtime and its host
 // configuration. Developer probes and capture modes are separate tools.
 type Options struct {
+	// IgnoreSavedSelection mounts content from the flags alone, never from
+	// the saved choice (see ignoresSavedSelection). A replay load sets it to
+	// retry a recording that refused the full install's identity.
+	IgnoreSavedSelection bool
+
 	// Extra delay for both seats in the local responsiveness experiment.
 	LocalMPCommandDelayMS int
 
