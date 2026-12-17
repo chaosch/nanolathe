@@ -46,12 +46,27 @@ func (CommunityScriptPorts) ReadScriptPort(s *Session, reading *units.Unit, port
 	case 71:
 		return int32(uint16(reading.Handle))
 	case 72:
+		// A deterministic drain answers from the tick-start picture, so the
+		// neighbour's build progress in this block cannot decide this read.
+		if frozen, ok := s.scriptViewLookup(pool.Handle(uint16(args[0]))); ok {
+			return int32(frozen.owner)
+		}
 		target := rawScriptPortUnit(s, args[0])
 		if target == nil {
 			return 0
 		}
 		return int32(target.Owner)
 	case 73:
+		id := uint16(args[0])
+		if id == 0 {
+			id = uint16(reading.Handle)
+		}
+		if frozen, ok := s.scriptViewLookup(pool.Handle(id)); ok {
+			if frozen.remaining == 0 {
+				return 0
+			}
+			return 1 + numeric.TruncateFloat32ToLow32(float32(99)*frozen.remaining)
+		}
 		target := reading
 		if uint16(args[0]) != 0 {
 			target = rawScriptPortUnit(s, args[0])
@@ -65,7 +80,9 @@ func (CommunityScriptPorts) ReadScriptPort(s *Session, reading *units.Unit, port
 			return 0
 		}
 		targetOwner := uint8(0)
-		if target := rawScriptPortUnit(s, args[0]); target != nil {
+		if frozen, ok := s.scriptViewLookup(pool.Handle(uint16(args[0]))); ok {
+			targetOwner = frozen.owner
+		} else if target := rawScriptPortUnit(s, args[0]); target != nil {
 			targetOwner = target.Owner
 		}
 		if s.ownersAllied(int(reading.Owner), int(targetOwner)) {
@@ -73,14 +90,24 @@ func (CommunityScriptPorts) ReadScriptPort(s *Session, reading *units.Unit, port
 		}
 		return 0
 	case 75:
-		target := reading
-		if uint16(args[0]) != 0 {
-			target = rawScriptPortUnit(s, args[0])
+		id := uint16(args[0])
+		if id == 0 {
+			id = uint16(reading.Handle)
 		}
-		if target == nil {
-			return 0
+		owner := reading.Owner
+		if frozen, ok := s.scriptViewLookup(pool.Handle(id)); ok {
+			owner = frozen.owner
+		} else {
+			target := reading
+			if uint16(args[0]) != 0 {
+				target = rawScriptPortUnit(s, args[0])
+			}
+			if target == nil {
+				return 0
+			}
+			owner = target.Owner
 		}
-		player := s.playerRecord(int(target.Owner))
+		player := s.playerRecord(int(owner))
 		if player == nil {
 			return 0
 		}
