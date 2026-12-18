@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nanolathe-gg/nanolathe/internal/cob"
+	"github.com/nanolathe-gg/nanolathe/internal/platform/crashreport"
 )
 
 // scriptDrainSetting resolves the worker count of the COB drain phase and
@@ -315,27 +316,7 @@ func (p *drainPool) worker() {
 	for {
 		select {
 		case vms := <-p.start:
-			var busy int64
-			for {
-				lo := int(atomic.AddInt64(&p.next, int64(p.grain))) - p.grain
-				if lo >= len(vms) {
-					break
-				}
-				hi := lo + p.grain
-				if hi > len(vms) {
-					hi = len(vms)
-				}
-				for _, vm := range vms[lo:hi] {
-					if stats {
-						t0 := time.Now()
-						vm.Drain(1)
-						busy += int64(time.Since(t0))
-						continue
-					}
-					vm.Drain(1)
-				}
-			}
-			p.finish <- busy
+			p.finish <- p.drainGrains(vms, stats)
 		case <-idle.C:
 			// Retire only between blocks: the caller holds the handoff for the
 			// whole of one, and stamps the last use it makes.
@@ -348,6 +329,37 @@ func (p *drainPool) worker() {
 			if retire {
 				return
 			}
+		}
+	}
+}
+
+// drainGrains follows the shared cursor through one handed slice.
+//
+// A panic here happens on this goroutine, not on the frame body, so the host's
+// guard never sees it: Go prints the stack to stderr and the window closes,
+// which is the one report a windowed build cannot keep. The work is therefore
+// wrapped — the panic is written to the crash report first, then re-raised
+// unchanged. A concurrent map access, which no recover can stop, still reaches
+// stderr only; every recoverable fault now lands in the file.
+func (p *drainPool) drainGrains(vms []*cob.VM, stats bool) (busy int64) {
+	defer crashreport.Guard("cob drain worker")
+	for {
+		lo := int(atomic.AddInt64(&p.next, int64(p.grain))) - p.grain
+		if lo >= len(vms) {
+			return busy
+		}
+		hi := lo + p.grain
+		if hi > len(vms) {
+			hi = len(vms)
+		}
+		for _, vm := range vms[lo:hi] {
+			if stats {
+				t0 := time.Now()
+				vm.Drain(1)
+				busy += int64(time.Since(t0))
+				continue
+			}
+			vm.Drain(1)
 		}
 	}
 }
