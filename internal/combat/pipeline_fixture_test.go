@@ -25,7 +25,9 @@ func VeteranReloadForTest(kills int32, authoredReload int32) int32 {
 // See ComputeStoredReload for malformed TODOs.
 func HealthFactorForTest(health, maxHealth int32) int32 {
 	if maxHealth == 0 {
-		panic("combat: zero maxHealth divide fault in HealthFactorForTest [P1-07 §2.7]")
+		// The production path answers the full-health factor for a zero
+		// maximum; this fixture mirrors it so a test can read the value.
+		return 100
 	}
 	if maxHealth < 0 {
 		panic("combat: negative maxHealth divide fault [P1-07 §2.7]")

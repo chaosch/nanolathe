@@ -193,24 +193,16 @@ func TestReloadTruncationVectors(t *testing.T) {
 			t.Fatalf("case %d stored %d, want %d (h %d/%d kills %d auth %d) [06 §4.2] I3", i, got, tc.wantStored, tc.health, tc.maxHealth, tc.kills, tc.authored)
 		}
 	}
-	// Malformed: zero maxHealth raises divide fault [P1-07 §2.7][GAP T5] — retail #DE after reserve not rolled back
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatalf("zero maxHealth should panic divide fault [P1-07 §2.7]")
-			}
-		}()
-		ComputeStoredReload(100, 0, 0, 30)
-	}()
-	// HealthFactor zero max also faults
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatalf("HealthFactor zero max should panic [P1-07 §2.7]")
-			}
-		}()
-		HealthFactorForTest(100, 0)
-	}()
+	// Malformed: a zero maxHealth divides by zero in retail's arithmetic. The
+	// production path answers the full-health quotient instead of trapping, so
+	// a zero-maxdamage definition still reloads instead of closing the window.
+	if got := ComputeStoredReload(100, 0, 0, 30); got != 30 {
+		t.Fatalf("zero maxHealth stored reload %d, want the full-health 30 [P1-07 §2.7]", got)
+	}
+	// HealthFactor zero max answers the full-health factor.
+	if got := HealthFactorForTest(100, 0); got != 100 {
+		t.Fatalf("zero maxHealth factor %d, want 100 [P1-07 §2.7]", got)
+	}
 	// Tier cap at 5: kills 100 should still tier 5
 	if got := VeteranReloadForTest(100, 100); got != 70 {
 		t.Fatalf("tier cap veteran %d, want 70 [06 §4.2]", got)

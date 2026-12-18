@@ -166,10 +166,12 @@ func aimRequirement(w *content.WeaponDef) (needLatch, needResult bool) {
 // this computation [06 §4.2].
 func computeStoredReloadAtLevel(health, maxHealth, tier, authoredReload int32) int32 {
 	veteranReload := (100 - 6*tier) * authoredReload / 100
-	// The zero fault follows projectile reservation. A high-bit maximum is
-	// instead a valid large unsigned divisor [06 §4.2].
+	// Retail raises #DE here; a high-bit maximum is instead a valid large
+	// unsigned divisor [06 §4.2]. Nanolathe does not carry the fault to the
+	// process: a zero maxdamage definition falls back to the full-health
+	// quotient (20), which is the reload a full-health shooter stores.
 	if maxHealth == 0 {
-		panic("combat: zero maxHealth divide fault in reload healthFactor [P1-07 §2.7][GAP T5]") // retail #DE [P1-07 §2.7]
+		return veteranReload
 	}
 	healthQuotient := uint32(20*int32(int16(health))) / uint32(maxHealth)
 	healthFactor := int32(120 - healthQuotient)

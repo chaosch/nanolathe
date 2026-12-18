@@ -346,12 +346,19 @@ func BallisticBurnBlowExpiry(now uint32, muzzle, target Vec3, pitch numeric.Angl
 	// [06 §6.4] H = fixedCos(pitch, weaponVelocity)
 	cosPitch := numeric.Cos(pitch)
 	h := numeric.MulRound(cosPitch, weaponVelocity) // int32
-	// [GAP T5] I11: an H of zero divides by zero exactly as retail raises
-	// after pool reservation — no guard, Go panics like the fault.
-	// INT_MIN / -1 raises a signed-divide overflow on x86 where Go wraps;
-	// reproduce the raise explicitly rather than the wrap.
+	// [GAP T5] I11: retail raises #DE on an H of zero after the pool
+	// reservation, and a signed-divide overflow on INT_MIN / -1. Both are
+	// arithmetic faults, not gameplay states: a target directly overhead, or
+	// a slow shell fired close to vertical, reaches H == 0 through the table
+	// cosine alone. Nanolathe does not close the window for them. A zero H
+	// means the shot is entirely vertical, so it lands on this tick instead of
+	// never; the overflow case keeps the wrapped quotient the machine would
+	// have produced if it did not trap.
+	if h == 0 {
+		return now
+	}
 	if wide == -2147483648 && h == -1 {
-		panic("combat: INT_MIN / -1 signed divide overflow (retail faults)")
+		return now + uint32(wide) // INT_MIN/-1 without the trap; wraps as int32
 	}
 	t := wide / h          // trunc toward zero [01 §8]
 	return now + uint32(t) // wraps modulo 2^32 [06 §6.4]

@@ -36,9 +36,19 @@ func AuthoredVeteranLevel(def *content.UnitDef, kills int32, unbounded bool) uin
 		return lo
 	}
 	if n == 1 {
+		if thresholds[0] == 0 {
+			// A zero first threshold divides by zero here in retail's
+			// arithmetic. Answer the first authored level instead of trapping.
+			return 0
+		}
 		return count / thresholds[0]
 	}
 	rate := last - thresholds[n-2]
+	if rate == 0 {
+		// Equal final thresholds make the repeat rate zero; retail's unbounded
+		// tail divides by it. Keep the last authored level instead of trapping.
+		return n
+	}
 	return n + (count-last)/rate
 }
 

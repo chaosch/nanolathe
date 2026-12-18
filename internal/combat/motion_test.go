@@ -541,17 +541,13 @@ func TestBallisticBurnBlowExpiry(t *testing.T) {
 	if expiry != 114 { // 100+14
 		t.Fatalf("burnBlow pitch45 expiry got %d want 114", expiry)
 	}
-	// Zero H raises the same unguarded-divide fault as retail after
-	// reservation [GAP T5] I11 — reproduced, not defended.
+	// Zero H is the unguarded divide retail raises after reservation [GAP T5]
+	// I11. A zero horizontal component means the shot is entirely vertical, so
+	// Nanolathe lands it on this tick instead of closing the window.
 	pitch90 := numeric.Angle(16384) // cos 0 => H 0
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatalf("zero H should raise the divide fault [GAP T5] I11")
-			}
-		}()
-		BallisticBurnBlowExpiry(100, muzzle, target, pitch90, vel)
-	}()
+	if expiry := BallisticBurnBlowExpiry(100, muzzle, target, pitch90, vel); expiry != 100 {
+		t.Fatalf("zero H expiry got %d want 100", expiry)
+	}
 }
 
 // TestYawPitchDerivation uses the shared rounded atan2q conversion [06 §3.3]

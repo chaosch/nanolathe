@@ -380,9 +380,12 @@ func TryFire(svc *Service, slot *Slot, slotIdx int, tgt Target, tick uint32, por
 			return 0, false
 		}
 		ballisticReserved = true
-		if w.WeaponVelocity == 0 {
-			panic("combat: ballistic zero velocity divide fault after reserve [06 §6.4]")
-		}
+		// Retail raises #DE on the zero-velocity divide after this reservation.
+		// Nanolathe keeps the shot instead of closing the window: the launch
+		// pair is stored as solved, and the zero horizontal component lands the
+		// projectile on the next tick (see the time-of-flight guard in
+		// motion.go). A definition with a zero velocity would otherwise abort
+		// every battle that fires it.
 		// The ballistic creator launches with the accepted slot pair, after the turret has
 		// made its relative yaw absolute and spread has mutated that pair
 		// [06 §6.4][06 R-WPN-05 §5].  Projectile storage uses this engine's

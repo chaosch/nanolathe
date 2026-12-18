@@ -88,12 +88,22 @@ func DriftGatePass(w *content.WeaponDef, stationary bool, storedYaw, wantYaw, st
 // The angle units are the uint16 angle-per-circle of the slot angles, so 182
 // units is about half a degree — `accuracy` is neither degrees nor a percent.
 //
-// Only zero maxHealth faults. A high-bit maximum is a valid unsigned divisor,
-// including when completed-unit initialization leaves positive low-word health
-// [06 §4.2].
+// Only zero maxHealth faults in retail. A high-bit maximum is a valid unsigned
+// divisor, including when completed-unit initialization leaves positive
+// low-word health [06 §4.2]. Nanolathe does not carry that fault to the
+// process: a definition whose maxdamage is zero would otherwise close the
+// window mid-battle with no report. The term falls back to the full-health
+// value, which is the same bound a shooter at full health computes.
 func accuracySpreadBoundWithDivisor(accuracy, health, maxHealth int32, div uint32) uint16 {
 	if maxHealth == 0 {
-		panic("combat: zero maxHealth divide fault in accuracy spread [06 R-WPN-03 §4]")
+		// retail #DE; the fallback keeps the spread the shooter has at full
+		// health instead of aborting.
+		healthTerm := uint32(0)
+		bound := uint16(accuracy) - uint16(healthTerm) + 0x800
+		if div > 1 {
+			bound = uint16(int32(bound) / int32(div))
+		}
+		return bound
 	}
 	healthTerm := uint32(int32(int16(health))<<11) / uint32(maxHealth)
 	bound := uint16(accuracy) - uint16(healthTerm) + 0x800

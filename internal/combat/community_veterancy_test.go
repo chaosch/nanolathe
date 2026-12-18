@@ -117,12 +117,12 @@ func TestAuthoredVeteranLevelPreservesUpperBoundAndTailFault(t *testing.T) {
 	if got := AuthoredVeteranLevel(def, 10, false); got != 1 {
 		t.Fatalf("unsorted upper-bound answer = %d, want 1", got)
 	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("equal final thresholds did not fault in unbounded extrapolation")
-		}
-	}()
-	AuthoredVeteranLevel(&content.UnitDef{VeterancyThresholds: []uint32{5, 5}}, 6, true)
+	// Equal final thresholds make the repeat rate zero, which is the divide site
+	// in retail's unbounded tail. Nanolathe answers the last authored level
+	// instead of trapping, so a malformed extension cannot close the window.
+	if got := AuthoredVeteranLevel(&content.UnitDef{VeterancyThresholds: []uint32{5, 5}}, 6, true); got != 2 {
+		t.Fatalf("equal final thresholds = %d, want the last authored level 2", got)
+	}
 }
 
 // The missing-definition lookup falls back to the registered thresholds,

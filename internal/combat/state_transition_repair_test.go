@@ -82,7 +82,7 @@ func TestFreshTurretAimFailurePreservesStateAndVisitsFireGates(t *testing.T) {
 
 // The reload store precedes the ordinary fired event. A malformed zero maximum
 // health faults after creation, before either the event or debit [06 §4.2].
-func TestOrdinaryShotReloadFaultPrecedesFiredEvent(t *testing.T) {
+func TestOrdinaryShotZeroMaximumHealthCompletes(t *testing.T) {
 	w, terrain, shooter, target := newTestWorldAndUnits(t)
 	weapon := weaponNonTurret(906)
 	weapon.Range, weapon.WeaponVelocity, weapon.ReloadTime = 1000, 65536, 30
@@ -96,18 +96,15 @@ func TestOrdinaryShotReloadFaultPrecedesFiredEvent(t *testing.T) {
 	econ := &economy.Service{}
 	econ.Players[shooter.Owner].Stock[economy.Energy] = 100
 	econ.Players[shooter.Owner].Stock[economy.Metal] = 100
-	beforePlayer := econ.Players[shooter.Owner]
 	var svc Service
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected the established zero maximum health reload fault")
-		}
-		if svc.Count() != 1 {
-			t.Fatal("reload fault must follow projectile creation")
-		}
-		if shooter.Pending != priorEvent || slot.Reload != 0 || econ.Players[shooter.Owner] != beforePlayer {
-			t.Fatalf("reload fault already published or debited: events=%#x reload=%d stock=%v", shooter.Pending, slot.Reload, econ.Players[shooter.Owner].Stock)
-		}
-	}()
 	svc.StepWeaponsForUnit(shooter, 1, w, nil, terrain, econ, nil, nil, nil)
+	// A zero maximum health is a retail divide site, not a gameplay state.
+	// The shot is created and the reload is stored from the full-health
+	// fallback, so no battle ends on a definition with a zero maxdamage.
+	if svc.Count() != 1 {
+		t.Fatalf("zero maximum health shot created %d projectiles, want 1", svc.Count())
+	}
+	if slot.Reload != 30 {
+		t.Fatalf("zero maximum health stored reload %d, want the full-health 30", slot.Reload)
+	}
 }

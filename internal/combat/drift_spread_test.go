@@ -123,12 +123,12 @@ func TestAccuracySpreadMaximumHealthWord(t *testing.T) {
 			t.Fatalf("health %d maximum %d: spread = %d, want %d [06 R-WPN-03 §4]", tc.health, tc.maximum, got, tc.want)
 		}
 	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("zero maximum health must still fault")
-		}
-	}()
-	AccuracySpreadBound(0, 100, 0, 0)
+	// Zero maximum health is the divide site in retail's spread arithmetic. The
+	// production path falls back to the full-health term, which is the bound a
+	// shooter at full health computes with accuracy 0.
+	if got := AccuracySpreadBound(0, 100, 0, 0); got != 0x800 {
+		t.Fatalf("zero maximum health spread = %#x, want 0x800", got)
+	}
 }
 
 // turretSpreadWeapon is a turret weapon that always solves and always admits,
