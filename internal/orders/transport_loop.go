@@ -615,14 +615,6 @@ func transportLoopPendingUnload(u *units.Unit) bool {
 	return false
 }
 
-// transportLoopRescanMin/Max bound the idle rescan interval. A loop parked on
-// an empty rectangle is doing no work, so it resamples a few times a second
-// instead of every tick.
-const (
-	transportLoopRescanMin = 6
-	transportLoopRescanMax = 10
-)
-
 // transportLoopEmptyAreaText is shown on the carrier when the pickup rectangle
 // holds nothing it can carry. A loop drawn over buildings or wrecks would
 // otherwise sit silent and look broken.
@@ -753,10 +745,19 @@ func transportLoopClearDropBox(carrier *units.Unit, qb *QueueBinding, rect, keep
 			return scanNext
 		}
 		// A unit standing in the load box is waiting to be taken, not left over
-		// from a drop. When the two boxes overlap this test cannot tell the two
-		// roles apart, and applying it anyway left the whole shared strip
-		// un-walkable, so it only applies while the boxes are disjoint.
-		if keep.W > 0 && keep.H > 0 && !rect.overlaps(keep) && keep.near(other.X, other.Z, 0) {
+		// from a drop. The rectangle test alone cannot tell the two roles apart
+		// when the boxes overlap, and skipping the guard on overlap was wrong:
+		// a strip that serves as both boxes then evicted the very column the
+		// load box exists to feed. The cargo gate decides instead — a piece this
+		// hull could load is cargo and stays where it stands, whatever the two
+		// rectangles do.
+		// Only a hull with a free slot has anything to guard. A full carrier is
+		// on its way to the drop box, and a piece standing in the shared strip
+		// between the two boxes is exactly what it has to push out of the way:
+		// keeping the guard unconditional deadlocked every route whose boxes
+		// overlap, because the strip stayed full of cargo the hull could no
+		// longer take.
+		if keep.W > 0 && keep.H > 0 && keep.near(other.X, other.Z, 0) && transportLoopHasRoom(carrier) && transportLoopAdmit(carrier, other) {
 			return scanNext
 		}
 		// Only a piece already walking out is left alone. Everything else gets
@@ -793,6 +794,163 @@ func transportLoopClearDropBox(carrier *units.Unit, qb *QueueBinding, rect, keep
 		moved++
 		return scanNext
 	})
+	return moved
+}
+
+// transportLoopSlotLattice is the grid transportLoopStops builds with the
+// occupancy test left out: every point inside the box the ground can hold cargo
+// on. transportLoopStops wants the free marks (a mark under a piece is not a
+// mark); the back-fill wants the whole ladder, because a piece standing a cell
+// off the grid has to be told where the grid is.
+func transportLoopSlotLattice(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
+	if rect.W <= 0 || rect.H <= 0 {
+		return nil
+	}
+	const pxPerTile = int32(16)
+	step := numeric.Fixed(int64(transportLoopStopSpacing*pxPerTile) << 16)
+	if step <= 0 {
+		return nil
+	}
+	nearX := ox - rect.X
+	nearZ := oz - rect.Z
+	if nearX > 0 {
+		nearX = nearX % step
+	}
+	if nearZ > 0 {
+		nearZ = nearZ % step
+	}
+	var out [][2]numeric.Fixed
+	for z := rect.Z + nearZ; z <= rect.Z+rect.H; z += step {
+		for x := rect.X + nearX; x <= rect.X+rect.W; x += step {
+			if !transportLoopGroundFits(qb, cargo, x, z) {
+				continue
+			}
+			out = append(out, [2]numeric.Fixed{x, z})
+		}
+	}
+	return out
+}
+
+// transportLoopFillBox closes the column up inside a load box: a piece taken
+// out leaves a hole, and every later piece has to move up on it, or the hull
+// works the front of a box that empties as it goes.
+//
+// The box is cut into the same lattice transportLoopStops uses, and every
+// piece of the owner's that stands off its own lattice point is sent to the
+// nearest free one — inside the box or queued just outside it, six cells of
+// slack past the rim. A piece already standing on a point is left alone, which
+// is what stops the leg from shuffling a settled box: with nothing out of
+// place, the pass finds no mover at all.
+//
+// Only an idle piece is moved. A unit that already has an order — building,
+// fighting, walking where the player sent it — is somebody's work and not this
+// box's cargo: a box drawn across a base must not empty a factory queue or drag
+// a constructor off its job. Four pieces per pass, so a full column closes up
+// in a couple of seconds instead of one piece per tick.
+func transportLoopFillBox(carrier *units.Unit, qb *QueueBinding, rect transportLoopRect, tick uint32) int {
+	if qb == nil || qb.World == nil || carrier == nil || rect.W <= 0 || rect.H <= 0 {
+		return 0
+	}
+	walk := qb.World.ForEachUnitInRadiusHook()
+	moveID := Lookup("Move_Ground")
+	if moveID == 0 {
+		moveID = Lookup("Move")
+	}
+	if walk == nil || moveID == 0 {
+		return 0
+	}
+	cx, cz := rect.center()
+	slots := transportLoopSlotLattice(rect, qb, nil, cx, cz)
+	if len(slots) == 0 {
+		return 0
+	}
+	// One cell is sixteen world units; half of one is how far off its own point
+	// a piece may stand and still count as being on it.
+	const halfSlot = numeric.Fixed(8 << 16)
+	halfSq := int64(halfSlot) * int64(halfSlot)
+	// The box's own half-diagonal is the walk radius; six cells of slack past
+	// the rim is how far a column is read as waiting for this box.
+	radius := rect.W + rect.H
+	const pullSlack = numeric.Fixed(6 * 16 << 16)
+	type mover struct {
+		u    *units.Unit
+		d    int64
+		slot int
+	}
+	occupied := make([]bool, len(slots))
+	var movers []mover
+	walk(cx, cz, radius, func(_ pool.Handle, other *units.Unit) bool {
+		if other == nil || other.Dying || other.Def == nil {
+			return scanNext
+		}
+		if other.Attachment.Carrier != 0 {
+			return scanNext
+		}
+		// A point under any piece is filled, whoever owns it and whatever it is
+		// doing: an enemy parked on a mark blocks it exactly as one of the
+		// column does, and sending a piece under it would only collide.
+		slot, d := -1, int64(0)
+		for i := range slots {
+			dx := int64(slots[i][0] - other.X)
+			dz := int64(slots[i][1] - other.Z)
+			dd := dx*dx + dz*dz
+			if slot < 0 || dd < d {
+				slot, d = i, dd
+			}
+		}
+		if slot < 0 {
+			return scanNext
+		}
+		if d <= halfSq {
+			occupied[slot] = true
+			return scanNext
+		}
+		if other.Owner != carrier.Owner {
+			return scanNext
+		}
+		if other == carrier || !transportLoopCarryable(other) || !transportLoopAdmit(carrier, other) {
+			return scanNext
+		}
+		if !rect.near(other.X, other.Z, pullSlack) {
+			return scanNext
+		}
+		// An idle piece only: a unit with an order of its own is not cargo.
+		if q := QueueOfUnit(other); q != nil && q.Head() != nil {
+			return scanNext
+		}
+		movers = append(movers, mover{u: other, d: d, slot: slot})
+		return scanNext
+	})
+	if len(movers) == 0 {
+		return 0
+	}
+	// Sorted, not in walk order: the sector walk has no order contract of its
+	// own, and a different pair on every pass would read as the column milling
+	// about. Distance first, handle breaks ties.
+	sort.SliceStable(movers, func(i, j int) bool {
+		if movers[i].d != movers[j].d {
+			return movers[i].d < movers[j].d
+		}
+		return movers[i].u.Handle < movers[j].u.Handle
+	})
+	const perPass = 4
+	used := make([]bool, len(slots))
+	moved := 0
+	for _, m := range movers {
+		if moved >= perPass {
+			break
+		}
+		if occupied[m.slot] || used[m.slot] {
+			continue
+		}
+		q := BindQueueBinding(m.u, qb)
+		if q == nil {
+			continue
+		}
+		used[m.slot] = true
+		q.PushHead(moveID, NewNodeForOrder(moveID, 0, slots[m.slot][0], m.u.Y, slots[m.slot][1], tick, m.u.Handle, false))
+		moved++
+	}
 	return moved
 }
 
@@ -881,6 +1039,37 @@ const transportLoopBerthClear = numeric.Fixed(2 * 16 << 16)
 // empty. A mark another carrier already holds — where it stands, or where its
 // head order is taking it — is passed over; when all of them are held, the
 // carrier takes the one it asked for rather than nothing.
+// transportLoopIdleRescan is how many ticks an empty load box is left alone
+// before it is scanned again. A route of transports that re-reads an empty box
+// every tick spends the whole battle asking the same question; one pass every
+// quarter second still answers a piece that walks in promptly.
+const transportLoopIdleRescan = 15
+
+// transportLoopBerthStart spreads the carriers of one route over the marks of
+// a box. Every carrier used to start its walk at the first mark, so four
+// transports on a route all worked the nearest one and the rest of the box
+// stood empty: the first arrival lifted the near piece, the others orbited it.
+// The start is derived from the unit's own handle — stable for the whole
+// battle, no pass over the world, and different for two hulls of the same
+// route in almost every case. A collision still falls through to the berth
+// walk, which steps to the next free mark.
+func transportLoopBerthStart(u *units.Unit, stops int) int {
+	if u == nil || stops <= 1 {
+		return 0
+	}
+	return int(u.Handle*7) % stops
+}
+
+// transportLoopUnloadStart is the same spread for the drop box, offset by the
+// leg's retry counter so a refused mark walks forward instead of being asked
+// again.
+func transportLoopUnloadStart(u *units.Unit, retries uint32, stops int) int {
+	if stops <= 1 {
+		return 0
+	}
+	return (transportLoopBerthStart(u, stops) + transportLoopPick(retries, stops)) % stops
+}
+
 func transportLoopBerth(u *units.Unit, qb *QueueBinding, stops [][2]numeric.Fixed, start int) (numeric.Fixed, numeric.Fixed, bool) {
 	if len(stops) == 0 {
 		return 0, 0, false
@@ -1235,20 +1424,31 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 	// phase for it.
 	switch n.Phase {
 	case 0:
-		// Walk the drop box clear while the hull is away from it. The clean-up
-		// that runs on a release happens on that tick, when the piece may still
-		// be letting go of the carrier, so it is skipped and the unit stands in
-		// the box for ever, eating the marks the next drop needs. Polled every
-		// fifteen ticks: the walk itself skips anything already under an order.
+		// The drop box is walked clear while the hull is away collecting, the way
+	// it always was: the cell a piece lands on is wanted back for the next
+	// drop, and a box that keeps its cargo parked fills up after a few runs.
+	// The walk itself skips anything already under a move order, so the cadence
+	// only decides how promptly a new landing is dealt with.
 		if tick%15 == 0 {
 			transportLoopClearDropBox(u, q.Binding(), drop, pickup, tick)
 		}
-		// Load in two beats: get next to the box, then fire the pickup. The
-		// pickup executor loads units the hull is already standing beside, so
-		// firing it from across the map burns one cycle and changes nothing.
+		// Top the load box up: a piece already taken leaves a hole behind, and
+		// the column has to close on it, or the hull works a box that empties
+		// from the front. Polled every thirty ticks so the pull is not re-issued
+		// on every pass.
+		if tick%30 == 0 {
+			transportLoopFillBox(u, q.Binding(), pickup, tick)
+		}
+		// Load in two beats: get inside the box, then fire the pickup. The pickup
+		// executor loads units the hull is already standing beside, so firing it
+		// from across the map burns one cycle and changes nothing. "Inside" and
+		// not "close to": two cells of slack let a hull park on the rim and then
+		// creep from piece to piece, one short move per pickup, which reads as
+		// the transport never quite arriving. One goal at the berth, and the
+		// hull is done moving until the box itself is empty.
 		// A load box the hull cannot enter (an inland box and a ship) times out
 		// and loads from where it stands, so a bad box cannot park the loop.
-		if !pickup.near(u.X, u.Z, transportLoopParkSlack) && n.Flags&transportLoopFlagLoadApproachDone == 0 {
+		if !pickup.inside(u.X, u.Z) && n.Flags&transportLoopFlagLoadApproachDone == 0 {
 			if n.Param1 == 0 {
 				n.Param1 = tick
 			}
@@ -1262,7 +1462,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 				// one tile while the rest of the box stood empty.
 				x, z := pickup.center()
 				if stops := transportLoopStops(pickup, q.Binding(), nil, u.X, u.Z); len(stops) != 0 {
-					if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, 0); ok {
+					if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, transportLoopBerthStart(u, len(stops))); ok {
 						x, z = bx, bz
 					}
 				}
@@ -1351,25 +1551,25 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			n.DynamicGate |= gateDeadline
 			return 2
 		}
-		// Nothing in the box: move to the box anyway. A carrier that visibly
-		// drives into its own load area has answered the order; standing still
-		// while the record retries reads as "the order did nothing".
-		cx, cz := pickup.center()
-		if !pickup.inside(u.X, u.Z) {
-			installTransportGoal(u, n, cx, u.Y, cz, 0)
-		} else if len(u.Attachment.Cargo) == 0 {
-			// Nothing left that the hold can take, and nothing aboard to carry
-			// to the drop: report it once every second instead of every tick.
-			// The old tick-by-tick status is what read as the carrier standing
-			// in the box spamming a message over a bottom too big to lift.
-			// The same beat re-opens the list, so a unit that finishes building
-			// or walks in is picked up without waiting for a manual nudge.
-			if n.Param1 == 0 || tick-n.Param1 > 30 {
-				workStatus(u, statusCant, transportLoopEmptyAreaText)
-				n.Param1 = tick
-				n.RetailSubtypeUnitB = 0
-			}
+		// Nothing in the box and nothing aboard: stand by where the hull is.
+		// A carrier that drove at an empty box on spec is what made a route of
+		// four transports look like transports wandering about — each arrival
+		// parked on a berth the next one then had to drive around, and none of
+		// them had anything to lift. The scan is remote (the radius covers the
+		// whole box), so standing by loses no information: the moment a piece
+		// walks in or finishes building, the next pass sees it and the line
+		// answers together.
+		// The status is reported on a one-second beat, not every tick, and the
+		// same beat re-opens the list so a box that fills up is answered
+		// without a manual nudge.
+		if n.Param1 == 0 || tick-n.Param1 > 30 {
+			workStatus(u, statusCant, transportLoopEmptyAreaText)
+			n.Param1 = tick
+			n.RetailSubtypeUnitB = 0
 		}
+		n.Deadline = int32(tick + transportLoopIdleRescan)
+		n.DynamicGate |= gateDeadline
+		return 2
 		// Every pass re-arms one tick ahead. The scan reads the ground fresh on
 		// each pass, and a box that someone fills a second from now has to be
 		// answered on the next tick, not after the generic backoff.
@@ -1476,9 +1676,16 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		}
 		// Walk the previous cargo out while this leg is still travelling. Doing
 		// it only on arrival left every unit that had not finished its carrier
-		// hand-off at that one moment standing in the box forever, and each one
+		// hand-off at that one moment standing in the box for ever, and each one
 		// pushed a mark out of the landing band.
-		transportLoopClearDropBox(u, q.Binding(), drop, pickup, tick)
+		// Polled every fifteen ticks, not every pass: the walk is a full sweep
+		// of the world and every carrier on the route runs one, so a route of
+		// twenty transports was paying twenty world sweeps per tick for a box
+		// that changes once every few seconds. The drop path still clears on
+		// demand when the marks run out.
+		if tick%15 == 0 {
+			transportLoopClearDropBox(u, q.Binding(), drop, pickup, tick)
+		}
 		// One fresh walk per pass. The marks are read off the ground as it
 		// stands this very tick — nothing about them is stored on the record or
 		// on the queue.
@@ -1489,7 +1696,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		var stopX, stopZ numeric.Fixed
 		haveStop := false
 		if len(stops) != 0 {
-			if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, transportLoopPick(uint32(n.Param2), len(stops))); ok {
+			if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, transportLoopUnloadStart(u, n.Param2, len(stops))); ok {
 				stopX, stopZ, haveStop = bx, bz, true
 			}
 		}
@@ -1569,7 +1776,7 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			// Nearest free ground, re-read on this tick, walked from this
 			// carrier's retry index: a mark that refused the last piece is
 			// stepped over instead of being asked again and again.
-			if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, transportLoopPick(uint32(n.Param2), len(stops))); ok {
+			if bx, bz, ok := transportLoopBerth(u, q.Binding(), stops, transportLoopUnloadStart(u, n.Param2, len(stops))); ok {
 				x, z = bx, bz
 			}
 		} else {
@@ -1586,10 +1793,10 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 		return 2
 	case 4:
 		if len(u.Attachment.Cargo) == 0 {
-			// The drop landed: walk the cargo out of the box so the next drop
-			// has ground to use. Leaving it parked is what filled the reachable
-			// band with the loop's own cargo and turned the box into a
-			// deadlock once the arm could no longer find a free cell.
+			// The drop landed: walk the cargo out of the box so the next drop has
+			// ground to use. Leaving it parked is what filled the reachable band
+			// with the loop's own cargo and turned the box into a deadlock once
+			// the arm could no longer find a free cell.
 			// No throttle: the walk-out skips anything already walking, so a
 			// repeated call only picks up the units the previous one could not
 			// move yet.

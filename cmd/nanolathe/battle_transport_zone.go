@@ -286,22 +286,36 @@ func (b *battleSession) drawTransportZones(cl *client.Client, cur *frame.Frame) 
 		if !b.sess.InkVisibleTo(z.Owner, viewer) {
 			continue
 		}
-		b.drawTransportZoneRect(cl, z, true)
-		b.drawTransportZoneRect(cl, z, false)
+		b.drawTransportZoneRect(cl, cur, z, true)
+		b.drawTransportZoneRect(cl, cur, z, false)
 	}
 }
 
-// transportZoneInk is the colour one rectangle is drawn in: the owner's side
-// colour, so an ally's area and an enemy's are told apart at a glance and the
-// player recognises his own without a legend. A slot with no player record
-// falls back to the stock ghost colour the layer shipped with.
-func (b *battleSession) transportZoneInk(cl *client.Client, z frame.TransportZone, load bool) uint8 {
-	// The owner slot is the only identity the frame carries for a zone, so it
-	// is what the team colour is resolved from: the blip art holds one frame
-	// per lobby colour and the slot index is that colour in every battle this
-	// layer is drawn in. No new frame field, so an older frame build still
-	// compiles against this client.
+// transportZoneInk is the colour one rectangle is drawn in: the colour the
+// owner picked in the lobby, so an ally's area and an enemy's are told apart at
+// a glance and the player recognises his own without a legend.
+//
+// The colour is NOT the slot number. A slot and a lobby colour are the same
+// number only until somebody picks a colour different from his row, which the
+// skirmish screen allows; the frame's player rows carry the picked value
+// (frame.PlayerRow.Logo) and that is what the units themselves wear. Resolving
+// the slot index instead drew every zone in the art of colour #<slot>, so a
+// player on slot 2 who picked red got the third logo's colour and the box
+// disagreed with the units standing in it.
+//
+// A slot with no player record, or a client with no logo art, falls back to the
+// stock ghost colour the layer shipped with.
+func (b *battleSession) transportZoneInk(cl *client.Client, cur *frame.Frame, z frame.TransportZone, load bool) uint8 {
 	if cl != nil {
+		if cur != nil && int(z.Owner) < len(cur.Players) {
+			if row := cur.Players[z.Owner]; row.Present {
+				if color, ok := cl.PlayerTeamColour(row.Logo); ok {
+					return color
+				}
+			}
+		}
+		// No row: the slot number is the last thing left to try, and it is
+		// right in every lobby where nobody changed his colour.
 		if color, ok := cl.PlayerTeamColour(z.Owner); ok {
 			return color
 		}
@@ -379,7 +393,7 @@ func (b *battleSession) drawTransportZoneArrows(cl *client.Client, load bool, x0
 
 // drawTransportZoneRect draws one rectangle of one zone: the rim and its four
 // arrows, nothing inside.
-func (b *battleSession) drawTransportZoneRect(cl *client.Client, z frame.TransportZone, load bool) {
+func (b *battleSession) drawTransportZoneRect(cl *client.Client, cur *frame.Frame, z frame.TransportZone, load bool) {
 	x, at, w, h := zoneRect(z, load)
 	if w <= 0 || h <= 0 {
 		return
@@ -389,7 +403,7 @@ func (b *battleSession) drawTransportZoneRect(cl *client.Client, z frame.Transpo
 	if x1 <= x0 || z1 <= z0 {
 		return
 	}
-	color := b.transportZoneInk(cl, z, load)
+	color := b.transportZoneInk(cl, cur, z, load)
 	b.dragBox(cl, dragPoint{x0, z0}, dragPoint{x1, z1}, color)
 	b.drawTransportZoneArrows(cl, load, x0, z0, x1, z1, color)
 }
