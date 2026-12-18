@@ -169,20 +169,22 @@ func (s *Service) ForgetUnit(h pool.Handle) {
 		return
 	}
 	// ForgetUnit runs on the sweep thread and on the drain workers alike
-	// (a script that kills a unit reaches it from the drain). It must not be
-	// the first caller to allocate the guard: a worker allocating one while
-	// the sweep's first aim dispatch allocates another would park two locks
-	// on one table, and the completion that later takes the other lock would
-	// race the dispatch. A nil guard goes with a nil table, so a service that
-	// has never dispatched has nothing to delete.
-	if g := s.pendingAimsGuard; g != nil {
-		g.mu.Lock()
-		for idx := 0; idx < NumSlots; idx++ {
-			delete(s.pendingAims, pendingKey{Unit: h, Slot: idx})
-		}
-		g.mu.Unlock()
+	// (a script that kills a unit reaches it from the drain), so both tables
+	// below are shared. The guard is installed by the constructors; aimGuard
+	// still covers a zero-value Service and allocates under a package lock so
+	// two workers cannot install two locks over one table.
+	g := s.aimGuard()
+	g.mu.Lock()
+	for idx := 0; idx < NumSlots; idx++ {
+		delete(s.pendingAims, pendingKey{Unit: h, Slot: idx})
 	}
+	g.mu.Unlock()
+	// The damage path writes deathNotified on the sweep thread; deleting here
+	// without the death mutex was a concurrent map write whenever a script
+	// kill landed while a sweep-thread shot latched a victim.
+	g.death.Lock()
 	delete(s.deathNotified, h)
+	g.death.Unlock()
 }
 
 // StepWeaponsForUnit runs the per-unit weapon pipeline for one unit visit ON-04 [06 §3.3][06 §4][04 §5.3][GAP T15].
@@ -2601,11 +2603,21 @@ func (s *Service) AcceptDamage(w *units.World, tick uint32, in DamageInput) Dama
 		// [06 §9.1]; the death packet reads that stored link [06 §12.1].
 		w.DestroyBy(victim.Handle, units.DeathCauseFromKind(in.Kind), victim.EngagementTarget)
 		result.DeathLatched = true
+		// The drain workers delete from this table through ForgetUnit when a
+		// script kills a unit, so the latch is written under the same mutex.
+		// The event is raised after the unlock: the sink is not part of the
+		// table's contract and must not run while the lock is held.
+		recorded := false
+		g := s.lockDeathNotified()
 		if s.deathNotified == nil {
 			s.deathNotified = make(map[pool.Handle]*units.Unit)
 		}
 		if s.deathNotified[victim.Handle] != victim {
 			s.deathNotified[victim.Handle] = victim
+			recorded = true
+		}
+		g.death.Unlock()
+		if recorded {
 			s.emitEvent(Event{Kind: EventUnitKilled, Tick: tick, Source: in.Attacker, Target: victim.Handle, Position: Vec3{X: victim.X, Y: victim.Y, Z: victim.Z}})
 		}
 		return result

@@ -35,7 +35,7 @@ type ServiceConfig struct {
 
 // NewService copies configuration without invoking any callback.
 func NewService(c ServiceConfig) *Service {
-	return &Service{
+	s := &Service{
 		Community:        c.Community,
 		Rules:            c.Rules,
 		infectionThreat:  c.InfectionThreat,
@@ -56,6 +56,10 @@ func NewService(c ServiceConfig) *Service {
 		Features:         c.Features,
 		OpaqueLiquidMode: c.OpaqueLiquidMode,
 	}
+	// Install the shared guard before the Service can be copied: a copy made
+	// while the guard is still nil would allocate a second mutex of its own.
+	s.pendingAimsGuard = &pendingAimsGuard{}
+	return s
 }
 
 // InfectionThreatHook returns the installed callback without checkpoint proof.

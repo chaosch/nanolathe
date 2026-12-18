@@ -208,24 +208,51 @@ type pendingKey struct {
 	Slot int
 }
 
-// pendingAimsGuard is the heap-held mutex of the aim table. It exists so that
-// every copy of a Service points at the same lock as the Service it was copied
-// from. A zero-value Service allocates it on first use, so the retail
-// compatibility of an uninitialised Service holds.
+// pendingAimsGuard is the heap-held mutex pair of the two tables a Service
+// shares across threads. It exists so that every copy of a Service points at
+// the same locks as the Service it was copied from. A zero-value Service
+// allocates it on first use, so the retail compatibility of an uninitialised
+// Service holds.
 type pendingAimsGuard struct {
 	mu sync.Mutex
+	// death guards Service.deathNotified. A script that kills a unit reaches
+	// ForgetUnit from the drain while the damage path writes the same table on
+	// the sweep thread, so both sides take this lock.
+	death sync.Mutex
 }
 
-// lockPendingAims returns the guard and holds it. Every completion addresses a
-// key that dispatch has already installed, and dispatch itself creates the
-// guard, so concurrent callers always find the guard of the table they touch.
-func (s *Service) lockPendingAims() *pendingAimsGuard {
-	g := s.pendingAimsGuard
-	if g == nil {
-		g = &pendingAimsGuard{}
-		s.pendingAimsGuard = g
+// pendingAimsGuardInit serialises guard allocation. Until the first dispatch
+// installs a guard, two drain workers resuming scripts in the same tick can
+// each reach lockPendingAims; without this lock each installs its own mutex,
+// the table ends up guarded by two unrelated locks, and the first overlapping
+// read/write pair is a concurrent map access that aborts the process.
+var pendingAimsGuardInit sync.Mutex
+
+// aimGuard returns the guard, allocating it once under the package lock.
+func (s *Service) aimGuard() *pendingAimsGuard {
+	if g := s.pendingAimsGuard; g != nil {
+		return g
 	}
+	pendingAimsGuardInit.Lock()
+	if s.pendingAimsGuard == nil {
+		s.pendingAimsGuard = &pendingAimsGuard{}
+	}
+	g := s.pendingAimsGuard
+	pendingAimsGuardInit.Unlock()
+	return g
+}
+
+// lockPendingAims returns the guard and holds the aim-table mutex.
+func (s *Service) lockPendingAims() *pendingAimsGuard {
+	g := s.aimGuard()
 	g.mu.Lock()
+	return g
+}
+
+// lockDeathNotified returns the guard and holds the death-notified mutex.
+func (s *Service) lockDeathNotified() *pendingAimsGuard {
+	g := s.aimGuard()
+	g.death.Lock()
 	return g
 }
 
@@ -329,6 +356,10 @@ type Service struct {
 	// value is a pure function of immutable loaded model data, so the memo
 	// changes nothing observable; it is read by key, never ranged [I1].
 	boxCentres    map[boxCentreKey]boxCentreEntry
+	// deathNotified maps a latched victim to its unit until the death packet
+	// consumes it. The damage path writes it on the sweep thread and ForgetUnit
+	// deletes from it on the drain workers, so every access takes the guard's
+	// death mutex. The map and the guard are created together.
 	deathNotified map[pool.Handle]*units.Unit
 
 	// scanCursor is the autonomous target scan's persistent per-player
@@ -424,6 +455,9 @@ type Service struct {
 // 3.9 supplies 3000 [CP-LIM-1]. A zero-value Service remains retail-compatible.
 func NewServiceWithProjectileCapacity(capacity int) *Service {
 	s := &Service{Slots: *pool.NewProjectiles(capacity)}
+	// Install the shared guard before the Service can be copied: a copy made
+	// while the guard is still nil would allocate a second mutex of its own.
+	s.pendingAimsGuard = &pendingAimsGuard{}
 	s.ensureProjectileStorage()
 	s.TransportDeaths = TransportDeathState{}
 	s.ResetCommunityAreaState()
