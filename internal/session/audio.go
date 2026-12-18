@@ -21,10 +21,32 @@ func (s *Session) sharedAudioCRT() *rng.CRT {
 	return s.CrtRNG()
 }
 
-// PresentationCRT returns the session-owned CRT stream shared by all
-// presentation consumers. It never creates a second stream [01 §7.2][I4].
+// PresentationCRT returns the presentation-side CRT stream that strips and the
+// other presentation producers draw from. It is a sibling of the authoritative
+// stream, not the stream itself [01 §7.2][I4].
+//
+// DET-01 supersedes the earlier "one stream for every consumer" reading, which
+// was width-dependent by construction: the strip producers run on drain workers
+// in arrival order, and the strip-6 emitter's draw count is value-dependent —
+// nanoLifetimeTicks can truncate a particle's life to zero, the emitter is then
+// retired before its second spawn, and those thirty draws are never spent
+// [R-STRIP-01 §3]. The authoritative stream times the wind jitter, the meteor
+// scheduler and the victory timer, so a worker-dependent stream position there
+// is a worker-dependent simulation, which is what the 8-worker play-test showed
+// as a late, drifting divergence.
+//
+// The sibling is seeded from RNGCrtSeed, so the values a single-threaded
+// session sees before its first strip draw are the retail ones; only the draws
+// after that point come from the copy.
 func (s *Session) PresentationCRT() *rng.CRT {
-	return s.sharedAudioCRT()
+	if s == nil {
+		return nil
+	}
+	if !s.rngPresentationInitialized {
+		s.rngPresentation = rng.NewCRT(s.RNGCrtSeed)
+		s.rngPresentationInitialized = true
+	}
+	return &s.rngPresentation
 }
 
 // InitAudio creates the presentation audio queue/cache/music for the session

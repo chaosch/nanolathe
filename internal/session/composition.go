@@ -332,7 +332,7 @@ func (s *Session) appendStripFlameTrail(strip int, a, b [3]numeric.Fixed, hold, 
 	}
 	// The trail family draws nothing, so the init spawn runs whether or not a
 	// CRT stream is bound [R-STRIP-01 §3].
-	o.spawnOnce(tick, s.CrtRNG())
+	o.spawnOnce(tick, s.PresentationCRT())
 	s.strips.append(strip, o)
 }
 
@@ -658,6 +658,21 @@ func (s *Session) bindUnitCOBWith(fs vfs.FSOps, models unitModelResolver, u *uni
 			if s.Clock != nil {
 				tick = s.Clock.GlobalTick
 			}
+			// The transaction admits itself against every other unit's plot cell
+			// and occupancy cell, then restamps both ground planes. On the drain
+			// workers that verdict and that restamp would follow the worker that
+			// arrived first, and every mover collides against the result, so a
+			// parallel block queues the write and applies it in carrier order once
+			// the block has drained -- the rule cargo attach/drop already follows.
+			yardMode := int32(0)
+			if requested {
+				yardMode = 1
+			}
+			if s.queueCargo(cargoOp{handle: u.Handle, kind: cargoYard, mode: yardMode}) {
+				return
+			}
+			s.scriptMovMu.Lock()
+			defer s.scriptMovMu.Unlock()
 			s.Build.YardOpenTransactionAt(u, requested, tick)
 		}, s.checkpointBindingAuthority())
 		if err := s.Build.RegisterBuildingPlacement(u); err != nil {
@@ -3210,7 +3225,7 @@ func (s *Session) appendStripFlameStream(from, to [3]numeric.Fixed) bool {
 		spawnInterval:  flameSegmentInterval,
 		nextSpawn:      tick + uint32(flameSegmentInterval),
 	}
-	if crt := s.CrtRNG(); crt != nil {
+	if crt := s.PresentationCRT(); crt != nil {
 		o.spawnOnce(tick, crt) // the constructor's own first segment
 	}
 	s.strips.append(stripTeleportFlame, o)

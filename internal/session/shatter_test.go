@@ -34,12 +34,23 @@ func TestShatterSamplesSimulationPoseAndPublishesDetachedGeometry(t *testing.T) 
 	})
 	sink := &cobExplosionSink{presentation: &cobPresentationSink{session: s, publication: s.publication, source: u.Handle}}
 	request := cob.ShatterExplosion{PhysicalExplosion: cob.PhysicalExplosion{Source: cob.ExplosionSource{Identity: cob.ExplosionPieceIdentity{COBPiece: 1}}}}
+	// The fragment sequence is derived from (seed, handle, tick, piece), not
+	// drawn from the session stream: a script explode runs inside the tick's
+	// script drain, so a shared draw would make the fragment depend on which
+	// worker claimed which VM. Eight draws per admitted quad still happen, on
+	// the derived stream.
 	before := s.SimRNG().Draws()
 	if !sink.AdmitShatter(request) {
 		t.Fatal("shatter refused an eligible quad")
 	}
-	if got := s.SimRNG().Draws() - before; got != 8 {
-		t.Fatalf("fragment draws=%d, want 8", got)
+	if got := s.SimRNG().Draws() - before; got != 0 {
+		t.Fatalf("session-stream draws=%d, want 0 (fragments use the derived stream)", got)
+	}
+	if shatterDraw(1, 2, 3, 4) == shatterDraw(1, 3, 3, 4) {
+		t.Fatal("two handles share one shatter sequence")
+	}
+	if shatterDraw(1, 2, 3, 4) != shatterDraw(1, 2, 3, 4) {
+		t.Fatal("shatter sequence is not stable for one identity")
 	}
 	views := s.publishFragments(nil)
 	if len(views) != 1 || views[0].Position != [3]numeric.Fixed{u.X + 7<<16, u.Y + 3<<16, u.Z - 2<<16} || views[0].PrimitiveIndex != 3 || views[0].FrameIndex != 2 {

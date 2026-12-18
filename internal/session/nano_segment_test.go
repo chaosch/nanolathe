@@ -55,7 +55,7 @@ func TestBuildPresentationSpendsStripDraws(t *testing.T) {
 		t.Fatal("construction presentation seam left unbound")
 	}
 
-	crt := s.CrtRNG()
+	crt := s.PresentationCRT()
 	before := crt.Draws()
 	if !s.Build.Presentation.EmitNanolathe(buildSegmentEvent()) {
 		t.Fatal("build segment was not admitted to the frame window")
@@ -94,7 +94,7 @@ func TestNanolathePublicationCopiesTheAuthoritativeParticles(t *testing.T) {
 	s.Clock.GlobalTick = 7
 	s.submitNanoSegment(buildSegmentEvent())
 
-	crt := s.CrtRNG()
+	crt := s.PresentationCRT()
 	draws := crt.Draws()
 	s.publishSnapshot(7)
 	first := s.Snapshot.Current()
@@ -208,7 +208,7 @@ func TestNanoSegmentDrawsSurviveFrameWindowOverflow(t *testing.T) {
 	s.Build = &construction.Service{}
 	s.bindBuildPresentation()
 
-	crt := s.CrtRNG()
+	crt := s.PresentationCRT()
 	s.Build.Presentation.EmitNanolathe(buildSegmentEvent())
 	before := crt.Draws()
 	// The window is full, so this cue is dropped; the work step still happened.

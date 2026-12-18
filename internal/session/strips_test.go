@@ -25,12 +25,18 @@ func newStripTable() *stripTable { return newStripTableWithSfxLimit(0) }
 // newStripTestSession builds a minimal fixture for the phase-11 strip
 // contracts: seeded per-session streams, a clock the test pins by direct
 // tick writes, and the battle-entry strip table [R-CORE-01 §4.4.1].
+//
+// The returned stream is the presentation sibling, because that is the one the
+// strip producers draw from: DET-01 keeps their draws off the authoritative
+// stream, whose position the wind, the meteor scheduler and the victory timer
+// read [01 §7.5][I4]. Counting on s.CrtRNG() here would re-assert the very
+// coupling the play-test divergence came from.
 func newStripTestSession(simSeed, crtSeed uint32) (*Session, *rng.CRT) {
 	s := &Session{}
 	s.SeedSessionRNG(simSeed, crtSeed)
 	s.Clock = &clock.State{}
 	s.strips = newStripTable()
-	return s, s.CrtRNG()
+	return s, s.PresentationCRT()
 }
 
 // aliveSmokeContainer builds a smoke-family container that survives a sweep

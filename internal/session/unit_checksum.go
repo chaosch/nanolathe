@@ -38,5 +38,9 @@ func (s *Session) UnitStateChecksum() [32]byte {
 	}
 	var out [32]byte
 	h.Sum(out[:0])
+	// Inert (a bool test, no call) unless NANOLATHE_CHECKSUM_STREAM is set.
+	if checksumStreamActive {
+		s.dumpChecksumStream(out)
+	}
 	return out
 }

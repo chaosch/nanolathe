@@ -339,6 +339,12 @@ func (p *Player) compare() error {
 		switch {
 		case e.tick == o.tick:
 			if e.sum != o.sum {
+				// The diverging tick moves between runs at different drain
+				// widths, so a fixed window cannot be aimed at it. Dump the
+				// tick that actually failed and diff the two files.
+				if session.StateDumpOnMismatch() {
+					p.s.DumpScriptProbeAt(e.tick)
+				}
 				p.mismatch = &Mismatch{Tick: e.tick, Expected: e.sum, Got: o.sum}
 				return p.mismatch
 			}

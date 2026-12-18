@@ -469,7 +469,7 @@ func (t *stripTable) sweep(tick uint32, s *Session) {
 	if t == nil || s == nil {
 		return
 	}
-	crt := s.CrtRNG()
+	crt := s.PresentationCRT()
 	gravityWord := int32(0)
 	if s.World != nil {
 		gravityWord = s.World.AuthoredGravity
@@ -1136,7 +1136,7 @@ func (s *Session) appendStripNanoEmitterBoxes(srcMin, srcMax, dstMin, dstMax [3]
 		// emitter's thirty spawn draws are NOT spent [03 R-FX-02 §4].
 		return nil
 	}
-	crt := s.CrtRNG()
+	crt := s.PresentationCRT()
 	if crt == nil {
 		return nil
 	}
@@ -1275,7 +1275,7 @@ func (s *Session) appendStripSmokePuffer(strip int, pos [3]numeric.Fixed, init S
 		o.spawnInterval = init.SpawnInterval
 		o.nextSpawn = tick + uint32(init.SpawnInterval)
 	}
-	if crt := s.CrtRNG(); crt != nil {
+	if crt := s.PresentationCRT(); crt != nil {
 		o.spawnOnce(tick, crt)
 	}
 	s.strips.append(strip, o)
@@ -1352,7 +1352,7 @@ func (s *Session) appendStripSprinkle(strip int, a, b [3]numeric.Fixed, spacing 
 		src:           a,
 		dst:           b,
 	}
-	if crt := s.CrtRNG(); crt != nil {
+	if crt := s.PresentationCRT(); crt != nil {
 		o.spawnOnce(tick, crt)
 	}
 	s.strips.append(strip, o)
@@ -1415,7 +1415,7 @@ func (s *Session) appendStripGeothermalSteam(pos [3]numeric.Fixed) {
 		spawnInterval:   geothermalSteamInterval,
 		nextSpawn:       tick + uint32(geothermalSteamInterval),
 	}
-	if crt := s.CrtRNG(); crt != nil {
+	if crt := s.PresentationCRT(); crt != nil {
 		o.spawnOnce(tick, crt) // the constructor's own first puff
 	}
 	s.strips.append(stripGeothermalSteam, o)

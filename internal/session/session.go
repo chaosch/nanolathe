@@ -412,6 +412,14 @@ type Session struct {
 	rngSim         rng.Simulation
 	rngCrt         rng.CRT
 	rngInitialized bool
+	// rngPresentation is the presentation-side sibling of rngCrt: strips and
+	// every other presentation-only draw take their values from here so the
+	// authoritative stream keeps its position across worker widths. Narrower
+	// than the audio queue's copy, which snapshots rngCrt at bind time; this one
+	// is seeded from RNGCrtSeed so its sequence is fixed from battle entry
+	// rather than from whichever draw happened first.
+	rngPresentation            rng.CRT
+	rngPresentationInitialized bool
 	// RNGSimSeed and RNGCrtSeed record the exact pair selected at battle entry.
 	// They are metadata, not additional random state; the streams themselves
 	// remain the session-owned values above [R-CORE-02].
@@ -606,6 +614,11 @@ func (s *Session) SeedSessionRNG(simSeed, crtSeed uint32) {
 	}
 	s.rngSim = rng.NewSimulation(simSeed)
 	s.rngCrt = rng.NewCRT(crtSeed)
+	// The presentation stream restarts with the authoritative one, from the same
+	// seed, so a fresh battle's strip sequence does not inherit the previous
+	// battle's presentation draws.
+	s.rngPresentation = rng.NewCRT(crtSeed)
+	s.rngPresentationInitialized = true
 	s.RNGSimSeed = simSeed
 	s.RNGCrtSeed = crtSeed
 	// Fresh draw census for the battle [R-CORE-02].

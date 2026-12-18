@@ -6,6 +6,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/model"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/rng"
 )
 
 // SetFragmentMaterialResolver binds the battle-owned texture registry's scalar
@@ -13,6 +14,28 @@ import (
 // physical admission [04 R-COB-04 §3][I6].
 func (s *Session) SetFragmentMaterialResolver(resolver func(uint16, int, int, uint8) effects.FrozenFragmentMaterial) {
 	s.fragmentMaterialResolver = resolver
+}
+
+// shatterDraw seeds one explode's fragment sequence from identity rather than
+// from the session stream.
+//
+// A script explode runs inside the tick's script drain. Its fragment draws came
+// from the shared simulation stream, so how far that stream had already been
+// advanced was decided by which worker claimed which VM: the same explode
+// scattered differently at four workers than at one, and a fragment that
+// bounced into a unit carried the difference into authority. The VM's own rand
+// opcodes already draw from a per-unit stream for exactly this reason
+// (cob.VM.SeedUnitStream); this applies the same rule to the fragment arena,
+// keyed by unit, tick and piece so two explodes of one unit in one tick still
+// get unrelated sequences. Splitmix32 finalizer, matching cob.mixStream.
+func shatterDraw(seed, handle, tick, piece uint32) rng.Simulation {
+	h := seed ^ handle*0x9E3779B1 ^ tick*0x85EBCA6B ^ piece*0xC2B2AE35
+	h ^= h >> 16
+	h *= 0x7FEB352D
+	h ^= h >> 15
+	h *= 0x846CA68B
+	h ^= h >> 16
+	return rng.NewSimulation(h)
 }
 
 // AdmitShatter samples the current COB pose, including root orientation, at
@@ -83,6 +106,11 @@ func (sink *cobExplosionSink) AdmitShatter(request cob.ShatterExplosion) bool {
 		velocity = [3]numeric.Fixed{u.Move.VelX, u.Move.VelY, u.Move.VelZ}
 	}
 	colour, _ := s.colourForOwner(int(u.Owner))
+	tick := uint32(0)
+	if s.Clock != nil {
+		tick = s.Clock.GlobalTick
+	}
+	draw := shatterDraw(s.RNGSimSeed, uint32(u.Handle), tick, uint32(pieceIndex))
 	return s.publication.effects.AdmitShatter(effects.FragmentRequest{
 		UnitDefID: s.Units.DefIDForHandle(u.Handle), PieceIndex: pieceIndex,
 		Position: effectWorldPoint(u, transform.Position()), MoverVelocity: velocity,
@@ -93,7 +121,7 @@ func (sink *cobExplosionSink) AdmitShatter(request cob.ShatterExplosion) bool {
 			}
 			return effects.FrozenFragmentMaterial{UnitDefID: def, PieceIndex: piece, PrimitiveIndex: quad.PrimitiveIndex}
 		},
-	}, s.SimRNG().Uint32n)
+	}, draw.Uint32n)
 }
 
 func (s *Session) bindFragmentStepContext(tick uint32) {

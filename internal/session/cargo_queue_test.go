@@ -80,3 +80,48 @@ func TestCargoQueueCollectsFromWorkers(t *testing.T) {
 		t.Fatalf("queued %d operations want %d", got, workers*each)
 	}
 }
+
+// TestYardQueueMergesWithCargoByCarrier pins that one block applies a factory's
+// port-18 yard write in the same handle-ordered pass as cargo attach/drop. The
+// yard verdict reads the plot and occupancy cell of every other unit and then
+// restamps both planes, so applying it from the worker that produced it would
+// let the worker that arrived first decide what every mover collides against.
+func TestYardQueueMergesWithCargoByCarrier(t *testing.T) {
+	items := []cargoOp{
+		{handle: pool.Handle(7), kind: cargoYard, mode: 1},
+		{handle: pool.Handle(3), kind: cargoAttach, cargo: 1},
+		{handle: pool.Handle(7), kind: cargoYard, mode: 0},
+		{handle: pool.Handle(3), kind: cargoDrop, cargo: 1},
+	}
+	sortCargoOps(items)
+	want := []pool.Handle{3, 3, 7, 7}
+	for i, w := range want {
+		if items[i].handle != w {
+			t.Fatalf("position %d: handle %d want %d (full order %v)", i, items[i].handle, w, items)
+		}
+	}
+	// A factory that closes what it opened within one block keeps that order.
+	if items[2].kind != cargoYard || items[2].mode != 1 || items[3].kind != cargoYard || items[3].mode != 0 {
+		t.Fatalf("carrier 7 lost its open-then-close order: %v", items[2:])
+	}
+}
+
+// TestYardQueueDefersOnlyInsideABlock mirrors the cargo gate: outside a block
+// the write commits immediately, so a one-worker run keeps retail's timing.
+func TestYardQueueDefersOnlyInsideABlock(t *testing.T) {
+	s := &Session{}
+	if s.queueCargo(cargoOp{handle: 1, kind: cargoYard, mode: 1}) {
+		t.Fatal("queueCargo accepted a yard write outside a block")
+	}
+	prev := s.beginCargoQueue()
+	if !s.queueCargo(cargoOp{handle: 1, kind: cargoYard, mode: 1}) {
+		t.Fatal("queueCargo refused a yard write inside a block")
+	}
+	s.cargo.mu.Lock()
+	kind, n := s.cargo.items[0].kind, len(s.cargo.items)
+	s.cargo.mu.Unlock()
+	if kind != cargoYard || n != 1 {
+		t.Fatalf("queued %d operations, first kind %d; want one cargoYard", n, kind)
+	}
+	s.endCargoQueue(prev)
+}

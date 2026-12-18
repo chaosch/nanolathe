@@ -26,6 +26,14 @@ type cargoKind uint8
 const (
 	cargoAttach cargoKind = iota + 1
 	cargoDrop
+	// cargoYard is a port-18 yard open/close. It belongs here for the same
+	// reason attach/drop does, and for one more: its admission test reads every
+	// cell of the building's own yard in both ground layers, so two factories
+	// that open or close a yard in the same tick decide each other's verdict,
+	// and the accepted write restamps the occupancy grid every mover collides
+	// against. Applied inside the callback, that verdict and that grid depend on
+	// which worker arrived first; applied here, in carrier order, they do not.
+	cargoYard
 )
 
 // cargoOp is one deferred attach or drop. handle is the carrier, which is the
@@ -102,12 +110,22 @@ func (s *Session) flushCargoQueue() {
 	sortCargoOps(items)
 	s.scriptMovMu.Lock()
 	defer s.scriptMovMu.Unlock()
+	var tick uint32
+	if s.Clock != nil {
+		tick = s.Clock.GlobalTick
+	}
 	for _, op := range items {
 		switch op.kind {
 		case cargoAttach:
 			s.Movement.ScriptAttachCargo(s.Units, op.handle, pool.Handle(op.cargo), int(op.piece), int(op.mode))
 		case cargoDrop:
 			s.Movement.ScriptDropCargo(s.Units, op.handle, pool.Handle(op.cargo))
+		case cargoYard:
+			// Read the unit here, not in the callback: a factory that this block
+			// also freed must not be restamped.
+			if building := s.Units.Unit(op.handle); building != nil && s.Build != nil {
+				s.Build.YardOpenTransactionAt(building, op.mode&1 != 0, tick)
+			}
 		}
 	}
 }
