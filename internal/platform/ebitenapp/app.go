@@ -240,6 +240,7 @@ type RunOptions struct {
 // Modern may defer a host body to the Draw tail, preserving the record/submit
 // pipeline (§13.10). Its sample is queued until that body actually runs.
 func (a *app) Update() error {
+	defer guardCrash("update")
 	resting, wakingInput := a.serviceResting()
 	if resting {
 		return nil
@@ -568,6 +569,7 @@ func (a *app) scaledInputNow() uint32 {
 // Draw presents one composed frame. The image is recreated only when the
 // logical size changes; WritePixels replaces its contents wholesale.
 func (a *app) Draw(screen *ebiten.Image) {
+	defer guardCrash("draw")
 	if a.idle.sleeping {
 		return
 	}
