@@ -370,6 +370,16 @@ func (a *app) updateBody() {
 	// Each window query is a round trip to the main thread, which a loaded
 	// host can hold for milliseconds; ask once per step.
 	focused := ebiten.IsFocused()
+	if !focused {
+		// Windows delivers no key-up to a window that has lost focus, so a
+		// modifier that was down at the switch stays down in the platform
+		// query. The buffer accumulates modifiers until a service take, and an
+		// unfocused host runs no take, so the held bit outlives the focus:
+		// a stuck Alt keeps the GUI claiming the pointer and the camera wheel
+		// then reads as "not over the battle" and does nothing. Drop the held
+		// set on the unfocused frame instead of carrying it across.
+		sample.clearHeld()
+	}
 	a.fullscreenPresentation.update(a.fullscreen, focused)
 	a.scanout.update(a.fullscreen && a.pacer.fastDisplay())
 	applyInput(a.c.Input(), sample)

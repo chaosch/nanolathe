@@ -121,6 +121,29 @@ func readInput(timestamp uint32) sampledInput {
 	return sample
 }
 
+// clearHeld drops the held set of a frame whose window is not focused.
+//
+// Windows sends no key-up to a window that has lost focus, so a modifier that
+// was down at the switch keeps answering down in the platform query for the
+// rest of the session. The host buffer accumulates modifiers until a service
+// take, and an unfocused host runs no take, so the bit survives the focus and
+// every later frame carries it: a stuck Alt makes the GUI claim the pointer,
+// and the camera wheel then reads as "not over the battle" and does nothing.
+// Clearing here makes the state follow the focus instead of the last key-up.
+func (sample *sampledInput) clearHeld() {
+	sample.keys = [input.KeyCount]bool{}
+	sample.pressedKeys = [input.KeyCount]bool{}
+	sample.heldKeys = [input.KeyCount]bool{}
+	sample.buttons = input.MouseButtons{}
+	sample.pressedButtons = input.MouseButtons{}
+	sample.heldButtons = input.MouseButtons{}
+	sample.modifiers = input.Modifiers{}
+	sample.heldModifiers = input.Modifiers{}
+	sample.command = false
+	sample.heldCommand = false
+	sample.characters = nil
+}
+
 func (sample *sampledInput) applyScroll(scroll scrollBatch) {
 	if scroll.hasPointer {
 		sample.x, sample.y = scroll.pointerX, scroll.pointerY
