@@ -16,9 +16,10 @@ import (
 // scriptDrainSetting resolves the worker count of the COB drain phase and
 // whether the operator named it explicitly. One is retail's per-unit order;
 // anything higher drains the tick's scripts ahead of the unit sweep on that
-// many workers. Nanolathe's own builds default to the machine's width because
-// the script work is per-unit and VM-local, but an online battle must not take
-// that default: see stepBattlePhase2Units.
+// many workers. One is also the default: a wide drain desynced online and closed
+// the window offline, while the same battle at one worker ran to the end, so the
+// wide sweep is opt-in through NANOLATHE_COB_PARALLEL. An online battle never
+// takes it: see stepBattlePhase2Units.
 var scriptDrainSettingOnce sync.Once
 var scriptDrainWorkersCached int
 var scriptDrainExplicitCached bool
@@ -29,6 +30,9 @@ func scriptDrainSetting() (workers int, explicit bool) {
 		limit := drainWidthLimit()
 		scriptDrainWorkersCached, scriptDrainExplicitCached = parseDrainSetting(raw, limit)
 		if scriptDrainWorkersCached <= 1 {
+			if !scriptDrainExplicitCached {
+				fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=1 (parallel drain is opt-in: NANOLATHE_COB_PARALLEL=auto|<n>)\n")
+			}
 			return
 		}
 		if n, err := strconv.Atoi(raw); err == nil && n > limit {
@@ -45,11 +49,16 @@ func scriptDrainSetting() (workers int, explicit bool) {
 }
 
 // parseDrainSetting resolves the raw NANOLATHE_COB_PARALLEL value against the
-// machine's width. Unset or unrecognised values take the automatic width, which
-// now follows GOMAXPROCS with no fixed ceiling; "0"/"off"/"false" pin retail's
-// one worker; a positive count pins that many, capped only by what the machine
-// can run. An explicit count overrides the online default, so an online battle
-// can still be forced parallel for a comparison.
+// machine's width. "0"/"off"/"false" pin retail's one worker; "auto" takes the
+// machine's width; a positive count pins that many, capped only by what the
+// machine can run. An explicit count overrides the online default, so an online
+// battle can still be forced parallel for a comparison.
+//
+// Unset takes ONE worker, not the machine's width. A wide drain shared its
+// tables across workers and a battle that ran wide desynced online and closed
+// the window offline; the same battle at one worker runs to the end. Parallel
+// drain is therefore opt-in until the shared writes it reaches are provably
+// serialised.
 func parseDrainSetting(raw string, limit int) (workers int, explicit bool) {
 	if limit < 1 {
 		limit = 1
@@ -57,6 +66,8 @@ func parseDrainSetting(raw string, limit int) (workers int, explicit bool) {
 	switch strings.TrimSpace(raw) {
 	case "0", "off", "false":
 		return 1, true
+	case "auto":
+		return limit, true
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 1 {
 		if n > limit {
@@ -64,7 +75,7 @@ func parseDrainSetting(raw string, limit int) (workers int, explicit bool) {
 		}
 		return n, true
 	}
-	return limit, false
+	return 1, false
 }
 
 // drainWidthLimit is the widest drain the machine can actually run in
