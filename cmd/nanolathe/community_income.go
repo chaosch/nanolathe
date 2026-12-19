@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"image"
+
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
@@ -17,29 +19,45 @@ import (
 func (b *battleSession) incomeWidget() (int, int) {
 	w, h := b.surfaceSize()
 	sw, _ := b.railRegion().VirtualSize(int(w), int(h))
-	return sw - 18, 36
+	at := hudPanelCorner(b.alliedPanel, image.Pt(sw-18, 36), image.Pt(14, 14), b.worldPanelBounds())
+	return at.X, at.Y
 }
+
+// serviceCommunityIncome takes a press on the +/- widget: a click toggles the
+// panel, and a press that travels moves the whole panel, whose corner is
+// written back when the grip ends. The panel is held inside the world
+// viewport, so it cannot be parked over the strip's readouts.
 func (b *battleSession) serviceCommunityIncome(mouse input.MouseState) bool {
 	if b == nil || b.hostPreferences().AlliedResources == 0 {
 		return false
 	}
-	x, y := b.incomeWidget()
+	prefs := b.hostPreferences()
+	restoreHUDPanel(&b.alliedPanel, prefs.AlliedPanelX, prefs.AlliedPanelY, prefs.AlliedPanelPlaced != 0)
 	mx, my := b.railPointer(int32(mouse.X), int32(mouse.Y))
-	inside := int(mx) >= x && int(mx) < x+14 && int(my) >= y && int(my) < y+14
-	if mouse.Pressed(input.MouseButtonLeft) && inside {
-		b.incomePointerCaptured = true
-		return true
-	}
-	if b.incomePointerCaptured {
-		if mouse.Released(input.MouseButtonLeft) {
-			if inside {
+	at := image.Pt(int(mx), int(my))
+	p := &b.alliedPanel
+	x, y := b.incomeWidget()
+	inside := at.In(image.Rect(x, y, x+14, y+14))
+	if p.drag {
+		_, ended, moved := gripHUDPanel(p, &mouse, at, image.Pt(14, 14), b.worldPanelBounds())
+		if ended {
+			if moved {
+				b.rememberHUDPanelCorner(hudPanelAllied, p.pos)
+			} else if inside {
+				// A press that never travelled is the click that folds the
+				// panel away.
 				b.incomeMinimized = !b.incomeMinimized
 			}
-			b.incomePointerCaptured = false
+			p.moved, b.incomePointerCaptured = false, false
 		}
 		return true
 	}
-	return false
+	if mouse.Pressed(input.MouseButtonLeft) && inside {
+		b.incomePointerCaptured = true
+		p.drag, p.start, p.grab = true, at, at.Sub(image.Pt(x, y))
+		return true
+	}
+	return b.incomePointerCaptured
 }
 func communityStorageText(value float32) string {
 	if value < 10000 {
@@ -58,6 +76,8 @@ func (h *retailBattleHUD) drawCommunityIncome(c *client.Client, b *battleSession
 	if local >= len(f.Players) {
 		return
 	}
+	prefs := b.hostPreferences()
+	restoreHUDPanel(&b.alliedPanel, prefs.AlliedPanelX, prefs.AlliedPanelY, prefs.AlliedPanelPlaced != 0)
 	x, y := b.incomeWidget()
 	c.UIFillRect(x, y, 14, 14, h.guiColor(0))
 	label := "-"
@@ -68,7 +88,7 @@ func (h *retailBattleHUD) drawCommunityIncome(c *client.Client, b *battleSession
 	if b.incomeMinimized {
 		return
 	}
-	left := max(128, x-205)
+	left := max(0, x-205)
 	top := y + 16
 	_, height := c.ChromeSize()
 	for _, e := range f.Economy {

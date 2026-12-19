@@ -1054,17 +1054,20 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 	// from the Space-held LIGHTBAR readout above and remains below every linked
 	// battle window [07 R-CAM-01 §6][07 R-HUD-04 §4].
 	h.drawClock(c, b, cur)
-	h.drawSurvivalStatus(c, cur)
 	h.drawCommunityBPS(c, b)
 	c.EndChromeRegion()
 	// The network layout already uses physical chrome/message/FPS bounds.
 	// Record it outside affine regions (DESIGN_INTERFACE_HUD_INPUT §3.3).
 	h.drawOnlineNetwork(c, b)
 	h.drawReplayOverlay(c, b)
-	// These two hang below the top strip, aligned to its resource readouts.
+	// These hang below the top strip, aligned to its resource readouts. The
+	// Survival lines join them so every panel the operator can drag sits on one
+	// layer: parked over the bottom strip's wind and tidal readouts they stay
+	// legible instead of being painted under the next pass.
 	c.BeginChromeRegion(rail)
-	h.drawCommunityIncome(c, b, cur)
 	h.drawCommunityWeather(c, b, cur)
+	h.drawSurvivalStatus(c, b, cur)
+	h.drawCommunityIncome(c, b, cur)
 	c.EndChromeRegion()
 	if b != nil {
 		b.developer.probes.Font = h.primaryFont

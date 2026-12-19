@@ -8,17 +8,21 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/community"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
 // Construction kickout keeps two ghost drawers (community patch engine
 // CP-CON-6). A site the click-snap preview owns uses the patch's physical
 // palette entries, bypassing the GUI map; the installed GUI colour 6 is red,
 // so treating the clear-site selector as that index hid valid sites. Every
-// other site keeps the engine ghost, whose colour is the illegal entry 4 plus
+// other site keeps the engine ghost colour, which is the illegal entry 4 plus
 // an offset masked in by the site-valid bit [07 §9] — 6 in retail (entry 10),
 // 10 under the patch's clearance state (entry 14, yellow); drawing physical
 // 240 there showed a black ghost over the player's own units (#33). Without
 // kickout the clearance and preview flags must change nothing.
+//
+// The arrow that replaced the site outline is the only thing the ghost paints,
+// so the arrow is where the validity colour has to land.
 func TestBuildGhostCommunityColors(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string
@@ -55,9 +59,16 @@ func TestBuildGhostCommunityColors(t *testing.T) {
 			state.Input.BuildOK, state.Input.BuildNeedsClear, state.Input.BuildSnapPreview = tc.valid, tc.clear, tc.preview
 			cl.SetUIStage(battleHUDUIStage{hud: &retailBattleHUD{}, battle: b})
 			shot := cl.ComposeFrameSnapshot()
-			left, top, _, _ := b.placementRect()
-			if got := shot.Indexed[int(top)*shot.Width+int(left)]; got != tc.want {
-				t.Fatalf("outline palette index = %d, want %d", got, tc.want)
+			left, top, right, bottom := b.placementRect()
+			// The fixture has no session, so the arrow points south.
+			blocks := placementArrowBlocks(left, top, right, bottom, units.FacingSouth)
+			if len(blocks) == 0 {
+				t.Fatal("the fixture footprint is too small to carry the arrow")
+			}
+			blk := blocks[0]
+			x, y := int(blk.X+blk.W/2), int(blk.Y+blk.H/2)
+			if got := shot.Indexed[y*shot.Width+x]; got != tc.want {
+				t.Fatalf("arrow palette index = %d, want %d", got, tc.want)
 			}
 		})
 	}

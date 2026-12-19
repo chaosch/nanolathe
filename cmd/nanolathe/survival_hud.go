@@ -7,11 +7,13 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"strconv"
 	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
+	"github.com/nanolathe-gg/nanolathe/internal/input"
 )
 
 const (
@@ -55,16 +57,70 @@ func groupDigits(n int64) string {
 	return b.String()
 }
 
-func (h *retailBattleHUD) drawSurvivalStatus(c *client.Client, cur *frame.Frame) {
-	if h == nil || c == nil || cur == nil || !cur.Survival.Active || h.console == nil {
+func (h *retailBattleHUD) drawSurvivalStatus(c *client.Client, b *battleSession, cur *frame.Frame) {
+	if h == nil || c == nil || b == nil || cur == nil || !cur.Survival.Active || h.console == nil {
+		if b != nil {
+			b.survivalPanelRect = image.Rectangle{}
+		}
 		return
 	}
+	prefs := b.hostPreferences()
+	restoreHUDPanel(&b.survivalPanel, prefs.SurvivalPanelX, prefs.SurvivalPanelY, prefs.SurvivalPanelPlaced != 0)
 	color := h.guiColor(15)
 	if cur.Survival.Phase == frame.SurvivalWarning {
 		color = h.guiColor(12)
 	}
-	y := h.drawSurvivalLine(c, survivalStatusText(cur.Survival), survivalStatusY, color)
-	h.drawSurvivalLine(c, "Score "+groupDigits(cur.Survival.Score), y, h.guiColor(15))
+	lines := []struct {
+		text  string
+		color uint8
+	}{
+		{survivalStatusText(cur.Survival), color},
+		{"Score " + groupDigits(cur.Survival.Score), h.guiColor(15)},
+	}
+	width := 0
+	for _, l := range lines {
+		width = max(width, client.MeasureText(h.console, l.text))
+	}
+	lineH := int(h.console.Height) + 4
+	screenW, screenH := c.ChromeSize()
+	// The historical right-aligned spot is the default; a dragged corner wins
+	// from then on, so the lines no longer cover the Space-held score panel.
+	bw, bh := width+8, len(lines)*lineH
+	at := hudPanelCorner(b.survivalPanel, image.Pt(screenW-bw-4, survivalStatusY-2), image.Pt(bw, bh), image.Rect(0, 0, screenW, screenH))
+	c.UIFillRect(at.X, at.Y, bw, bh, h.guiColor(0))
+	for i, l := range lines {
+		c.UIText(h.console, l.text, at.X+4, at.Y+2+i*lineH, l.color)
+	}
+	b.survivalPanelRect = image.Rect(at.X, at.Y, at.X+bw, at.Y+bh)
+}
+
+// serviceSurvivalPanelPointer takes a grip on the Survival lines: the panel is
+// a display, so its body is the handle and a press that travels moves it. The
+// corner is written back when the grip ends.
+func (b *battleSession) serviceSurvivalPanelPointer(mouse *input.MouseState, x, y int32) bool {
+	if b == nil || mouse == nil || b.survivalPanelRect.Empty() {
+		return false
+	}
+	vx, vy := b.railPointer(x, y)
+	at := image.Pt(int(vx), int(vy))
+	p := &b.survivalPanel
+	w, h := b.surfaceSize()
+	sw, sh := b.railRegion().VirtualSize(int(w), int(h))
+	if p.drag {
+		taken, ended, moved := gripHUDPanel(p, mouse, at, b.survivalPanelRect.Size(), image.Rect(0, 0, int(sw), int(sh)))
+		if ended {
+			if moved {
+				b.rememberHUDPanelCorner(hudPanelSurvival, p.pos)
+			}
+			p.moved = false
+		}
+		return taken
+	}
+	if !at.In(b.survivalPanelRect) || !mouse.Pressed(input.MouseButtonLeft) {
+		return false
+	}
+	p.drag, p.start, p.grab = true, at, at.Sub(b.survivalPanelRect.Min)
+	return true
 }
 
 // drawSurvivalLine draws one right-aligned line on its backing and returns

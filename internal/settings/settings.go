@@ -885,6 +885,22 @@ type Presentation struct {
 	// ShowRanges retains the Modern renderer's +showranges choice; -1 uses
 	// the content profile's initial value (GPU design §20).
 	ShowRanges int `json:"showRanges"`
+	// ReplayPanelX/Y and ReplayPanelPlaced are the dragged corner of the
+	// playback overlay, in surface pixels, and whether one exists. A saved
+	// corner replaces the panel's default bottom-right one.
+	ReplayPanelX      int `json:"replayPanelX"`
+	ReplayPanelY      int `json:"replayPanelY"`
+	ReplayPanelPlaced int `json:"replayPanelPlaced"`
+	// SurvivalPanelX/Y and SurvivalPanelPlaced are the dragged corner of the
+	// Survival wave and score lines, in chrome virtual pixels, and whether one
+	// exists. AlliedPanelX/Y and AlliedPanelPlaced do the same for the allied
+	// resource panel. Both default to their historical right-hand corners.
+	SurvivalPanelX      int `json:"survivalPanelX"`
+	SurvivalPanelY      int `json:"survivalPanelY"`
+	SurvivalPanelPlaced int `json:"survivalPanelPlaced"`
+	AlliedPanelX        int `json:"alliedPanelX"`
+	AlliedPanelY        int `json:"alliedPanelY"`
+	AlliedPanelPlaced   int `json:"alliedPanelPlaced"`
 	// BuildMenuPageSize selects a fixed number of product cells, or zero for
 	// Free flow. Negative one inherits the content recommendation; every
 	// explicit choice, including zero, overrides it (interface design §3.3).

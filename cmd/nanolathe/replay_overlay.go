@@ -11,10 +11,12 @@ package main
 import (
 	"fmt"
 	"image"
+	"os"
 
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
 )
 
@@ -61,6 +63,17 @@ type replayOverlayState struct {
 	exit     bool
 	takeover bool
 	notice   string
+	// pos is the panel's dragged corner, placed whether one exists, and
+	// restored whether the saved corner has been read once. drag, dragMoved,
+	// dragStart and grab are the live grip on the backdrop away from a
+	// control.
+	pos       image.Point
+	placed    bool
+	restored  bool
+	drag      bool
+	dragMoved bool
+	dragStart image.Point
+	grab      image.Point
 	// mapName is the map as the map list spells it, when the Replays screen
 	// knows it; the header's otherwise.
 	mapName string
@@ -357,6 +370,23 @@ func (b *battleSession) serviceReplayOverlayPointer(mouse *input.MouseState, x, 
 		}
 		return true
 	}
+	if o.drag {
+		if !mouse.Held(input.MouseButtonLeft) {
+			o.drag = false
+			if o.dragMoved {
+				b.rememberReplayPanelCorner(o.pos)
+			}
+			o.dragMoved = false
+			return true
+		}
+		if d := at.Sub(o.dragStart); d.X <= -replayDragThreshold || d.X >= replayDragThreshold || d.Y <= -replayDragThreshold || d.Y >= replayDragThreshold {
+			w, h := b.surfaceSize()
+			left, top, bottom := b.cam.ChromeInset()
+			o.pos = replayOverlayClamp(at.Sub(o.grab), o.backdrop.Dx(), o.backdrop.Dy(), int(w), int(h), camera.ChromeInsets{Left: left, Top: top, Bottom: bottom})
+			o.placed, o.dragMoved = true, true
+		}
+		return true
+	}
 	if !at.In(o.backdrop) {
 		return false
 	}
@@ -364,9 +394,12 @@ func (b *battleSession) serviceReplayOverlayPointer(mouse *input.MouseState, x, 
 		for c, r := range o.buttons {
 			if at.In(r) {
 				o.pressed = c + 1
-				break
+				return true
 			}
 		}
+		// A press on the backdrop away from a control is the grip that parks
+		// the panel; a press that does not travel stays a click.
+		o.drag, o.dragStart, o.grab = true, at, at.Sub(o.backdrop.Min)
 		return true
 	}
 	return mouse.Pressed(input.MouseButtonRight) || mouse.Pressed(input.MouseButtonMiddle)
@@ -386,14 +419,67 @@ type replayOverlayLayout struct {
 const (
 	replayButtonPadX = 4
 	replayButtonGap  = 3
+	// replayOverlayMargin is the panel's clearance from the world view's
+	// edges, and replayDragThreshold how far a grip travels before it counts
+	// as a drag rather than a click on the panel.
+	replayOverlayMargin = 8
+	replayDragThreshold = 4
 )
+
+// replayOverlayClamp holds a corner inside the world view.
+func replayOverlayClamp(pos image.Point, w, h, screenW, screenH int, insets camera.ChromeInsets) image.Point {
+	minX, minY := int(insets.Left)+replayOverlayMargin, int(insets.Top)+replayOverlayMargin
+	maxX, maxY := screenW-w-replayOverlayMargin, screenH-int(insets.Bottom)-h-replayOverlayMargin
+	if maxX < minX {
+		maxX = minX
+	}
+	if maxY < minY {
+		maxY = minY
+	}
+	return image.Pt(min(max(pos.X, minX), maxX), min(max(pos.Y, minY), maxY))
+}
+
+// replayOverlayCorner resolves the panel's top-left: the dragged corner once
+// the operator moved it, the world view's bottom right otherwise. It is placed,
+// never chased: the message column growing or scrolling cannot carry it.
+func replayOverlayCorner(pos image.Point, placed bool, w, h, screenW, screenH int, insets camera.ChromeInsets) (int, int) {
+	if !placed {
+		pos = image.Pt(screenW-w-replayOverlayMargin, screenH-int(insets.Bottom)-h-replayOverlayMargin)
+	}
+	pos = replayOverlayClamp(pos, w, h, screenW, screenH, insets)
+	return pos.X, pos.Y
+}
+
+// rememberReplayPanelCorner writes the panel's dragged corner into the saved
+// presentation. Only the windowed entry point that owns the settings file
+// writes it (settingsWritable); every other path keeps the live shell value.
+func (b *battleSession) rememberReplayPanelCorner(pos image.Point) {
+	if b == nil || b.shell == nil {
+		return
+	}
+	apply := func(p *settings.Presentation) {
+		p.ReplayPanelX, p.ReplayPanelY, p.ReplayPanelPlaced = pos.X, pos.Y, 1
+	}
+	apply(&b.shell.presentation)
+	if !b.shell.settingsWritable {
+		return
+	}
+	current, err := settings.Load()
+	if err != nil {
+		return
+	}
+	apply(&current.Presentation)
+	if err := current.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "nanolathe: %v\n", err)
+	}
+}
 
 // layoutReplayOverlay places the overlay where the online network overlay
 // goes: the top left of the world view, below the resource strip and what
 // else is shown there (above, the row the overlay keeps below), and below
 // the +fps panel when it would reach it. The end message wraps to the
 // overlay's width; a hint takes one more line.
-func layoutReplayOverlay(measure func(string) int, height int, lines []string, labels [replayControlCount]string, message, hint string, screenW int, fps bool, above int, insets camera.ChromeInsets) replayOverlayLayout {
+func layoutReplayOverlay(measure func(string) int, height int, lines []string, labels [replayControlCount]string, message, hint string, pos image.Point, placed bool, screenW, screenH int, insets camera.ChromeInsets) replayOverlayLayout {
 	const clearance = 2
 	l := replayOverlayLayout{step: height + 1, hint: hint}
 	width, row := 0, 0
@@ -419,11 +505,8 @@ func layoutReplayOverlay(measure func(string) int, height int, lines []string, l
 	if hint != "" {
 		rows++
 	}
-	left, top := int(insets.Left)+3, max(int(insets.Top)+4, above+clearance)
 	w, h := width+6, rows*l.step+buttonH+7
-	if fps && left+w+clearance > screenW-onlineFPSPanelW-onlineFPSPanelMargin {
-		top = max(top, onlineFPSPanelMargin+onlineFPSPanelH+2*clearance)
-	}
+	left, top := replayOverlayCorner(pos, placed, w, h, screenW, screenH, insets)
 	l.backdrop = image.Rect(left, top, left+w, top+h)
 	l.x, l.y = left+3, top+2
 	l.buttonsY = l.y + len(lines)*l.step + 1
@@ -466,6 +549,12 @@ func (h *retailBattleHUD) drawReplayOverlay(c *client.Client, b *battleSession) 
 		labels[i] = v.label(replayControl(i))
 	}
 	o := &p.overlay
+	if !o.restored {
+		o.restored = true
+		if prefs := b.hostPreferences(); prefs.ReplayPanelPlaced != 0 {
+			o.pos, o.placed = image.Pt(prefs.ReplayPanelX, prefs.ReplayPanelY), true
+		}
+	}
 	hovered := -1
 	if in := c.Input(); in != nil && in.Mouse != nil {
 		mouse, _ := in.PointerSample()
@@ -480,10 +569,10 @@ func (h *retailBattleHUD) drawReplayOverlay(c *client.Client, b *battleSession) 
 	if hovered >= 0 {
 		hint = replayControlHint(replayControl(hovered))
 	}
-	screenW, _ := c.Size()
+	screenW, screenH := c.Size()
 	left, top, bottom := b.cam.ChromeInset()
 	lines := v.lines()
-	l := layoutReplayOverlay(measure, int(font.Height), lines, labels, v.Message, hint, screenW, b.fpsShown(), max(c.MessageColumnBottom(), replayWeatherBottom(b, font.Height)), camera.ChromeInsets{Left: left, Top: top, Bottom: bottom})
+	l := layoutReplayOverlay(measure, int(font.Height), lines, labels, v.Message, hint, o.pos, o.placed, screenW, screenH, camera.ChromeInsets{Left: left, Top: top, Bottom: bottom})
 	o.buttons, o.backdrop = l.buttons, l.backdrop
 	r := l.backdrop
 	c.UIFillRect(r.Min.X, r.Min.Y, r.Dx(), r.Dy(), h.guiColor(0))

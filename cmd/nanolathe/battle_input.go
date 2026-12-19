@@ -147,6 +147,11 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	if b.serviceReplayOverlayPointer(&mouse, mx, my) {
 		return
 	}
+	// The optional right-side overlays take a grip of their own, so a panel
+	// can be parked away from the Space-held score panel (battle_hud_panel_drag.go).
+	if b.serviceSurvivalPanelPointer(&mouse, mx, my) {
+		return
+	}
 	if b.serviceCommunityIncome(mouse) {
 		return
 	}

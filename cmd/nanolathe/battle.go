@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
+	"image"
 	"io"
 	"os"
 	"time"
@@ -55,6 +56,12 @@ type battleSession struct {
 	preview                                bool
 	hostPresentation                       *settings.Presentation
 	incomeMinimized, incomePointerCaptured bool
+	// survivalPanel and alliedPanel are the draggable corners of the two
+	// optional right-side overlays, with the rect each was last drawn in for
+	// hit testing (battle_hud_panel_drag.go).
+	survivalPanel     hudPanelPlacement
+	survivalPanelRect image.Rectangle
+	alliedPanel       hudPanelPlacement
 	// ink is the open allied-drawing gesture and the eraser's state
 	// (battle_ink.go).
 	ink       battleInk
