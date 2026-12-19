@@ -47,7 +47,7 @@ func scriptDrainSetting() (workers int, explicit bool) {
 		scriptDrainWorkersCached, scriptDrainExplicitCached = parseDrainSetting(raw, limit)
 		if scriptDrainWorkersCached <= 1 {
 			if !scriptDrainExplicitCached {
-				fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=1 (parallel drain is opt-in: NANOLATHE_COB_PARALLEL=auto|<n>)\n")
+				fmt.Fprintf(os.Stderr, "nanolathe: sim: cob drain workers=1 (this machine admits one worker)\n")
 			}
 			return
 		}
@@ -70,11 +70,12 @@ func scriptDrainSetting() (workers int, explicit bool) {
 // machine can run. An explicit count overrides the online default, so an online
 // battle can still be forced parallel for a comparison.
 //
-// Unset takes ONE worker, not the machine's width. A wide drain shared its
-// tables across workers and a battle that ran wide desynced online and closed
-// the window offline; the same battle at one worker runs to the end. Parallel
-// drain is therefore opt-in until the shared writes it reaches are provably
-// serialised.
+// Unset takes the machine's width. A wide drain used to desync because its
+// blocks read each other's live positions; the drain now freezes the tick
+// picture whenever more than one worker is admitted, and the derived per-unit
+// stream keeps every VM's draws independent of the schedule, so the wide
+// default is the one that reproduces. "0" still pins retail's single worker,
+// which keeps retail's per-unit interleaving for a comparison.
 func parseDrainSetting(raw string, limit int) (workers int, explicit bool) {
 	if limit < 1 {
 		limit = 1
@@ -91,7 +92,7 @@ func parseDrainSetting(raw string, limit int) (workers int, explicit bool) {
 		}
 		return n, true
 	}
-	return 1, false
+	return limit, false
 }
 
 // drainWidthLimit is the widest drain the machine can actually run in

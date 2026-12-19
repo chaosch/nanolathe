@@ -15,6 +15,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
 )
 
@@ -257,12 +258,17 @@ func (b *battleSession) worldOverlayArmed(cur *frame.Frame) bool {
 
 // drawBuildGhost draws the armed build site the way retail does [07 §9].
 //
-// The ghost is two nested one-pixel outlines on the footprint's own cell-aligned
-// rectangle — not a box centered on the cursor — and both are drawn in a single
-// color chosen by site validity: logical palette entry 10 when the site is legal
-// and 4 when it is not. Retail draws no text next to it; the product name and
-// its cost live on the build button, and the cursor (`cursorfindsite` versus
-// `cursortoofar`) carries the validity as well.
+// The ghost stands on the footprint's own cell-aligned rectangle — not a box
+// centered on the cursor — and takes a single colour chosen by site validity:
+// logical palette entry 10 when the site is legal and 4 when it is not. Retail
+// draws no text next to it; the product name and its cost live on the build
+// button, and the cursor (`cursorfindsite` versus `cursortoofar`) carries the
+// validity as well.
+//
+// The footprint outline retail draws is replaced here by a short thick arrow
+// on the leading edge: it keeps the same validity colour, but it also names
+// the turn the site will be built on, which an outline never did. The arrow is
+// part of the ghost, not a second overlay, so it cannot outlive the site check.
 //
 // Retail suppresses the ghost whenever the pointer leaves the world viewport,
 // so it never appears over the side panel or the minimap.
@@ -286,14 +292,128 @@ func (b *battleSession) drawBuildGhost(c *client.Client) {
 	if b.sess != nil && b.sess.Community.ConstructionKickout {
 		col = communityGhostColor(c, b.battleState().Input.BuildOK, b.battleState().Input.BuildNeedsClear, b.battleState().Input.BuildSnapPreview)
 	}
-	// Retail's adjacent strokes make one solid two-pixel border [07 §9].
-	// Scale that entire border, not just the separation between its strokes:
-	// ViewScale stores half steps, so casting it to pixels creates a gap even
-	// at native zoom (DESIGN_GPU_RENDERER §14.2).
-	thickness := int(viewScaleOf(b).Px(2))
-	for inset := 0; inset < thickness; inset++ {
-		c.UIFrameRect(int(l)+inset, int(t)+inset, int(r-l)-2*inset, int(btm-t)-2*inset, col)
+	var def *content.UnitDef
+	if b.cat != nil {
+		def, _ = b.cat.Unit(b.battleState().Input.BuildDef)
 	}
+	b.drawFacingArrow(c, l, t, r, btm, b.communityPlacementFacing(def), col)
+}
+
+// drawFacingArrow marks the site's turn: a short thick arrow laid flat inside
+// the footprint, running from the centre out to the leading edge of the turn
+// the building will be created with. The drawlist has no polygon primitive, so
+// the arrow is a shaft block plus a three-step tip, all axis-aligned — which is
+// what the projected footprint is anyway, since the camera keeps its yaw.
+func (b *battleSession) drawFacingArrow(c *client.Client, l, t, r, btm int32, facing units.StructureFacing, col uint8) {
+	for _, blk := range placementArrowBlocks(l, t, r, btm, facing) {
+		c.UIFillRect(int(blk.X), int(blk.Y), int(blk.W), int(blk.H), col)
+	}
+}
+
+// arrowBlock is one axis-aligned rectangle of the facing arrow, in viewport
+// pixels, ready for UIFillRect.
+type arrowBlock struct{ X, Y, W, H int32 }
+
+// placementArrowBlocks lays out the facing arrow inside a footprint rectangle
+// already projected to viewport pixels. Sizes follow the footprint's short side
+// rather than the view scale, so the arrow keeps its proportion from a 2x2
+// solar panel to a 6x6 factory and at every zoom. Every block stays inside the
+// rectangle, so the arrow never spills past the footprint the site check
+// validated.
+//
+// South is the zero facing and the default for every product that cannot be
+// turned; it points down, east right, north up and west left.
+func placementArrowBlocks(l, t, r, btm int32, facing units.StructureFacing) []arrowBlock {
+	w := r - l
+	h := btm - t
+	short := w
+	if h < w {
+		short = h
+	}
+	// Below a few pixels a filled arrow reads as noise; the validity colour on
+	// the cursor already carries the answer at that size.
+	if short < 6 {
+		return nil
+	}
+	length := short * 30 / 100
+	thick := short * 13 / 100
+	var dx, dy int32
+	switch facing {
+	case units.FacingEast:
+		dx = 1
+	case units.FacingNorth:
+		dy = -1
+	case units.FacingWest:
+		dx = -1
+	default:
+		dy = 1
+	}
+	const margin int32 = 2
+	// Never run past the far edge: on a tall 2x4 site an east-facing arrow
+	// would otherwise reach out of the footprint on the short axis.
+	span := h
+	if dx != 0 {
+		span = w
+	}
+	if length > span/2-margin {
+		length = span/2 - margin
+	}
+	if length < 4 {
+		return nil
+	}
+	if thick < 2 {
+		thick = 2
+	}
+	if thick > length/2 {
+		thick = length / 2
+	}
+	if thick < 1 {
+		thick = 1
+	}
+	cx := l + w/2
+	cy := t + h/2
+	tipX, tipY := cx, cy
+	if dx == 0 {
+		tipY = cy + dy*(h/2-margin)
+	} else {
+		tipX = cx + dx*(w/2-margin)
+	}
+	blocks := make([]arrowBlock, 0, 4)
+	// add places one block whose centre lies `back` pixels behind the tip and
+	// whose extent along the arrow is `size`, across it `across`.
+	add := func(back, size, across int32) {
+		if size < 1 || across < 1 {
+			return
+		}
+		bx := tipX - dx*back
+		by := tipY - dy*back
+		if dx == 0 {
+			blocks = append(blocks, arrowBlock{X: bx - across/2, Y: by - size/2, W: across, H: size})
+			return
+		}
+		blocks = append(blocks, arrowBlock{X: bx - size/2, Y: by - across/2, W: size, H: across})
+	}
+	tipLen := length * 45 / 100
+	shaftLen := length - tipLen
+	add(tipLen+shaftLen/2, shaftLen, thick)
+	// The tip widens away from the point: 0.6x the shaft width at the very
+	// front, then 1.1x and 1.6x where it meets the shaft. The last segment
+	// takes the division remainder so the tip butts against the shaft with no
+	// one-pixel seam.
+	seg := tipLen / 3
+	if seg < 1 {
+		seg = 1
+	}
+	var back int32
+	for i := int32(0); i < 3; i++ {
+		size := seg
+		if i == 2 {
+			size = tipLen - 2*seg
+		}
+		add(back+size/2, size, thick*(6+5*i)/10)
+		back += size
+	}
+	return blocks
 }
 
 // communityGhostColor is the ghost colour under construction kickout

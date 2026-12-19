@@ -15,9 +15,8 @@ func resetScriptCaches() {
 }
 
 // TestParseDrainSetting pins the NANOLATHE_COB_PARALLEL contract: unset takes
-// retail's one worker, "auto" follows the machine, an explicit count is pinned
-// but never widened past GOMAXPROCS, and the retail one-worker pin stays
-// explicit.
+// the machine's width, "auto" does the same, an explicit count is pinned but
+// never widened past GOMAXPROCS, and pinning retail's one worker is explicit.
 func TestParseDrainSetting(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -26,9 +25,9 @@ func TestParseDrainSetting(t *testing.T) {
 		want         int
 		wantExplicit bool
 	}{
-		{"unset pins retail", "", 16, 1, false},
-		{"unset two cores", "", 2, 1, false},
-		{"unset thirty-two cores", "", 32, 1, false},
+		{"unset follows the machine", "", 16, 16, false},
+		{"unset two cores", "", 2, 2, false},
+		{"unset thirty-two cores", "", 32, 32, false},
 		{"zero pins retail", "0", 16, 1, true},
 		{"off pins retail", "off", 8, 1, true},
 		{"false pins retail", "false", 8, 1, true},
@@ -37,8 +36,8 @@ func TestParseDrainSetting(t *testing.T) {
 		{"sixteen capped to eight cores", "16", 8, 8, true},
 		{"count above machine capped", "64", 12, 12, true},
 		{"auto follows machine", "auto", 12, 12, true},
-		{"blank falls back to retail", "  ", 4, 1, false},
-		{"unrecognised falls back to retail", "wide", 4, 1, false},
+		{"blank falls back to the machine", "  ", 4, 4, false},
+		{"unrecognised falls back to the machine", "wide", 4, 4, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
