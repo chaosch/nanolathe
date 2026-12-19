@@ -25,6 +25,21 @@ var scriptDrainSettingOnce sync.Once
 var scriptDrainWorkersCached int
 var scriptDrainExplicitCached bool
 
+// scriptDeterministicOnPlayback reports whether a playback pins the script
+// drain to the reproducing mode. It always does. NANOLATHE_SCRIPT_DETERMINISTIC
+// exists for one diagnosis: a recording made by a host that ran without the pin
+// cannot be checked against a playback that runs with it, so this lets the
+// playback take the recording host's shape and settle whether that shape is
+// what the recording actually hashed.
+func scriptDeterministicOnPlayback() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("NANOLATHE_SCRIPT_DETERMINISTIC"))) {
+	case "0", "false", "off", "no":
+		fmt.Fprintf(os.Stderr, "nanolathe: sim: playback script drain is NOT deterministic (NANOLATHE_SCRIPT_DETERMINISTIC)\n")
+		return false
+	}
+	return true
+}
+
 func scriptDrainSetting() (workers int, explicit bool) {
 	scriptDrainSettingOnce.Do(func() {
 		raw := strings.TrimSpace(os.Getenv("NANOLATHE_COB_PARALLEL"))
@@ -368,21 +383,23 @@ func (p *drainPool) drainGrains(vms []*cob.VM, stats bool) (busy int64) {
 // worker is released and joined once per block, so the call returns only when
 // the whole block has drained and the slot sweep keeps its per-block order:
 // weapon steps, then their drains, then the acts that read them.
-func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int) {
+func (s *Session) drainScriptsParallel(vms []*cob.VM, workers int, freeze bool) {
 	if s == nil || len(vms) == 0 {
 		return
 	}
-	// A block that must reproduce another run freezes every other unit's
+	// A block that shares units across workers freezes every other unit's
 	// position before it starts, so ports 9/10/11 answer from the tick's
 	// starting state instead of from however far a neighbouring unit's script
 	// happens to have run. The recording host and its playback then read the
 	// same world whatever width each of them chose.
-	if s.scriptDeterministic {
+	if freeze {
 		s.beginScriptView()
 		defer s.endScriptView()
-		// The probe runs after the block joins and before the picture drops, so
-		// two widths of one replay can be compared tick by tick.
-		defer s.dumpScriptProbe()
+		if s.scriptDeterministic {
+			// The probe runs after the block joins and before the picture
+			// drops, so two widths of one replay can be compared tick by tick.
+			defer s.dumpScriptProbe()
+		}
 	}
 	if workers < 1 {
 		workers = 1

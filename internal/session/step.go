@@ -469,7 +469,15 @@ func (s *Session) stepUnitPhase(tick uint32) {
 	// The script drain runs on its own worker phase when more than one worker
 	// is admitted; one worker keeps retail's per-unit interleaving.
 	drainSetting, drainExplicit := scriptDrainSetting()
-	drainDeterministic := s.scriptDeterministic || s.OnlineCommandContext()
+	// A drain admitted on more than one worker has to reproduce itself across
+	// runs and widths: its blocks advance units in slot order, so a script
+	// that reads a neighbour sees whatever an earlier block already applied
+	// unless the tick-start picture is frozen. Pinning that only in a playback
+	// is what made a recording and its own verification compute different
+	// ticks from the same input: the recording ran the unfrozen path because
+	// nothing but a playback ever set the mode.
+	multiWorker := drainWorkersFor(drainSetting, drainExplicit, false) > 1
+	drainDeterministic := s.scriptDeterministic || s.OnlineCommandContext() || multiWorker
 	drainWorkers := drainWorkersFor(drainSetting, drainExplicit, drainDeterministic)
 	// A lockstep battle keeps retail's single drain worker until the derived
 	// stream has proven itself across a full match: a divergence there ends the
@@ -783,7 +791,7 @@ func (s *Session) stepUnitPhase(tick uint32) {
 				for _, v := range slots[lo:hi] {
 					sweep(v, 0, &vms)
 				}
-				s.drainScriptsParallel(vms, drainWorkers)
+				s.drainScriptsParallel(vms, drainWorkers, drainDeterministic)
 				// The host timer labels the segment that ENDS at a boundary, so
 				// the marker follows the drain to give its wall time its own band.
 				s.markSubPhase("phase2-units/scripts", tick)
