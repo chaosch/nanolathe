@@ -29,10 +29,14 @@ type hudPanelPlacement struct {
 	pos      image.Point
 	placed   bool
 	restored bool // the saved corner has been consulted once
-	drag     bool
-	moved    bool
-	start    image.Point
-	grab     image.Point
+	// anchorRight stores the right edge as pos.X instead of the left one, so a
+	// right-aligned block grows towards the map when its text gets longer
+	// instead of towards the screen edge.
+	anchorRight bool
+	drag        bool
+	moved       bool
+	start       image.Point
+	grab        image.Point
 }
 
 // hudPanelDragThreshold is how far a grip travels before it counts as a drag,
@@ -52,6 +56,9 @@ func hudPanelClamp(p image.Point, size image.Point, bounds image.Rectangle) imag
 func hudPanelCorner(p hudPanelPlacement, def, size image.Point, bounds image.Rectangle) image.Point {
 	if !p.placed {
 		return hudPanelClamp(def, size, bounds)
+	}
+	if p.anchorRight {
+		return hudPanelClamp(image.Pt(p.pos.X-size.X, p.pos.Y), size, bounds)
 	}
 	return hudPanelClamp(p.pos, size, bounds)
 }
@@ -95,6 +102,9 @@ func gripHUDPanel(p *hudPanelPlacement, mouse *input.MouseState, at, size image.
 		return true, false, false
 	}
 	p.pos = hudPanelClamp(at.Sub(p.grab), size, bounds)
+	if p.anchorRight {
+		p.pos.X += size.X
+	}
 	p.placed, p.moved = true, true
 	return true, false, false
 }

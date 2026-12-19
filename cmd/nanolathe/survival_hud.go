@@ -65,6 +65,9 @@ func (h *retailBattleHUD) drawSurvivalStatus(c *client.Client, b *battleSession,
 		return
 	}
 	prefs := b.hostPreferences()
+	// The block is right-aligned: its corner is its right edge, so a wave or a
+	// score that gains a digit widens it to the left and leaves the edge put.
+	b.survivalPanel.anchorRight = true
 	restoreHUDPanel(&b.survivalPanel, prefs.SurvivalPanelX, prefs.SurvivalPanelY, prefs.SurvivalPanelPlaced != 0)
 	color := h.guiColor(15)
 	if cur.Survival.Phase == frame.SurvivalWarning {

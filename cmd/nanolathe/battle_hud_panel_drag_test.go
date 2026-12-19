@@ -113,3 +113,34 @@ func TestAlliedPanelClickTogglesAndDragMoves(t *testing.T) {
 		})
 	}
 }
+
+// The Survival block is right-aligned, so a dragged corner stores its right
+// edge and a line that gains a digit widens the panel to the left: the edge
+// the operator parked stays where it was put.
+func TestSurvivalPanelKeepsItsRightEdgeWhenTheTextGrows(t *testing.T) {
+	surface := image.Rect(0, 0, 1280, 720)
+	b := &battleSession{}
+	b.survivalPanelRect = image.Rect(500, 30, 600, 70)
+	mouse := &input.MouseState{}
+	b.survivalPanel.anchorRight = true
+	mouse.SetPosition(510, 36)
+	mouse.SetButton(input.MouseButtonLeft, true)
+	if !b.serviceSurvivalPanelPointer(mouse, 510, 36) {
+		t.Fatal("the press was not taken")
+	}
+	mouse.SetPosition(300, 200)
+	b.serviceSurvivalPanelPointer(mouse, 300, 200)
+	mouse.SetButton(input.MouseButtonLeft, false)
+	b.serviceSurvivalPanelPointer(mouse, 300, 200)
+	if got, want := b.survivalPanel.pos, image.Pt(390, 194); got != want {
+		t.Fatalf("stored corner %v, want the right edge %v", got, want)
+	}
+	narrow := hudPanelCorner(b.survivalPanel, image.Pt(surface.Max.X-104, 34), image.Pt(100, 40), surface)
+	wide := hudPanelCorner(b.survivalPanel, image.Pt(surface.Max.X-104, 34), image.Pt(140, 40), surface)
+	if narrow.X+100 != wide.X+140 {
+		t.Fatalf("right edges %d and %d, want the same edge", narrow.X+100, wide.X+140)
+	}
+	if wide.X != narrow.X-40 {
+		t.Fatalf("wider panel starts at %d, want %d: it must grow to the left", wide.X, narrow.X-40)
+	}
+}

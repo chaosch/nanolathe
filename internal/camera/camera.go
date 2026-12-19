@@ -380,8 +380,22 @@ func (c *Camera) Clamp() {
 		c.zoomView = view
 		return
 	}
-	c.X = clampAxis(c.X, c.MapW, spanW, leadX)
-	c.Z = clampAxis(c.Z, c.MapH, spanH, leadZ)
+	c.X = clampOriginForFit(c.X, c.MapW, spanW, leadX)
+	c.Z = clampOriginForFit(c.Z, c.MapH, spanH, leadZ)
+}
+
+// clampOriginForFit is clampAxis for a camera that has to be drawn on this
+// frame. A viewport wider than the map leaves clampAxis's interval inverted,
+// and clamping an origin into an inverted interval hands back a different end
+// of it on alternate frames — the origin oscillates and the picture shakes.
+// That domain is the one [07 §10] leaves open; here it resolves to the centred
+// origin the continuous view already uses (clampPresentationAxis), so the map
+// sits still in the middle. Every reachable interval is clampAxis's own.
+func clampOriginForFit(origin, mapSize, viewportSpan, leading int32) int32 {
+	if mapSize-viewportSpan-leading < -leading {
+		return (mapSize-viewportSpan)/2 - leading
+	}
+	return clampAxis(origin, mapSize, viewportSpan, leading)
 }
 
 // Drag pans by a screen-pixel delta via middle-drag, converted to world pixels
