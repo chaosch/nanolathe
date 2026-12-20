@@ -440,6 +440,51 @@ func (b *battleSession) commitSelection(handles []pool.Handle, additive bool) {
 	})
 }
 
+// selectSensorGroup commits the Ctrl+R sensor select and remembers the
+// membership it publishes. The range overlay keeps drawing every member's rings
+// only while the committed selection still equals that membership, so any later
+// pick, box, category or group recall retires the provenance without a hook on
+// each entrance (user rule: a single unit's rings always, a multi-unit
+// selection's only through Ctrl+R).
+func (b *battleSession) selectSensorGroup(handles []pool.Handle, additive bool) {
+	// commitSelection performs the additive union itself; mirror it here so the
+	// remembered membership is the one that will be published.
+	if additive {
+		if f, ok := b.currentSnapshot(); ok {
+			merged := make([]pool.Handle, 0, len(handles)+len(f.Selection.Handles))
+			merged = append(merged, f.Selection.Handles...)
+			for _, h := range handles {
+				if !containsHandle(merged, h) {
+					merged = append(merged, h)
+				}
+			}
+			handles = merged
+		}
+	}
+	b.commitSelection(handles, false)
+	b.sensorSelect = make(map[pool.Handle]struct{}, len(handles))
+	for _, h := range handles {
+		b.sensorSelect[h] = struct{}{}
+	}
+}
+
+// sensorSelectionHolds reports whether the committed selection is still the
+// membership the sensor select published.
+func (b *battleSession) sensorSelectionHolds(f *frame.Frame) bool {
+	if b == nil || f == nil || len(b.sensorSelect) == 0 {
+		return false
+	}
+	if len(f.Selection.Handles) != len(b.sensorSelect) {
+		return false
+	}
+	for _, h := range f.Selection.Handles {
+		if _, ok := b.sensorSelect[h]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // categoryMask resolves an authored category token against the compiled
 // registry. Membership is catalog data; no hand-written unit list exists here
 // [02 §5][R-P0-03].

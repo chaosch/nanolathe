@@ -567,3 +567,38 @@ func TestPresentationHotkeysPreservePartialFingerprint(t *testing.T) {
 	}
 	_ = units.ClassifierEligibleStatus
 }
+
+// TestSensorSelectProvenanceFollowsTheSelection locks the user rule that only
+// the Ctrl+R sensor select keeps drawing every member's range rings: the
+// provenance is the membership that select published, so any other selection
+// retires it without a hook on each entrance.
+func TestSensorSelectProvenanceFollowsTheSelection(t *testing.T) {
+	cat := hotkeyCatalog(t)
+	b := newTestBattle(cat, testWorldON05(40, 40))
+	b.sess.LocalOwner = 0
+	one := placeUnit(b, "armcons", numeric.Fixed(200*65536), numeric.Fixed(120*65536))
+	two := placeUnit(b, "armsolar", numeric.Fixed(320*65536), numeric.Fixed(220*65536))
+	// Publish the two units first: the selection command names live handles.
+	applyPendingBattleCommands(b)
+
+	b.selectSensorGroup([]pool.Handle{one.Handle, two.Handle}, false)
+	applyPendingBattleCommands(b)
+	f, ok := b.currentSnapshot()
+	if !ok {
+		t.Fatalf("no published frame")
+	}
+	if !b.sensorSelectionHolds(f) {
+		t.Fatalf("the sensor select's own membership did not hold: %v", f.Selection.Handles)
+	}
+
+	// A plain selection publishes a different membership and retires it.
+	b.commitSelection([]pool.Handle{one.Handle}, false)
+	applyPendingBattleCommands(b)
+	f, ok = b.currentSnapshot()
+	if !ok {
+		t.Fatalf("no published frame after the plain selection")
+	}
+	if b.sensorSelectionHolds(f) {
+		t.Fatalf("a plain selection kept the sensor provenance")
+	}
+}

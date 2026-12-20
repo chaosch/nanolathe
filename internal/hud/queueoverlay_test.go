@@ -42,12 +42,10 @@ func TestStationaryWeaponRanges(t *testing.T) {
 		return got
 	}
 	want := []string{"weapon1 range", "weapon3 range"}
-	for _, source := range []string{"selected", "hovered", "tracked", "page"} {
+	for _, source := range []string{"hovered", "tracked", "page"} {
 		f.Selection.Handles = nil
 		opt.HoveredUnit, opt.TrackedUnit, opt.PageUnit = 0, 0, 0
 		switch source {
-		case "selected":
-			f.Selection.Handles = []pool.Handle{1, 2, 3}
 		case "hovered":
 			opt.HoveredUnit = 1
 		case "tracked":
@@ -65,7 +63,27 @@ func TestStationaryWeaponRanges(t *testing.T) {
 			}
 		}
 	}
+	// A multi-unit selection draws no member's ranges unless it came from the
+	// sensor select: the count is units, not rings (user rule). Three handles
+	// with one local sensor platform in range still publish nothing.
 	f.OrderQueues = nil
+	opt.HoveredUnit, opt.TrackedUnit, opt.PageUnit = 0, 0, 0
+	f.Selection.Handles = []pool.Handle{1, 2, 3}
+	if got := labels(); len(got) != 0 {
+		t.Fatalf("multi-selection without provenance: %q, want none", got)
+	}
+	// The same selection through Ctrl+R keeps every member's rings.
+	opt.SensorSelect = true
+	if got := labels(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sensor select: %q, want one label per enabled weapon %q", got, want)
+	}
+	opt.SensorSelect = false
+	// One unit selected is not a multi-selection: it keeps its rings.
+	f.Selection.Handles = []pool.Handle{1}
+	if got := labels(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("single selection: %q, want one label per enabled weapon %q", got, want)
+	}
+	f.Selection.Handles = nil
 	opt.PageUnit = 0
 	if got := labels(); len(got) != 0 {
 		t.Fatalf("unprivileged tower: %q", got)

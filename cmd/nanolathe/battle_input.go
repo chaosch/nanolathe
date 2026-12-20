@@ -819,7 +819,7 @@ func (b *battleSession) dispatchCtrlLetters(kbd *input.KeyboardState) {
 		// The replacement still runs: without Shift it deselects the previous
 		// selection, while Shift preserves it [07 R-CAM-01 §2].
 		mask, _ := b.categoryMask("CTRL_" + string(letter.name))
-		b.commitSelection(b.ownSelectableHandles(func(v frame.UnitView) bool {
+		handles := b.ownSelectableHandles(func(v frame.UnitView) bool {
 			if !b.inCategory(v, mask) {
 				return false
 			}
@@ -831,7 +831,14 @@ func (b *battleSession) dispatchCtrlLetters(kbd *input.KeyboardState) {
 			// platforms stay [07 R-CAM-01 §2]. Every other letter keeps the
 			// plain membership.
 			return letter.name != 'R' || b.sensorEmitter(v)
-		}), shift)
+		})
+		if letter.name == 'R' {
+			// The sensor select is the one multi-unit selection whose members
+			// keep drawing their range rings (user rule).
+			b.selectSensorGroup(handles, shift)
+		} else {
+			b.commitSelection(handles, shift)
+		}
 		if letter.name == 'C' {
 			b.followCommander()
 		}

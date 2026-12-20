@@ -161,6 +161,11 @@ type QueueOverlayOptions struct {
 	// ShowRanges selects the labelled range branch and the extra attack-icon
 	// rings. It does not bypass Shift or the descriptor's range/icon bits.
 	ShowRanges bool
+	// SensorSelect marks a selection that came from the Ctrl+R sensor select.
+	// A multi-unit selection without it draws no unit ranges at all, while the
+	// pointer's own unit keeps its rings: the count that matters is units, not
+	// rings, so one unit may still draw several (user rule).
+	SensorSelect bool
 	// StationaryWeaponRanges lets Modern presentation show a privileged
 	// structure's weapons independently of its orders (GPU design §20).
 	// Shift and ShowRanges still gate it; the retail walker remains the default.
@@ -237,6 +242,21 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 	}
 
 	var out []QueuePrimitive
+	// A multi-unit selection draws its members' ranges only through the sensor
+	// select. Every other multi-selection draws the pointer's own unit alone, so
+	// a fleet cannot fill the view with rings; a single-unit selection and the
+	// privileged single units keep theirs (user rule). The count is units, never
+	// rings: one unit may legitimately draw several.
+	suppressUnits := len(f.Selection.Handles) > 1 && !opt.SensorSelect
+	keepsRanges := func(h pool.Handle) bool {
+		if h == 0 {
+			return false
+		}
+		if h == opt.HoveredUnit || h == opt.TrackedUnit || h == page {
+			return true
+		}
+		return false
+	}
 	if opt.Range != nil {
 		// Every selected unit's own sensor radii, and the hovered unit's, drawn
 		// whatever state the unit is in. A unit reached alone — a radar structure
@@ -255,6 +275,9 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				continue
 			}
 			if !selected[u.Slot] && u.Slot != opt.HoveredUnit {
+				continue
+			}
+			if suppressUnits && !keepsRanges(u.Slot) {
 				continue
 			}
 			set, ok := opt.Range(u)
@@ -278,6 +301,9 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				eligible = eligible || h != 0 && h == u.Slot
 			}
 			if !eligible {
+				continue
+			}
+			if suppressUnits && !keepsRanges(u.Slot) {
 				continue
 			}
 			set, ok := opt.Range(u)
@@ -362,7 +388,7 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 				iconHandled = true
 				centerWorld := anchor
 				center := point
-				if opt.ShowRanges && (icon == 1 || icon == 2) {
+				if opt.ShowRanges && (icon == 1 || icon == 2) && (!suppressUnits || keepsRanges(q.Unit)) {
 					if set, ok := resolveRanges(); ok {
 						base := QueuePrimitive{Unit: q.Unit, Index: order.Index, OrderKind: order.Kind, Mask: orderMask, Selected: isSelected, Center: center}
 						out = appendAttackRanges(out, base, centerWorld, set, opt)
@@ -410,7 +436,7 @@ func QueueOverlay(f *frame.Frame, opt QueueOverlayOptions) []QueuePrimitive {
 			if orderMask&QueueIconMask != 0 {
 				emitIcon()
 			}
-			if orderMask&QueueRangeMask != 0 && !rangeDrawn {
+			if orderMask&QueueRangeMask != 0 && !rangeDrawn && (!suppressUnits || keepsRanges(q.Unit)) {
 				// The one-shot latch belongs to the per-unit descriptor walk: the
 				// first range-bit node consumes it even when the integration has no
 				// range data, and later nodes never run the helper [R-P0-11 §3].

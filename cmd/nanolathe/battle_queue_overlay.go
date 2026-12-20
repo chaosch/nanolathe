@@ -128,6 +128,7 @@ func drawQueueOverlay(c *client.Client, b *battleSession, f *frame.Frame, tick u
 		HoveredUnit:            hovered,
 		Project:                project,
 		ShowRanges:             b.rangesShown(),
+		SensorSelect:           b.sensorSelectionHolds(f),
 		StationaryWeaponRanges: c.Enhanced() && b.battleState().Input.ShiftHeld,
 		Range:                  b.snapshotRanges,
 		GroundHeight:           c.GroundHeightAt,

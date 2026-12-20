@@ -66,6 +66,12 @@ type battleSession struct {
 	// (battle_ink.go).
 	ink       battleInk
 	developer battleDeveloperState
+	// sensorSelect is the membership the Ctrl+R sensor select produced. The
+	// range overlay draws every member's rings only while the committed
+	// selection still equals it, so any other selection change retires the
+	// provenance without a hook on each entrance (user rule: one unit's rings
+	// always, a multi-unit selection's only through Ctrl+R).
+	sensorSelect map[pool.Handle]struct{}
 	// Host diagnostic request/result state; synchronous writes serialize captures.
 	debugCaptureBusy  bool
 	debugCaptureBase  string // empty uses the user's Desktop
