@@ -80,6 +80,31 @@ func builderOptionsPage(window *gui.Window) error {
 			y += pitch
 		}
 	}
+	// Transport gets its own caption instead of sitting with the stance rows.
+	// Guarding and patrolling are a builder's working habits; carrying freight
+	// is not, and a carrier listed under "Patrol work" read as though it were
+	// one. The route switch is the parent -- the route layer is this build's
+	// own addition, so a player who wants stock hand-issued transport can turn
+	// it off -- and the direct leg is its sub-choice, disabled while routes are
+	// off.
+	caption := label
+	caption.Name, caption.SourceName, caption.Text = "Transport", "Transport", "Transport"
+	caption.Rect.Y = y
+	kept = append(kept, caption)
+	y += caption.Rect.H
+	for _, row := range []struct {
+		name, text string
+		stages     uint8
+	}{
+		{"NROUTES", "Transport routes: Off|Transport routes: On", 2},
+		{"NTRANSPORT", "Fast load/unload: Off|Fast load/unload: On", 2},
+	} {
+		control := button
+		control.Name, control.SourceName, control.Text, control.Stages = row.name, row.name, row.text, row.stages
+		control.Rect.Y = y
+		kept = append(kept, control)
+		y += pitch
+	}
 	for _, row := range []struct {
 		name, text string
 		stages     uint8
@@ -114,6 +139,8 @@ func (g *gameShell) syncBuilderOptions() {
 	optionsPanel.SetStageAt(optionsPanel.Index("NHUNDRED"), g.presentation.FactoryHundredBatch)
 	optionsPanel.SetStageAt(optionsPanel.Index("NSWITCHALT"), boolInt(g.switchAlt))
 	optionsPanel.SetStageAt(optionsPanel.Index("NOVERVIEW"), boolInt(g.presentation.Overview == settings.OverviewMegamap))
+	optionsPanel.SetStageAt(optionsPanel.Index("NROUTES"), boolInt(g.transport.Routes()))
+	optionsPanel.SetStageAt(optionsPanel.Index("NTRANSPORT"), boolInt(g.transport.Direct()))
 	for group, names := range builderOptionNames {
 		values := g.builderOptions.Guard
 		if group == 1 {
@@ -129,6 +156,12 @@ func (g *gameShell) syncBuilderOptions() {
 func (g *gameShell) builderOptionUnavailable(name string) string {
 	if name == "NOVERVIEW" {
 		return configurationUnavailable("tab", g.configurationMode(), g.presentation)
+	}
+	// The direct leg only exists on a route, so it is disabled while the route
+	// switch is off. Kept visible and greyed rather than hidden: the hierarchy
+	// is the point.
+	if name == "NTRANSPORT" && g != nil && !g.transport.Routes() {
+		return "Enable Transport routes first."
 	}
 	for group, names := range builderOptionNames {
 		for _, candidate := range names {
@@ -157,10 +190,31 @@ func (g *gameShell) syncBuilderAvailability() {
 		}
 	}
 	syncConfigurationOption(optionsPanel, "NOVERVIEW", g.builderOptionUnavailable("NOVERVIEW"), "Choose whether Tab opens Options or the mode's overview.")
+	syncConfigurationOption(optionsPanel, "NROUTES", g.builderOptionUnavailable("NROUTES"), "Off: hand-issued only|On: L/U routes")
+	syncConfigurationOption(optionsPanel, "NTRANSPORT", g.builderOptionUnavailable("NTRANSPORT"), "Off: retail arm|On: direct link")
 }
 
 func (g *gameShell) activateBuilderOption(name string) bool {
 	if g.builderOptionUnavailable(name) != "" {
+		g.syncBuilderOptions()
+		return true
+	}
+	if name == "NROUTES" {
+		options := g.transport
+		// A command-side feature: the switch acts at once and has no
+		// battle-entry gate.
+		options.NoRoutes = g.retailOptionsStage(name, 2, boolInt(g.transport.Routes())) == 0
+		g.setTransportOptions(options)
+		g.syncBuilderOptions()
+		return true
+	}
+	if name == "NTRANSPORT" {
+		options := g.transport
+		options.Mode = settings.TransportDirect
+		if g.retailOptionsStage(name, 2, boolInt(g.transport.Direct())) == 0 {
+			options.Mode = settings.TransportRetail
+		}
+		g.setTransportOptions(options)
 		g.syncBuilderOptions()
 		return true
 	}

@@ -1856,6 +1856,13 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
 		if q == nil {
 			continue
 		}
+		// A hand-issued order takes this carrier off its transport route. The
+		// loop's record sits at the head and re-installs a goal every pass, so
+		// anything pushed behind it never runs: the hull would ignore the
+		// player's move and drive back to its load box. The transport gestures
+		// themselves (Transport_Loop and the rectangles it is drawn from) never
+		// reach this arm, so drawing a route never cancels one.
+		orders.CancelTransportLoop(u)
 		trackedMove := c.Order.TrackQueuedMove && c.Order.Queued && targetHandle == 0 && isHumanMoveOrder(id)
 		if c.Order.Queued {
 			// The producer's first act, once per acting unit: a queued
@@ -1914,6 +1921,10 @@ func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutc
 			continue
 		}
 		queued := c.Order.Queued
+		// Same rule as the single-target arm: a player order ends the route on
+		// this carrier. Transport_Loop folded away above, so nothing here is
+		// the route's own gesture.
+		orders.CancelTransportLoop(u)
 		for i, goal := range c.Order.Targets {
 			var target *units.Unit
 			if goal.Target != 0 {
@@ -1964,7 +1975,14 @@ func (s *Session) applyBoundTransportLoop(b *boundCommand, tick uint32) CommandO
 	queued := c.Order.Queued
 	for _, h := range handles {
 		u := s.humanUnit(h)
-		if u == nil || u.Def == nil || !u.Def.CanLoad {
+		if u == nil || u.Def == nil {
+			continue
+		}
+		if !u.Def.CanLoad {
+			// A unit the content does not mark canload can never run the loop:
+			// the record would sit on its queue and the hull would never move.
+			// Say so where the player is looking instead of dropping the order.
+			orders.NotifyStatus(u, orders.StatusCant, "This unit cannot carry cargo")
 			continue
 		}
 		s.bindOrderQueue(u)

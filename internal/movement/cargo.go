@@ -628,8 +628,111 @@ func (s *System) TryUnload(w *units.World, carrierHandle, cargoHandle pool.Handl
 	if !s.ValidateUnloadSite(w, cargoHandle, dropX, dropZ, s.Terrain) {
 		return false, UnableUnloadMessage // verbatim [04 §10.2]
 	}
+	// The release that follows deliberately writes no position: `[04 R-AIR-01
+	// §10]` item 2 keeps the cargo at its hang point and lets its own next mover
+	// tick place it. That is right for an aircraft putting cargo down at the
+	// point it is already hovering over, and wrong for a hull: the hang point is
+	// the deck, the deck is wherever the ship is, and a ship unloads offshore.
+	// Every piece then landed on the hull's own cell -- the first one looked
+	// released because its own mover walked it, the rest stacked on the same
+	// water cell and never moved again. The site this call just validated is
+	// where the piece goes, so put it there: the release then has nothing left
+	// to guess.
 	s.releaseUnloadCargo(w, carrier, cargo)
+	s.placeUnloadedCargo(w, cargo, dropX, dropZ)
 	return true, ""
+}
+
+// TryUnloadLoose is the direct unload: the same release, on a site the caller
+// already chose inside the drop box, with the placement rules reduced to the
+// two things they are there to prevent. A route lays cargo down itself -- there
+// is no arm animation to wait for and no script to ask -- and the full rule set
+// was written for a piece choosing its own landing spot, where slope, waterline
+// and neighbouring footprints all matter. Applied to a beach box it refused
+// every cell, and a hull that had sailed a full crossing with a load aboard set
+// none of it down.
+func (s *System) TryUnloadLoose(w *units.World, carrierHandle, cargoHandle pool.Handle, dropX, dropZ numeric.Fixed) (bool, string) {
+	if s == nil || w == nil {
+		return false, "nil"
+	}
+	carrier := w.Unit(carrierHandle)
+	cargo := w.Unit(cargoHandle)
+	if carrier == nil || cargo == nil {
+		return false, "missing unit"
+	}
+	if len(carrier.Attachment.Cargo) == 0 {
+		return false, "empty"
+	}
+	// The hold is the authority on what it carries. A piece can lose its own
+	// back-link (a script ending a carry, a re-arm, a checkpoint round trip) while
+	// the carrier's list still holds it, and then every later release refused
+	// with "not cargo of carrier" and the hull sailed a full crossing with a
+	// hold it could never empty. If the handle is in the list, restore the link
+	// and let the piece down.
+	if cargo.Attachment.Carrier != carrierHandle {
+		found := false
+		for _, h := range carrier.Attachment.Cargo {
+			if h == cargoHandle {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, "not cargo of carrier"
+		}
+		cargo.Attachment.Carrier = carrierHandle
+	}
+	// Only a point off the terrain is refused. HeightAt answers -1 for a
+	// coordinate outside the plot (or on the map's last row/column, retail's
+	// sentinel); anything above that is ground the route is entitled to use.
+	// Judging "water" by comparing the interpolated height with sea level was
+	// wrong on a beach: the interpolation dips below the waterline a cell or two
+	// inland, so a box drawn on dry sand read as entirely water and the hull
+	// never released a single piece.
+	if s.Terrain != nil && s.Terrain.HeightAt(dropX, dropZ) < 0 {
+		return false, "off terrain"
+	}
+	s.releaseUnloadCargo(w, carrier, cargo)
+	s.placeUnloadedCargo(w, cargo, dropX, dropZ)
+	return true, ""
+}
+
+// placeUnloadedCargo writes a just-released piece onto its validated site.
+//
+// This is the direct position commit of `[04 R-COLL-01 §4]`, reached through
+// PlaceUnit: it clears the old footprint, writes XYZ, stamps the new one and
+// publishes. The stamp matters as much as the position -- the drop mark list
+// reads each unit's committed X/Z to decide which cells are taken, so a piece
+// that is only re-linked and never placed leaves its site looking free and the
+// next piece lands on top of it.
+func (s *System) placeUnloadedCargo(w *units.World, cargo *units.Unit, x, z numeric.Fixed) {
+	if s == nil || w == nil || cargo == nil || cargo.Def == nil {
+		return
+	}
+	y := cargo.Y
+	if t := s.Terrain; t != nil {
+		if cargo.Def.Floater {
+			// A floater rests on the surface line, not on the bed
+			// [04 R-MOV-01 §5]: the ground correction writes exactly this.
+			y = numeric.Fixed((int64(t.SeaLevel) - int64(cargo.Def.Waterline)) << 16)
+		} else {
+			y = t.HeightAt(x, z)
+			if y < 0 {
+				y = cargo.Y
+			}
+		}
+	}
+	// The leg it was flying is over: a cargo that keeps its velocity walks off
+	// the site the moment it is released, which puts it back on the hull.
+	if st := handleRow(s.Steers, cargo.Handle); st != nil {
+		st.Speed = 0
+		st.PendingHeading = st.Heading
+	}
+	if fl := handleRow(s.Flights, cargo.Handle); fl != nil {
+		fl.VX, fl.VY, fl.VZ = 0, 0, 0
+		fl.Speed = 0
+	}
+	s.PlaceUnit(orders.PlaceRequest{Unit: cargo.Handle, X: x, Y: y, Z: z})
 }
 
 // releaseUnloadCargo follows an accepted unload-site test. The executor's

@@ -1,0 +1,98 @@
+From e41ec2757c9f773674d2cb48f49d395e936b9e86 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Sun, 20 Dec 2026 21:39:09 +0800
+Subject: [PATCH] nlscreen: give the transport card its own Gameplay page
+
+The Controls page is a keyboard table, not a card deck, so the Transport
+card there had nowhere to show. The card moves to a new top-level Gameplay
+page, which is where this build's own switches belong and where later ones
+will follow it. The per-page card focus was a five-slot array and is now
+sized past the page list, so a sixth page cannot index past its end.
+---
+ cmd/nanolathe/nlscreen.go          | 14 +++++++++++---
+ cmd/nanolathe/nlscreen_pages.go    |  8 ++++----
+ internal/i18n/locales/chinese.json |  2 +-
+ 3 files changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/cmd/nanolathe/nlscreen.go b/cmd/nanolathe/nlscreen.go
+index 56c5ac6..0904a72 100644
+--- a/cmd/nanolathe/nlscreen.go
++++ b/cmd/nanolathe/nlscreen.go
+@@ -37,6 +37,11 @@ import (
+ // NANOLATHE button falls back to the Mods & Mutators window.
+ var nlScreenInst *nlScreen
+ 
++// nlPageMax is the largest page count the per-page card focus is sized for.
++// The page list may grow; this stays the upper bound, so a build that stored
++// the array cannot index past its end.
++const nlPageMax = 8
++
+ type nlScreen struct {
+ 	host func() *gameShell
+ 
+@@ -56,8 +61,11 @@ type nlScreen struct {
+ 	preview       *nlPreview
+ 	hits          screenkit.Hits
+ 
+-	page     int
+-	focus    [5]int
++	page int
++	// focus holds one card index per page. It is sized past the page list
++	// rather than to it: a page added after a build that stored the array must
++	// not index past its end, and the whole array is cleared on entry anyway.
++	focus    [nlPageMax]int
+ 	draft    nlDraft
+ 	touched  map[string]bool
+ 	mods     []modlibrary.Mod
+@@ -179,7 +187,7 @@ func (s *nlScreen) show(g *gameShell) {
+ 	s.capture, s.ctlGroup, s.ctlRow, s.ctlScroll = nlCapture{}, 0, 0, 0
+ 	s.compare, s.dialog, s.toast, s.closing = false, "", "", false
+ 	s.page, s.pageT, s.heroT, s.openT = 0, 0, 0, 0
+-	s.focus = [5]int{}
++	s.focus = [nlPageMax]int{}
+ 	// Each opening asks the add-on catalogue again once the card shows; a
+ 	// Get still running is followed (pollAddons).
+ 	s.addonList.fetched, s.addonList.failure = false, ""
+diff --git a/cmd/nanolathe/nlscreen_pages.go b/cmd/nanolathe/nlscreen_pages.go
+index 3d5426b..4af6b3a 100644
+--- a/cmd/nanolathe/nlscreen_pages.go
++++ b/cmd/nanolathe/nlscreen_pages.go
+@@ -188,7 +188,7 @@ func (s *nlScreen) buildPages() []nlPage {
+ 		{key: "graphics", title: "Graphics", cards: s.graphicsCards()},
+ 		{key: "effects", title: "Effects", cards: s.effectCards()},
+ 		{key: "controls", title: "Controls", cards: s.controlCards()},
+-		{key: "transport", title: "Transport", cards: s.transportCards()},
++		{key: "gameplay", title: "Gameplay", cards: s.gameplayCards()},
+ 	}
+ }
+ 
+@@ -1041,13 +1041,13 @@ func (s *nlScreen) groupCard(key, label string, pics []string, scene, text strin
+ 	}
+ }
+ 
+-// transportCards is the Transport page: the route layer's switch and the fast
+-// leg under it, as one card. Routes is the parent -- the route layer is this
++// gameplayCards is the Gameplay page: this build's own additions that a battle
++// reads, as cards. Transport is its first, and the page grows as more arrive. Routes is the parent -- the route layer is this
+ // build's own addition, so hand-issued loading stays available with it off --
+ // and Fast load/unload is only reachable while the routes are on. Both values
+ // are kept whole, so a fast choice made before switching the routes off comes
+ // back unchanged.
+-func (s *nlScreen) transportCards() []nlCard {
++func (s *nlScreen) gameplayCards() []nlCard {
+ 	return []nlCard{
+ 		s.groupCard("transport", "Transport", []string{"armtship", "cortship"}, "naval",
+ 			"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Fast load/unload lifts cargo aboard and sets it down from the route itself, one piece at a time and never on ground that cannot hold it. Retail plays the hull's own pickup and drop animations instead; a carrier whose script has neither is always handled directly.",
+diff --git a/internal/i18n/locales/chinese.json b/internal/i18n/locales/chinese.json
+index da74bd4..ba2c23e 100644
+--- a/internal/i18n/locales/chinese.json
++++ b/internal/i18n/locales/chinese.json
+@@ -622,7 +622,7 @@
+   "Tab: Overview": "Tab键:全图",
+   "Render: Modern": "渲染:现代",
+   "Render: Classic": "渲染:经典",
+-  "Gameplay": "游戏玩法",
++  "Gameplay": "玩法",
+   "FPS: 60": "帧率:60",
+   "FPS: 30": "帧率:30",
+   "FPS: 120": "帧率:120",

@@ -1,0 +1,32 @@
+From 7623a56a0f3e20bd8fa6ac2cfd0d28ad0b132a73 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 11:04:24 +0800
+Subject: [PATCH] nlscreen: let the transport scene frame itself from the canal
+
+Canal Crossing's playable area is smaller than its listed size implies, so
+the authored anchor fell outside it and the film layer refused the scene
+outright. The scene has no anchor now: nlStageTransport measures the canal
+and sets the centre, so no coordinate is guessed from a map's size.
+---
+ cmd/nanolathe/nlscreen_scenes.go | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/nanolathe/nlscreen_scenes.go b/cmd/nanolathe/nlscreen_scenes.go
+index e4e9034..b3feec5 100644
+--- a/cmd/nanolathe/nlscreen_scenes.go
++++ b/cmd/nanolathe/nlscreen_scenes.go
+@@ -77,9 +77,12 @@ var nlPresets = map[string]nlPreset{
+ 	},
+ 	// transport is the route layer's own preview: a load box on the near bank
+ 	// of Canal Crossing's canal, a drop box on the far one, and two hulls
+-	// working the water between them. The scene stages no battle of its own.
++	// working the water between them. The scene stages no battle of its own and
++	// carries no anchor: the framing comes from the canal nlStageTransport
++	// measures, so the scene never asks the film layer to accept a coordinate
++	// guessed from a map's listed size.
+ 	"transport": {
+-		scene:  film.Scene{Kind: "battle", Map: "Canal Crossing", Seed: 7, PreTicks: 90, Anchor: []int32{8192, 8704}},
++		scene:  film.Scene{Kind: "battle", Map: "Canal Crossing", Seed: 7, PreTicks: 90},
+ 		camera: still(0, 0, 1.2),
+ 		loop:   60,
+ 		stage:  nlStageTransport,

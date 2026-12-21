@@ -1,0 +1,194 @@
+From 3a6273f82990395c1f6fc192fb7d3a3480c5cb52 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 17:45:50 +0800
+Subject: [PATCH] transport: spread the berths and stop losing the drop box
+ after one piece
+
+---
+ cmd/nanolathe/nlscreen_scenes.go              |  7 ++-
+ internal/orders/transport_loop.go             | 60 +++++++++++++++----
+ .../orders/transport_loop_sailout_test.go     | 38 +++++++++++-
+ 3 files changed, 90 insertions(+), 15 deletions(-)
+
+diff --git a/cmd/nanolathe/nlscreen_scenes.go b/cmd/nanolathe/nlscreen_scenes.go
+index 5a746ec..1d15e39 100644
+--- a/cmd/nanolathe/nlscreen_scenes.go
++++ b/cmd/nanolathe/nlscreen_scenes.go
+@@ -84,8 +84,11 @@ var nlPresets = map[string]nlPreset{
+ 	"transport": {
+ 		scene:  film.Scene{Kind: "battle", Map: "Canal Crossing", Seed: 7, PreTicks: 90},
+ 		camera: still(0, 0, 0.9),
+-		loop:   60,
+-		stage:  nlStageTransport,
++		// A crossing is a slow demonstration by nature: load on the west bank,
++		// sail, unload piece by piece, come back. A minute cut it off in the
++		// middle of the second run, which read as the loop having stalled.
++		loop:  180,
++		stage: nlStageTransport,
+ 	},
+ 	// glow is laser towers and lightning holding off waves of attackers
+ 	// while constructors build behind them: beams, bolts, flame and the nano
+diff --git a/internal/orders/transport_loop.go b/internal/orders/transport_loop.go
+index 2d95499..2d11260 100644
+--- a/internal/orders/transport_loop.go
++++ b/internal/orders/transport_loop.go
+@@ -1224,11 +1224,28 @@ func transportLoopTopCargo(u *units.Unit, qb *QueueBinding) *units.Unit {
+ }
+ 
+ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
++	return transportLoopStopsStep(rect, qb, cargo, ox, oz, transportLoopStopSpacing)
++}
++
++// transportLoopStopsDense is the fallback lattice at one cell per mark.
++//
++// The spaced lattice exists so pieces do not land shoulder to shoulder, and on
++// a wide bank it is all a drop needs. On a narrow one the spacing plus the
++// margin that every standing unit carries around itself can leave the whole box
++// with no mark, and then a hull that had already put one piece down found
++// nothing for the second and drove home with the rest of the load. One cell per
++// mark is still a set of distinct, ground-fitting, unoccupied cells; the commit
++// keeps the final say, so offering more of them costs nothing.
++func transportLoopStopsDense(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
++	return transportLoopStopsStep(rect, qb, cargo, ox, oz, 1)
++}
++
++func transportLoopStopsStep(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed, spacing int) [][2]numeric.Fixed {
+ 	if rect.W <= 0 || rect.H <= 0 {
+ 		return nil
+ 	}
+ 	const pxPerTile = int32(16)
+-	step := numeric.Fixed(int64(transportLoopStopSpacing*pxPerTile) << 16)
++	step := numeric.Fixed(int64(spacing) * int64(pxPerTile) << 16)
+ 	if step <= 0 {
+ 		return nil
+ 	}
+@@ -1275,14 +1292,14 @@ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.U
+ 	// box corner, the nearest lattice point could sit a whole spacing away from
+ 	// the carrier and the closest free ground beside it was never a candidate
+ 	// at all.
+-	nearX := ox - rect.X
+-	nearZ := oz - rect.Z
+-	if nearX > 0 && step > 0 {
+-		nearX = nearX % step
+-	}
+-	if nearZ > 0 && step > 0 {
+-		nearZ = nearZ % step
+-	}
++	// The lattice is anchored on the box corner, not phased on the hull. A
++	// phase that follows the carrier slides the whole grid every time it nudges,
++	// and on a small box the slide alone could leave a single usable row: one
++	// piece went down and the next load found no mark at all, then ping-ponged
++	// between load and drop for as long as the order lived. Anchored on the
++	// corner the mark set is the same on every pass, so "no mark" means the box
++	// really is full and not that the hull happens to be standing in a bad spot.
++	nearX, nearZ := numeric.Fixed(0), numeric.Fixed(0)
+ 	type stop struct {
+ 		x, z numeric.Fixed
+ 		d    int64
+@@ -1694,7 +1711,10 @@ func transportLoopHullToBox(u *units.Unit, n *Node, rect transportLoopRect, tick
+ 	// each other, which reads as a fight for the berth. Each carrier keeps its
+ 	// own lane along the box's near edge instead.
+ 	if gz >= rect.Z && gz <= rect.Z+rect.H {
+-		lane := numeric.Fixed(int(u.Handle)%3-1) * transportLoopBerthGap
++		// Parity, not `%3`: two hulls are almost always built one after the
++		// other, so their handles are consecutive, and consecutive handles
++		// differ in parity while they can share a residue.
++		lane := numeric.Fixed(int(u.Handle)%2*2-1) * transportLoopBerthGap
+ 		gz += lane
+ 		if gz < rect.Z {
+ 			gz = rect.Z
+@@ -1737,6 +1757,9 @@ func transportLoopDirectApproach(u *units.Unit, n *Node, qb *QueueBinding, drop
+ 				stops = w
+ 			}
+ 		}
++		if len(stops) == 0 {
++			stops = transportLoopStopsDense(drop, qb, cargo, u.X, u.Z)
++		}
+ 		if len(stops) == 0 {
+ 			if tick%30 == 0 {
+ 				workStatus(u, statusCant, transportLoopNoDropCellText)
+@@ -1779,7 +1802,14 @@ func transportLoopDirectApproach(u *units.Unit, n *Node, qb *QueueBinding, drop
+ 	if int(n.RetailSubtypeUnitB) > int(transportLoopStallTicks) {
+ 		return release()
+ 	}
++	// Two hulls sharing a drop box both drove at their own nearest mark, which
++	// on a narrow bank is the same mark: they sat on each other and each waited
++	// for the other to move. The berth ladder is what the box already has for
++	// this — pick the mark by carrier, skipping the ones other carriers hold.
+ 	x, z := stops[0][0], stops[0][1]
++	if bx, bz, ok := transportLoopBerth(u, qb, stops, transportLoopUnloadStart(u, uint32(n.Param2), len(stops))); ok {
++		x, z = bx, bz
++	}
+ 	if x != n.GoalX || z != n.GoalZ || tick-n.Param2 > transportLoopApproachRefresh {
+ 		installTransportGoal(u, n, x, u.Y, z, 0)
+ 		n.GoalX, n.GoalZ = x, z
+@@ -1820,6 +1850,16 @@ func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit
+ 			stops = w
+ 		}
+ 	}
++	if len(stops) == 0 {
++		// Last resort: every single cell of the box that fits and is free. A
++		// box with room for one piece and no lattice mark is exactly how a load
++		// stopped after its first piece.
++		if d := transportLoopStopsDense(drop, qb, cargo, u.X, u.Z); len(d) != 0 {
++			stops = d
++		} else if d := transportLoopStopsDense(transportLoopWideRect(drop), qb, cargo, u.X, u.Z); len(d) != 0 {
++			stops = d
++		}
++	}
+ 	start := transportLoopUnloadStart(u, n.Param2, len(stops))
+ 	tried := 0
+ 	for i := 0; i < len(stops) && tried < 4; i++ {
+diff --git a/internal/orders/transport_loop_sailout_test.go b/internal/orders/transport_loop_sailout_test.go
+index 31f7f30..a106b13 100644
+--- a/internal/orders/transport_loop_sailout_test.go
++++ b/internal/orders/transport_loop_sailout_test.go
+@@ -68,9 +68,13 @@ func TestTransportLoopLoadSailsTheHullToItsBox(t *testing.T) {
+ 		t.Fatal("the load leg never moved the hull")
+ 	}
+ 	first := spy.goals[0]
+-	if first.X != numeric.Fixed(2000<<16) || first.Z != numeric.Fixed(512<<16) {
+-		t.Fatalf("goal (%v,%v), want the box's near edge (%v,%v)", first.X, first.Z,
+-			numeric.Fixed(2000<<16), numeric.Fixed(512<<16))
++	// X is the box's near edge; Z is on the carrier's own berth lane along that
++	// edge, so it only has to fall inside the edge span.
++	if first.X != numeric.Fixed(2000<<16) {
++		t.Fatalf("goal x=%v, want the box's near edge %v", first.X, numeric.Fixed(2000<<16))
++	}
++	if first.Z < numeric.Fixed(384<<16) || first.Z > numeric.Fixed(640<<16) {
++		t.Fatalf("goal z=%v, outside the box edge 384..640", first.Z)
+ 	}
+ 	if first.Owner != carrier.Handle {
+ 		t.Fatalf("goal owner %d, want the carrier %d", first.Owner, carrier.Handle)
+@@ -307,3 +311,31 @@ func TestTransportLoopDoesNotDropWhileCrossing(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// TestTransportLoopDenseStopsFillANarrowBox: the spaced lattice can leave a
++// box with fewer marks than it has room for pieces, which is how a load stopped
++// after its first piece. The dense list must cover the box.
++func TestTransportLoopDenseStopsFillANarrowBox(t *testing.T) {
++	carrier, _, b := directWorld()
++	cargo := &units.Unit{Handle: 2, Def: &content.UnitDef{TransportSize: 1, CanMove: true}}
++	rect := transportLoopRect{
++		X: numeric.Fixed(2000 << 16), Z: numeric.Fixed(512 << 16),
++		W: numeric.Fixed(6 * 16 << 16), H: numeric.Fixed(4 * 16 << 16),
++	}
++	spaced := transportLoopStops(rect, b, cargo, carrier.X, carrier.Z)
++	dense := transportLoopStopsDense(rect, b, cargo, carrier.X, carrier.Z)
++	if len(dense) <= len(spaced) {
++		t.Fatalf("dense marks %d, spaced marks %d: the fallback has to offer more", len(dense), len(spaced))
++	}
++	seen := map[[2]int64]bool{}
++	for _, s := range dense {
++		key := [2]int64{int64(s[0]), int64(s[1])}
++		if seen[key] {
++			t.Fatalf("dense marks repeat %v", s)
++		}
++		seen[key] = true
++		if !transportLoopGroundFits(b, cargo, s[0], s[1]) {
++			t.Fatalf("dense mark %v does not fit the ground", s)
++		}
++	}
++}

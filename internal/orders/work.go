@@ -91,6 +91,11 @@ func workStatus(u *units.Unit, kind uint8, text string) {
 	}
 }
 
+// StatusCant is the `cant` caption class, exported for the session's command
+// arms that have to explain a refusal the player can see instead of dropping
+// the order silently.
+const StatusCant = statusCant
+
 // NotifyStatus is the exported form of workStatus, for the mobile-build row
 // driven from internal/construction and the session's walk boundary [04
 // R-ORD-01 §1].

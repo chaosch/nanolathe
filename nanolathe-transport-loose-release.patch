@@ -1,0 +1,93 @@
+From 09bb9dafe3f6923edc6eae459a2dab52c3fa15bc Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 18:38:56 +0800
+Subject: [PATCH] transport: a direct release refuses only open water
+
+---
+ internal/movement/cargo.go      | 35 +++++++++++++++++++++++++++++++++
+ internal/session/composition.go | 20 +++++++++++++++++--
+ 2 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/internal/movement/cargo.go b/internal/movement/cargo.go
+index 0b2ad85..49f522e 100644
+--- a/internal/movement/cargo.go
++++ b/internal/movement/cargo.go
+@@ -643,6 +643,41 @@ func (s *System) TryUnload(w *units.World, carrierHandle, cargoHandle pool.Handl
+ 	return true, ""
+ }
+ 
++// TryUnloadLoose is the direct unload: the same release, on a site the caller
++// already chose inside the drop box, with the placement rules reduced to the
++// two things they are there to prevent. A route lays cargo down itself -- there
++// is no arm animation to wait for and no script to ask -- and the full rule set
++// was written for a piece choosing its own landing spot, where slope, waterline
++// and neighbouring footprints all matter. Applied to a beach box it refused
++// every cell, and a hull that had sailed a full crossing with a load aboard set
++// none of it down.
++func (s *System) TryUnloadLoose(w *units.World, carrierHandle, cargoHandle pool.Handle, dropX, dropZ numeric.Fixed) (bool, string) {
++	if s == nil || w == nil {
++		return false, "nil"
++	}
++	carrier := w.Unit(carrierHandle)
++	cargo := w.Unit(cargoHandle)
++	if carrier == nil || cargo == nil {
++		return false, "missing unit"
++	}
++	if len(carrier.Attachment.Cargo) == 0 {
++		return false, "empty"
++	}
++	if cargo.Attachment.Carrier != carrierHandle {
++		return false, "not cargo of carrier"
++	}
++	// Open water is the one refusal the route cannot undo: a piece put there
++	// sinks and is gone. Everything else the direct leg settles itself.
++	if s.Terrain != nil {
++		if s.Terrain.HeightAt(dropX, dropZ) < s.Terrain.SeaLevelWorld() {
++			return false, "water"
++		}
++	}
++	s.releaseUnloadCargo(w, carrier, cargo)
++	s.placeUnloadedCargo(w, cargo, dropX, dropZ)
++	return true, ""
++}
++
+ // placeUnloadedCargo writes a just-released piece onto its validated site.
+ //
+ // This is the direct position commit of `[04 R-COLL-01 §4]`, reached through
+diff --git a/internal/session/composition.go b/internal/session/composition.go
+index cd5d5f1..7624b16 100644
+--- a/internal/session/composition.go
++++ b/internal/session/composition.go
+@@ -3301,7 +3301,16 @@ func (c sessionTransportCommit) CanUnload(carrier, cargo pool.Handle, x, z numer
+ 	}
+ 	s.scriptMovMu.Lock()
+ 	defer s.scriptMovMu.Unlock()
+-	return s.Movement.ValidateUnloadSite(s.Units, cargo, x, z, nil)
++	if s.Movement.ValidateUnloadSite(s.Units, cargo, x, z, nil) {
++		return true
++	}
++	// The direct release is looser than the rule set, so asking only the rule set
++	// here would leave the hull offering exactly the cells it then refuses to
++	// use. Match the commit: dry land is enough.
++	if s.Movement.Terrain == nil {
++		return true
++	}
++	return s.Movement.Terrain.HeightAt(x, z) >= s.Movement.Terrain.SeaLevelWorld()
+ }
+ 
+ // DetachCargo releases cargo onto (x, z), refusing a site the terrain
+@@ -3313,6 +3322,13 @@ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z num
+ 	}
+ 	s.scriptMovMu.Lock()
+ 	defer s.scriptMovMu.Unlock()
+-	ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z)
++	if ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z); ok {
++		return true
++	}
++	// Fast load/unload places the cargo from the route itself: there is no arm
++	// to wait for and no script to consult, so a site the full placement rules
++	// refuse is not a reason to keep a full hold at sea. The direct release only
++	// refuses open water.
++	ok, _ := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z)
+ 	return ok
+ }

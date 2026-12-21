@@ -1,0 +1,182 @@
+From f6c0d1e7ca04fe5115341d4e3d10c798c338cf53 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 19:44:17 +0800
+Subject: [PATCH] transport: unload from the top of the handler, so no phase
+ can park a full hold
+
+---
+ internal/orders/transport_loop.go | 118 ++++++++++++++++++------------
+ 1 file changed, 70 insertions(+), 48 deletions(-)
+
+diff --git a/internal/orders/transport_loop.go b/internal/orders/transport_loop.go
+index 8af1de4..e087cae 100644
+--- a/internal/orders/transport_loop.go
++++ b/internal/orders/transport_loop.go
+@@ -1179,6 +1179,12 @@ const transportLoopStopSpacing = 3
+ // expected to take.
+ const transportLoopGatherSlack = numeric.Fixed(8 * 16 << 16)
+ 
++// transportLoopDropSlack is how far from the box a loaded hull may float and
++// still be unloaded. A hull unloads from the waterline and the box is drawn on
++// the bank, so the hull's own width sits between its centre and the rim: four
++// cells measured from the centre was inside the hull itself.
++const transportLoopDropSlack = numeric.Fixed(12 * 16 << 16)
++
+ // transportLoopDropCap is how many pieces one unload pass sets down, and
+ // transportLoopDropTries how many marks it may refuse before giving up on that
+ // piece for this pass.
+@@ -1565,6 +1571,21 @@ func transportLoopDirect(qb *QueueBinding) bool {
+ func transportLoopDirectHandler(u *units.Unit, n *Node, pickup, drop transportLoopRect, q *Queue, tick uint32) Code {
+ 	qb := q.Binding()
+ 	commit := transportLoopDirectCommit(qb)
++	// A loaded hull at the box unloads here, whatever phase says. The release
++	// phase is one way to get there; it must not be the only one, or a record
++	// that entered some other way leaves a full hold standing in the box.
++	if len(u.Attachment.Cargo) != 0 &&
++		(drop.inside(u.X, u.Z) || drop.near(u.X, u.Z, transportLoopDropSlack)) {
++		if transportLoopDropNow(u, n, qb, commit, drop, pickup, tick) {
++			releaseGoal(u, n)
++			n.Param1, n.Param2 = 0, 0
++			n.Param3 = tick
++			n.Phase = transportLoopPhaseDirectSettle
++			n.Deadline = int32(tick + 1)
++			n.DynamicGate |= gateDeadline
++			return 2
++		}
++	}
+ 	switch n.Phase {
+ 	case 0, transportLoopPhaseDirectLoad:
+ 		return transportLoopDirectLoad(u, n, qb, commit, pickup, drop, tick)
+@@ -2012,9 +2033,45 @@ func transportLoopDirectApproach(u *units.Unit, n *Node, qb *QueueBinding, drop
+ // a box full of refusals from spinning, and the retry counter moves the start
+ // point so a box with one bad cell is not stuck on it.
+ func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, drop, pickup transportLoopRect, tick uint32) Code {
+-	// Fast unload sets the whole hold down in one pass. One piece per settle is
+-	// three ticks apiece on an eight-piece load -- most of a minute of a hull
+-	// standing in the box doing half a job.
++	if transportLoopDropNow(u, n, qb, commit, drop, pickup, tick) {
++		releaseGoal(u, n)
++		n.Param1, n.Param2 = 0, 0
++		n.Param3 = tick
++		n.Phase = transportLoopPhaseDirectSettle
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	// Every cell this pass was refused. Drive again rather than parking here:
++	// the list is rebuilt from the ground on the next pass, so a cell freed by a
++	// piece that walked off its own landing comes back on its own.
++	n.Param2++
++	if n.Param2 > transportLoopUnloadRetries {
++		if tick%30 == 0 {
++			workStatus(u, statusCant, transportLoopNoDropCellText)
++		}
++		n.Param1, n.Param2 = 0, 0
++		n.Phase = transportLoopPhaseDirectLoad
++		n.Deadline = int32(tick + transportLoopIdleRescan)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	n.Param1 = 0
++	n.Phase = transportLoopPhaseDirectApproach
++	n.Deadline = int32(tick + 1)
++	n.DynamicGate |= gateDeadline
++	return 2
++}
++
++// transportLoopDropNow sets the whole hold down as far as the box allows and
++// reports whether anything moved. Fast unload is a sweep, not a state machine
++// step: one piece per settle spent three ticks apiece on an eight-piece load,
++// which is most of a minute of a hull standing in the box doing half a job.
++//
++// It is called from the release phase and again from the top of the handler
++// whenever a loaded hull is already at the box, so no phase the record can enter
++// leaves a full hull parked in a drop box setting nothing down.
++func transportLoopDropNow(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, drop, pickup transportLoopRect, tick uint32) bool {
+ 	released := 0
+ 	for ; released < transportLoopDropCap; released++ {
+ 		cargo := transportLoopTopCargo(u, qb)
+@@ -2029,24 +2086,14 @@ func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit
+ 		}
+ 		stops := transportLoopStops(drop, qb, cargo, u.X, u.Z)
+ 		if len(stops) == 0 {
+-			if w := transportLoopStops(transportLoopWideRect(drop), qb, cargo, u.X, u.Z); len(w) != 0 {
+-				stops = w
+-			}
+-		}
+-		if len(stops) == 0 {
+-			// Last resort: every single cell of the box that fits and is free.
+-			if d := transportLoopStopsDense(drop, qb, cargo, u.X, u.Z); len(d) != 0 {
+-				stops = d
+-			} else if d := transportLoopStopsDense(transportLoopWideRect(drop), qb, cargo, u.X, u.Z); len(d) != 0 {
+-				stops = d
+-			}
++			stops = transportLoopStopsDense(drop, qb, cargo, u.X, u.Z)
+ 		}
+ 		placed := false
++		tried := 0
+ 		// Preferred marks first, then everything else. The commit's own opinion is
+ 		// a preference, never a veto: skipping a mark it dislikes without ever
+ 		// asking it to unload there is how a hull stood in a full drop box and did
+ 		// nothing at all, with no refusal recorded anywhere.
+-		tried := 0
+ 		for pass := 0; pass < 2 && !placed; pass++ {
+ 			for i := 0; i < len(stops) && tried < transportLoopDropTries; i++ {
+ 				site := stops[i]
+@@ -2062,10 +2109,10 @@ func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit
+ 			}
+ 		}
+ 		if !placed {
+-			// The box holds no site the profile accepts. Walk outwards before
+-			// giving up: the drawn rectangle is a target, not a fence, and a
+-			// hull that came all this way with a hold full of cargo belongs on
+-			// the nearest shore that can take it.
++			// The box holds no site the commit accepts. Walk outwards before giving
++			// up: the drawn rectangle is a target, not a fence, and a hull that came
++			// all this way with a hold full of cargo belongs on the nearest shore
++			// that can take it.
+ 			for _, ring := range []numeric.Fixed{4 * 16 << 16, 8 * 16 << 16} {
+ 				wide := transportLoopGrow(drop, ring)
+ 				for _, site := range transportLoopStopsStep(wide, qb, cargo, u.X, u.Z, 1, false) {
+@@ -2084,37 +2131,12 @@ func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit
+ 		}
+ 	}
+ 	if released != 0 {
+-		releaseGoal(u, n)
+-		// Evict immediately: the drop box is where cargo is put down, not where
+-		// it is parked. Every cell a released piece keeps is a cell the next
+-		// drop has to refuse, and its queue is empty the moment it lands.
++		// Evict immediately: the drop box is where cargo is put down, not where it
++		// is parked. Every cell a released piece keeps is a cell the next drop has
++		// to refuse, and its queue is empty the moment it lands.
+ 		transportLoopClearDropBox(u, qb, drop, pickup, tick)
+-		n.Param1, n.Param2 = 0, 0
+-		n.Param3 = tick
+-		n.Phase = transportLoopPhaseDirectSettle
+-		n.Deadline = int32(tick + 1)
+-		n.DynamicGate |= gateDeadline
+-		return 2
+ 	}
+-	// Every cell this pass was refused. Drive again rather than parking here:
+-	// the list is rebuilt from the ground on the next pass, so a cell freed by a
+-	// piece that walked off its own landing comes back on its own.
+-	n.Param2++
+-	if n.Param2 > transportLoopUnloadRetries {
+-		if tick%30 == 0 {
+-			workStatus(u, statusCant, transportLoopNoDropCellText)
+-		}
+-		n.Param1, n.Param2 = 0, 0
+-		n.Phase = transportLoopPhaseDirectLoad
+-		n.Deadline = int32(tick + transportLoopIdleRescan)
+-		n.DynamicGate |= gateDeadline
+-		return 2
+-	}
+-	n.Param1 = 0
+-	n.Phase = transportLoopPhaseDirectApproach
+-	n.Deadline = int32(tick + 1)
+-	n.DynamicGate |= gateDeadline
+-	return 2
++	return released != 0
+ }
+ 
+ func transportLoopDirectSettle(u *units.Unit, n *Node, tick uint32) Code {

@@ -672,6 +672,12 @@ const (
 // load-time choices that never reach a tick.
 type SkirmishEntryOptions struct {
 	BuilderOptions   *orders.BuilderOptions
+	// TransportRetail asks the transport loop for the retail pickup/drop legs:
+	// the hull's own script performs each hand-off, one piece at a time. The
+	// zero value links and releases directly, which skips the arm animation.
+	// A carrier whose script declares neither callback is linked directly
+	// either way.
+	TransportRetail bool
 	CommunitySources CommunitySources
 	Progress         content.Progress
 	// ContentLimits come from the mounted content set's profile
@@ -910,6 +916,8 @@ func composeSkirmish(entry skirmishEntry, options SkirmishEntryOptions, audio vf
 	}
 	s := &Session{
 		checkpointAdmission: entry.checkpointAdmission,
+		transportDirect:     !options.TransportRetail,
+		transportDirectSet:  true,
 		Gameplay:            cfg.Gameplay.Normalize(),
 		CommunitySources:    options.CommunitySources,
 		Community:           entryFeatures,

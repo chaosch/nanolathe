@@ -48,6 +48,9 @@ func communityHUDOptionsPage(window *gui.Window) error {
 	p := settings.DefaultPresentation()
 	rows := []communityHUDSwitch{{name: "NHEALTH", label: "Health bars", help: "Counters + reload"}}
 	rows = append(rows, communityHUDSwitches(&p)...)
+	// The transport preference rides this page because it is a handling
+	// preference like the others here, and this page is the one the options
+	// root rebuilds from scratch: a stock gadget has no room for another row.
 	for i, row := range rows {
 		control := button
 		control.Name, control.SourceName, control.Stages = row.name, row.name, 2
@@ -76,7 +79,7 @@ func (g *gameShell) syncCommunityHUDOptions() {
 	g.syncCommunityHUDAvailability()
 }
 
-func communityHUDOptionUnavailable(name string) string {
+func (g *gameShell) communityHUDOptionUnavailable(name string) string {
 	if (name == "NCOUNTERS" || name == "NRELOAD") && !client.DamageBars() {
 		return "Enable Health bars first."
 	}
@@ -89,12 +92,12 @@ func (g *gameShell) syncCommunityHUDAvailability() {
 	}
 	p := g.presentation
 	for _, row := range communityHUDSwitches(&p) {
-		syncConfigurationOption(optionsPanel, row.name, communityHUDOptionUnavailable(row.name), row.help)
+		syncConfigurationOption(optionsPanel, row.name, g.communityHUDOptionUnavailable(row.name), row.help)
 	}
 }
 
 func (g *gameShell) activateCommunityHUDOption(name string) bool {
-	if communityHUDOptionUnavailable(name) != "" {
+	if g.communityHUDOptionUnavailable(name) != "" {
 		g.syncCommunityHUDOptions()
 		return true
 	}
@@ -154,4 +157,12 @@ func (b *battleSession) hostPreferences() settings.Presentation {
 		return *b.hostPresentation
 	}
 	return settings.DefaultPresentation()
+}
+
+// setTransportOptions replaces the live transport preference. Like the builder
+// options it is read only at battle entry, so an open battle keeps the mode it
+// started with and the next entry picks this one up.
+func (g *gameShell) setTransportOptions(options settings.TransportOptions) {
+	options.Normalize()
+	g.transport = options
 }

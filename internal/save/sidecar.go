@@ -216,6 +216,11 @@ type Sidecar struct {
 	// (session.SurvivalRecord, docs/DESIGN_SURVIVAL.md §11), raw like AI;
 	// absent in every other battle. Its presence makes the file schema 4.
 	Survival json.RawMessage `json:"survival,omitempty"`
+	// TransportRetail records that this battle's transport routes ran the
+	// retail pickup/drop legs. Absent means the direct leg, which is the
+	// default and also what a file written before this field existed means:
+	// those battles linked cargo directly.
+	TransportRetail bool `json:"transportRetail,omitempty"`
 	// SurvivalBest is the host's personal-best eligibility record
 	// (docs/DESIGN_SURVIVAL.md §11), raw like Survival; valid only with a
 	// Survival director. The save package does not interpret its shape.

@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 
@@ -1020,6 +1021,15 @@ func (s *Session) newOrderBinding() *orders.QueueBinding {
 		// past the stride wraps into the next row as the flat index does.
 		// Only a genuine past-the-end index is refused, and refusing makes the
 		// caller run its full test rather than invent a word.
+		// The loop's own transport commit. Retail reaches the linkage inside
+		// the carrier's `TransportPickup` / `TransportDrop` callbacks; a MOD
+		// transport that drives load and unload from its own state leaves those
+		// empty, so the loop falls back to the same commits the COB opcodes use.
+		Transport: sessionTransportCommit{s: s},
+		// The player's load/unload preference. A hull whose script has no
+		// pickup/drop callback is linked directly whatever this says; see
+		// orders.transportLoopRetail.
+		TransportPolicy: sessionTransportPolicy{s: s},
 		MappingWord: func(tileX, tileZ int32) (uint16, bool) {
 			if s.Vis == nil || tileX < 0 || tileZ < 0 {
 				return 0, false
@@ -3242,6 +3252,95 @@ func (s *Session) orderSlotVerb(u *units.Unit, idx int, verb func(*units.Unit, i
 	ok := verb(u, idx)
 	if held && slot.Target.Kind == units.TargetNone && s.orderRules().TargetClearDropsAim(u) {
 		combat.DropAimRequest(slot)
+	}
+	return ok
+}
+
+// sessionTransportPolicy is orders.TransportPolicy over the session's transport
+// handling preference.
+type sessionTransportPolicy struct {
+	s *Session
+}
+
+// DirectTransport reports whether the transport loop should link and release
+// cargo itself. The zero value of the session's own field is the unset state and
+// reads as direct: every transport leg skips the hull's arm animation unless the
+// player asked for it.
+func (p sessionTransportPolicy) DirectTransport() bool {
+	if p.s == nil || !p.s.transportDirectSet {
+		return true
+	}
+	return p.s.transportDirect
+}
+
+// sessionTransportCommit is orders.TransportCommit over the session's movement
+// service. The order layer cannot import the movement package, and the two
+// commits rewrite the occupancy tables, so both take the script-move mutex the
+// COB attach/drop opcodes already take.
+type sessionTransportCommit struct {
+	s *Session
+}
+
+// AttachCargo links cargo to carrier the way an accepted attach opcode does.
+func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
+	s := c.s
+	if s == nil || s.Movement == nil || s.Units == nil {
+		return false
+	}
+	s.scriptMovMu.Lock()
+	defer s.scriptMovMu.Unlock()
+	return s.Movement.ScriptAttachCargo(s.Units, carrier, cargo, -1, 1)
+}
+
+// CanUnload reports whether (x, z) is a site the unload itself would accept.
+// The loop uses it to prune its candidate marks, so a beach cell the placement
+// rules refuse is never offered as one the hull "tried".
+// sessionUnloadRefusals throttles the unload refusal log: the loop retries every
+// tick, and one line per retry buries everything else in the terminal.
+var sessionUnloadRefusals int
+
+func (c sessionTransportCommit) CanUnload(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
+	s := c.s
+	if s == nil || s.Movement == nil || s.Units == nil {
+		return false
+	}
+	s.scriptMovMu.Lock()
+	defer s.scriptMovMu.Unlock()
+	if s.Movement.ValidateUnloadSite(s.Units, cargo, x, z, nil) {
+		return true
+	}
+	// The direct release is looser than the rule set, so asking only the rule set
+	// here would leave the hull offering exactly the cells it then refuses to use.
+	// Match the commit: a point on the terrain is enough.
+	if s.Movement.Terrain == nil {
+		return true
+	}
+	return s.Movement.Terrain.HeightAt(x, z) >= 0
+}
+
+// DetachCargo releases cargo onto (x, z), refusing a site the terrain
+// validator refuses.
+func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
+	s := c.s
+	if s == nil || s.Movement == nil || s.Units == nil {
+		return false
+	}
+	s.scriptMovMu.Lock()
+	defer s.scriptMovMu.Unlock()
+	if ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z); ok {
+		return true
+	}
+	// Fast load/unload places the cargo from the route itself: there is no arm
+	// to wait for and no script to consult, so a site the full placement rules
+	// refuse is not a reason to keep a full hold at sea. The direct release only
+	// refuses open water.
+	ok, why := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z)
+	if !ok {
+		sessionUnloadRefusals++
+		if sessionUnloadRefusals%50 == 1 {
+			fmt.Fprintf(os.Stderr, "nanolathe: transport unload refused (%s): carrier %d cargo %d at %v,%v\n",
+				why, carrier, cargo, x, z)
+		}
 	}
 	return ok
 }

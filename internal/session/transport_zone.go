@@ -40,6 +40,48 @@ type transportZoneLayer struct {
 	restoreRoutes []save.SidecarTransportRoute
 }
 
+// PublishTransportZone registers one route's rectangles from outside the
+// command stream, for a session that stages its own actors. A preview shows the
+// same pair of areas a player would have drawn with L and U, and the HUD reads
+// its boxes from this list, so a scene with a route has its boxes on screen
+// from the first frame instead of waiting for a command to be drained.
+func (s *Session) PublishTransportZone(load, drop [4]numeric.Fixed) bool {
+	if s == nil {
+		return false
+	}
+	before := len(s.zones.zones)
+	s.applyTransportZone(HumanTransportZoneCommand{Op: TransportZoneAdd, Load: load, Drop: drop}, s.LocalOwner, s.Clock.GlobalTick)
+	return len(s.zones.zones) > before
+}
+
+// StartTransportRoute puts one carrier on a route without a command round
+// trip. A staged scene has no player to submit the gesture, and its hulls have
+// to be working the boxes from the first visible tick; the record pushed here
+// is the one the gesture pushes, so both paths run the same handler.
+func (s *Session) StartTransportRoute(u *units.Unit, load, drop [4]numeric.Fixed) bool {
+	if s == nil || u == nil || u.Dying || u.Def == nil || !u.Def.CanLoad {
+		return false
+	}
+	id := orders.Lookup("Transport_Loop")
+	if id == 0 {
+		return false
+	}
+	q := orders.QueueForUnit(u)
+	if q == nil {
+		s.bindOrderQueue(u)
+		q = orders.QueueForUnit(u)
+	}
+	if q == nil {
+		return false
+	}
+	words := orders.PackTransportLoopWords(load[0], load[1], load[2], load[3],
+		drop[0], drop[1], drop[2], drop[3], nil)
+	n := orders.NewNodeForOrder(id, 0, load[0], u.Y, load[1], s.Clock.GlobalTick, u.Handle, false)
+	n.RetailSubtypeWords32 = words
+	q.Push(id, n)
+	return true
+}
+
 // applyTransportZone adds or removes one zone. It is called from the command
 // phase, so tick is the command's settlement tick.
 func (s *Session) applyTransportZone(c HumanTransportZoneCommand, issuer uint8, tick uint32) {

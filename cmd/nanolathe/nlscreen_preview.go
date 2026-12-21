@@ -470,7 +470,7 @@ func buildNLPreviewSceneWith(opts Options, cs *contentSet, key nlSceneKey, prese
 	step := uint32(0)
 	inst = &nlPreviewInstance{key: key, preset: preset, cl: cl, b: b, anchorX: anchorX, anchorZ: anchorZ,
 		surfaceW: surfaceW, surfaceH: surfaceH, effects: drawlist.AllEffects(), enhanced: true,
-		sess: sess, previewLimit: st.previewLimit()}
+		sess: sess, previewLimit: st.previewLimit(), fitZoom: st.fitZoom}
 	inst.advance = func() {
 		step++
 		millis.step = step

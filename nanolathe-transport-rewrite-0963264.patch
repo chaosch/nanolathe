@@ -1,0 +1,1915 @@
+From 18c3b7738101c519ac45408f08e507768120b863 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Sun, 20 Dec 2026 20:51:02 +0800
+Subject: [PATCH] transport: link and release the cargo from the route itself
+
+A transport route used to run every leg by dispatching the retail
+Ground_Pickup / Ground_Drop at the head and letting the hull's own script
+do the linkage. That is the retail look, and it cannot be the only way: a
+hull whose script carries no pickup or drop callback never links anything,
+a box drawn on the shore sits outside the arm's reach so the piece is
+refused for ever, and each leg costs the script's whole performance before
+the loop may admit it failed. On screen it was ships parked at a box that
+never loaded or never unloaded.
+
+The loop now links and releases the cargo itself in the pass that decides
+to do it: a piece at the hull goes aboard, one out of reach is drawn in
+with one short move, the hull drives at the drop box and each piece is
+placed on its own free cell inside it. The retail legs stay, chosen from
+the new Transport page: Transport routes is the parent switch and Fast
+load/unload selects the loop's own handling or the hull's own arms.
+---
+ cmd/nanolathe/battle_command_drag.go          |   9 +
+ cmd/nanolathe/battle_composition.go           |   1 +
+ cmd/nanolathe/battle_transport_zone.go        |   9 +
+ cmd/nanolathe/builder_options.go              |  54 +++
+ cmd/nanolathe/community_hud_options.go        |  17 +-
+ cmd/nanolathe/frontend.go                     |   3 +
+ cmd/nanolathe/loading.go                      |   4 +
+ cmd/nanolathe/nlscreen.go                     |  18 +-
+ cmd/nanolathe/nlscreen_availability.go        |  15 +
+ cmd/nanolathe/nlscreen_pages.go               |  39 ++
+ cmd/nanolathe/nlscreen_presets.go             |   1 +
+ cmd/nanolathe/nlscreen_regressions_test.go    |   6 +-
+ cmd/nanolathe/nlscreen_source.go              |   1 +
+ cmd/nanolathe/nlscreen_transport_card_test.go |  85 ++++
+ cmd/nanolathe/retail_menu_options.go          |   7 +-
+ cmd/nanolathe/settings.go                     |   3 +
+ internal/headless/runner.go                   |   7 +-
+ internal/i18n/locales/chinese.json            |   9 +
+ internal/movement/cargo.go                    |  49 +++
+ internal/orders/binding.go                    |  43 ++
+ internal/orders/binding_callbacks.go          |   7 +
+ internal/orders/transport_loop.go             | 384 +++++++++++++++++-
+ internal/orders/transport_loop_direct_test.go | 209 ++++++++++
+ internal/replay/compose.go                    |   3 +
+ internal/replay/record.go                     |   6 +
+ internal/replay/transport_mode.go             |  52 +++
+ internal/replay/transport_mode_test.go        |  48 +++
+ internal/save/sidecar.go                      |   5 +
+ internal/session/commands.go                  |  11 +
+ internal/session/composition.go               |  58 +++
+ internal/session/retail_stage.go              |   6 +
+ internal/session/session.go                   |  20 +
+ internal/session/skirmish.go                  |   8 +
+ internal/settings/settings.go                 |   5 +
+ internal/settings/transport_options.go        |  58 +++
+ 35 files changed, 1243 insertions(+), 17 deletions(-)
+ create mode 100644 cmd/nanolathe/nlscreen_transport_card_test.go
+ create mode 100644 internal/orders/transport_loop_direct_test.go
+ create mode 100644 internal/replay/transport_mode.go
+ create mode 100644 internal/replay/transport_mode_test.go
+ create mode 100644 internal/settings/transport_options.go
+
+diff --git a/cmd/nanolathe/battle_command_drag.go b/cmd/nanolathe/battle_command_drag.go
+index af1ef01..09ad45e 100644
+--- a/cmd/nanolathe/battle_command_drag.go
++++ b/cmd/nanolathe/battle_command_drag.go
+@@ -753,6 +753,15 @@ func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleComman
+ 	if b.transportPickup == nil || cl == nil {
+ 		return
+ 	}
++	// The route layer is this build's addition, so it has a switch of its own.
++	// With it off the gesture draws its boxes and produces nothing: the player
++	// keeps stock behaviour, hand-issued loads and unloads only.
++	if b.shell != nil && !b.shell.transport.Routes() {
++		if ring := b.messageRing(); ring != nil {
++			ring.PostSilent("Transport routes are off", 0, b.currentTick())
++		}
++		return
++	}
+ 	// The gesture may have drawn either rectangle first; the command always
+ 	// carries pickup then drop, so the stored box is swapped into place.
+ 	pickup, drop := *b.transportPickup, transportPickupRect{start: d.start, end: d.end}
+diff --git a/cmd/nanolathe/battle_composition.go b/cmd/nanolathe/battle_composition.go
+index beed478..5b51909 100644
+--- a/cmd/nanolathe/battle_composition.go
++++ b/cmd/nanolathe/battle_composition.go
+@@ -144,6 +144,7 @@ func skirmishBattleRequest(opts Options, cs *contentSet, cfg session.SkirmishCon
+ 		Restrictions:     opts.Restrictions,
+ 		AIOverrides:      opts.AIOverrides,
+ 		BuilderOptions:   sessionBuilderOptions(loadedSettings().BuilderOptions),
++		TransportRetail:  !loadedSettings().Transport.Direct(),
+ 		Kind:             kind, Map: cfg.MapName, Difficulty: cfg.Difficulty, Skirmish: cfg,
+ 		LocalOwner: localOwner, Watching: watching,
+ 		SimulationSeed: cfg.RNGSimSeed, CRTSeed: cfg.RNGCrtSeed,
+diff --git a/cmd/nanolathe/battle_transport_zone.go b/cmd/nanolathe/battle_transport_zone.go
+index 8e72069..7cac235 100644
+--- a/cmd/nanolathe/battle_transport_zone.go
++++ b/cmd/nanolathe/battle_transport_zone.go
+@@ -187,6 +187,15 @@ func (b *battleSession) joinTransportZoneAt(cl *client.Client, x, y int32, queue
+ 	if b == nil || b.sess == nil || cl == nil {
+ 		return false
+ 	}
++	// Same switch as dispatchTransportLoop: a route that cannot be drawn
++	// cannot be joined either. Answer true so the click does not fall through
++	// into a hand-issued load on whatever stood under the pointer.
++	if b.shell != nil && !b.shell.transport.Routes() {
++		if ring := b.messageRing(); ring != nil {
++			ring.PostSilent("Transport routes are off", 0, b.currentTick())
++		}
++		return true
++	}
+ 	if len(b.selectedHandlesInSlotOrder()) == 0 {
+ 		return false
+ 	}
+diff --git a/cmd/nanolathe/builder_options.go b/cmd/nanolathe/builder_options.go
+index 598f83e..39628db 100644
+--- a/cmd/nanolathe/builder_options.go
++++ b/cmd/nanolathe/builder_options.go
+@@ -80,6 +80,31 @@ func builderOptionsPage(window *gui.Window) error {
+ 			y += pitch
+ 		}
+ 	}
++	// Transport gets its own caption instead of sitting with the stance rows.
++	// Guarding and patrolling are a builder's working habits; carrying freight
++	// is not, and a carrier listed under "Patrol work" read as though it were
++	// one. The route switch is the parent -- the route layer is this build's
++	// own addition, so a player who wants stock hand-issued transport can turn
++	// it off -- and the direct leg is its sub-choice, disabled while routes are
++	// off.
++	caption := label
++	caption.Name, caption.SourceName, caption.Text = "Transport", "Transport", "Transport"
++	caption.Rect.Y = y
++	kept = append(kept, caption)
++	y += caption.Rect.H
++	for _, row := range []struct {
++		name, text string
++		stages     uint8
++	}{
++		{"NROUTES", "Transport routes: Off|Transport routes: On", 2},
++		{"NTRANSPORT", "Fast load/unload: Off|Fast load/unload: On", 2},
++	} {
++		control := button
++		control.Name, control.SourceName, control.Text, control.Stages = row.name, row.name, row.text, row.stages
++		control.Rect.Y = y
++		kept = append(kept, control)
++		y += pitch
++	}
+ 	for _, row := range []struct {
+ 		name, text string
+ 		stages     uint8
+@@ -114,6 +139,8 @@ func (g *gameShell) syncBuilderOptions() {
+ 	optionsPanel.SetStageAt(optionsPanel.Index("NHUNDRED"), g.presentation.FactoryHundredBatch)
+ 	optionsPanel.SetStageAt(optionsPanel.Index("NSWITCHALT"), boolInt(g.switchAlt))
+ 	optionsPanel.SetStageAt(optionsPanel.Index("NOVERVIEW"), boolInt(g.presentation.Overview == settings.OverviewMegamap))
++	optionsPanel.SetStageAt(optionsPanel.Index("NROUTES"), boolInt(g.transport.Routes()))
++	optionsPanel.SetStageAt(optionsPanel.Index("NTRANSPORT"), boolInt(g.transport.Direct()))
+ 	for group, names := range builderOptionNames {
+ 		values := g.builderOptions.Guard
+ 		if group == 1 {
+@@ -130,6 +157,12 @@ func (g *gameShell) builderOptionUnavailable(name string) string {
+ 	if name == "NOVERVIEW" {
+ 		return configurationUnavailable("tab", g.configurationMode(), g.presentation)
+ 	}
++	// The direct leg only exists on a route, so it is disabled while the route
++	// switch is off. Kept visible and greyed rather than hidden: the hierarchy
++	// is the point.
++	if name == "NTRANSPORT" && g != nil && !g.transport.Routes() {
++		return "Enable Transport routes first."
++	}
+ 	for group, names := range builderOptionNames {
+ 		for _, candidate := range names {
+ 			if name != candidate {
+@@ -157,6 +190,8 @@ func (g *gameShell) syncBuilderAvailability() {
+ 		}
+ 	}
+ 	syncConfigurationOption(optionsPanel, "NOVERVIEW", g.builderOptionUnavailable("NOVERVIEW"), "Choose whether Tab opens Options or the mode's overview.")
++	syncConfigurationOption(optionsPanel, "NROUTES", g.builderOptionUnavailable("NROUTES"), "Off: hand-issued only|On: L/U routes")
++	syncConfigurationOption(optionsPanel, "NTRANSPORT", g.builderOptionUnavailable("NTRANSPORT"), "Off: retail arm|On: direct link")
+ }
+ 
+ func (g *gameShell) activateBuilderOption(name string) bool {
+@@ -164,6 +199,25 @@ func (g *gameShell) activateBuilderOption(name string) bool {
+ 		g.syncBuilderOptions()
+ 		return true
+ 	}
++	if name == "NROUTES" {
++		options := g.transport
++		// A command-side feature: the switch acts at once and has no
++		// battle-entry gate.
++		options.NoRoutes = g.retailOptionsStage(name, 2, boolInt(g.transport.Routes())) == 0
++		g.setTransportOptions(options)
++		g.syncBuilderOptions()
++		return true
++	}
++	if name == "NTRANSPORT" {
++		options := g.transport
++		options.Mode = settings.TransportDirect
++		if g.retailOptionsStage(name, 2, boolInt(g.transport.Direct())) == 0 {
++			options.Mode = settings.TransportRetail
++		}
++		g.setTransportOptions(options)
++		g.syncBuilderOptions()
++		return true
++	}
+ 	if name == "NSWITCHALT" {
+ 		g.setSwitchAlt(g.retailOptionsStage(name, 2, boolInt(g.switchAlt)) != 0)
+ 		g.syncBuilderOptions()
+diff --git a/cmd/nanolathe/community_hud_options.go b/cmd/nanolathe/community_hud_options.go
+index 231de44..ff871b5 100644
+--- a/cmd/nanolathe/community_hud_options.go
++++ b/cmd/nanolathe/community_hud_options.go
+@@ -48,6 +48,9 @@ func communityHUDOptionsPage(window *gui.Window) error {
+ 	p := settings.DefaultPresentation()
+ 	rows := []communityHUDSwitch{{name: "NHEALTH", label: "Health bars", help: "Counters + reload"}}
+ 	rows = append(rows, communityHUDSwitches(&p)...)
++	// The transport preference rides this page because it is a handling
++	// preference like the others here, and this page is the one the options
++	// root rebuilds from scratch: a stock gadget has no room for another row.
+ 	for i, row := range rows {
+ 		control := button
+ 		control.Name, control.SourceName, control.Stages = row.name, row.name, 2
+@@ -76,7 +79,7 @@ func (g *gameShell) syncCommunityHUDOptions() {
+ 	g.syncCommunityHUDAvailability()
+ }
+ 
+-func communityHUDOptionUnavailable(name string) string {
++func (g *gameShell) communityHUDOptionUnavailable(name string) string {
+ 	if (name == "NCOUNTERS" || name == "NRELOAD") && !client.DamageBars() {
+ 		return "Enable Health bars first."
+ 	}
+@@ -89,12 +92,12 @@ func (g *gameShell) syncCommunityHUDAvailability() {
+ 	}
+ 	p := g.presentation
+ 	for _, row := range communityHUDSwitches(&p) {
+-		syncConfigurationOption(optionsPanel, row.name, communityHUDOptionUnavailable(row.name), row.help)
++		syncConfigurationOption(optionsPanel, row.name, g.communityHUDOptionUnavailable(row.name), row.help)
+ 	}
+ }
+ 
+ func (g *gameShell) activateCommunityHUDOption(name string) bool {
+-	if communityHUDOptionUnavailable(name) != "" {
++	if g.communityHUDOptionUnavailable(name) != "" {
+ 		g.syncCommunityHUDOptions()
+ 		return true
+ 	}
+@@ -155,3 +158,11 @@ func (b *battleSession) hostPreferences() settings.Presentation {
+ 	}
+ 	return settings.DefaultPresentation()
+ }
++
++// setTransportOptions replaces the live transport preference. Like the builder
++// options it is read only at battle entry, so an open battle keeps the mode it
++// started with and the next entry picks this one up.
++func (g *gameShell) setTransportOptions(options settings.TransportOptions) {
++	options.Normalize()
++	g.transport = options
++}
+diff --git a/cmd/nanolathe/frontend.go b/cmd/nanolathe/frontend.go
+index e8286cb..d6deb2b 100644
+--- a/cmd/nanolathe/frontend.go
++++ b/cmd/nanolathe/frontend.go
+@@ -194,6 +194,9 @@ type gameShell struct {
+ 	gameplay         gameplay.Mode
+ 	gameplayFeatures community.Overrides
+ 	builderOptions   settings.BuilderOptions
++	// transport is the player's transport handling preference, edited on the
++	// interface page and read once at battle entry.
++	transport settings.TransportOptions
+ 	// modSetting and mutatorSetting are the saved mod choice and mutator set.
+ 	// They are written back unchanged unless the Mods & Mutators screen
+ 	// applies new ones, so a --mod or --mutator flag never overwrites them
+diff --git a/cmd/nanolathe/loading.go b/cmd/nanolathe/loading.go
+index 06e6ddb..3b5521f 100644
+--- a/cmd/nanolathe/loading.go
++++ b/cmd/nanolathe/loading.go
+@@ -328,6 +328,10 @@ func (g *gameShell) loadRetailSavePath(path string) error {
+ 		// The shared transport areas and the carriers on them; the retail bank
+ 		// carries neither rectangle pair.
+ 		deps.TransportZones, deps.TransportRoutes = sidecar.TransportZones, sidecar.TransportRoutes
++		// The transport handling the saved battle ran under. A save without
++		// the field linked cargo directly, so the zero value restores it
++		// correctly rather than inheriting today's device preference.
++		deps.TransportRetail = sidecar.TransportRetail
+ 		// The Modern AI controllers resume their generators (DESIGN_SESSIONS_AI_SAVE
+ 		// "Modern AI computer player").
+ 		if deps.AIControllers, err = session.SidecarAIControllers(sidecar.AI); err != nil {
+diff --git a/cmd/nanolathe/nlscreen.go b/cmd/nanolathe/nlscreen.go
+index 8f851c5..56c5ac6 100644
+--- a/cmd/nanolathe/nlscreen.go
++++ b/cmd/nanolathe/nlscreen.go
+@@ -375,6 +375,7 @@ func (s *nlScreen) snapshot(g *gameShell) nlDraft {
+ 		restrictions:  nlLiveRestrictions(g).String(),
+ 		addons:        nlAddonsText(g.cs.addonSelection),
+ 		language:      languageIndex(),
++		transport:     g.transport,
+ 	}
+ 	if d.glowStrength < 0 {
+ 		d.glowStrength = settings.DefaultGlowStrength
+@@ -612,6 +613,12 @@ func (s *nlScreen) applyDraft(g *gameShell, draft nlDraft, touched map[string]bo
+ 	}
+ 	g.switchAlt = next.switchAlt
+ 	g.interfaceType = next.interfaceType
++	// The transport card is one preference pair: the route layer's switch acts
++	// on the next gesture, the fast leg on the next battle entry, so Apply only
++	// records it and the save below writes it to the settings file.
++	if touched["transport"] {
++		g.setTransportOptions(next.transport)
++	}
+ 	// The keyboard: the draft map as edited, over whatever profile the
+ 	// preset above selected, since the profile bar already showed it.
+ 	if draft.keys != nil && (touched["keys"] || draft.controls != 0) {
+@@ -1499,9 +1506,16 @@ func (s *nlScreen) drawHeader(screen *ebiten.Image, pages []nlPage) {
+ 	px := ax - 28*u - bw - pw
+ 	f := s.fonts.Display
+ 	tabStyle := screenkit.Style{Size: 16 * u, Tracking: 0.14, Upper: true, Shadow: 0.1}
++	// Six tabs are one more than the header was laid out for: the gap closes a
++	// step so the last tab's hit target still ends before Presets
++	// (DESIGN_INTERFACE_HUD_INPUT §3.17).
++	tabGap := 34 * u
++	if len(pages) >= 6 {
++		tabGap = 22 * u
++	}
+ 	tabWidth := 0.0
+ 	for _, p := range pages {
+-		tabWidth += f.Measure(p.title, tabStyle) + 34*u
++		tabWidth += f.Measure(p.title, tabStyle) + tabGap
+ 	}
+ 	// The final tab's hit target extends ten units past its text. Reserve
+ 	// that target and a gap before Presets before fitting the revision.
+@@ -1536,7 +1550,7 @@ func (s *nlScreen) drawHeader(screen *ebiten.Image, pages []nlPage) {
+ 			screenkit.VGradient(screen, screenkit.Rect{X: x, Y: 67 * u, W: tw, H: 3 * u}, color.RGBA{184, 255, 194, 255}, color.RGBA{21, 168, 43, 255})
+ 		}
+ 		s.hits.Add(screenkit.Region{ID: id, Rect: screenkit.Rect{X: x - 10*u, Y: 30 * u, W: tw + 20*u, H: 46 * u}, Click: func() { s.selectPage(i) }})
+-		x += tw + 34*u
++		x += tw + tabGap
+ 	}
+ 	// Apply and Back on the right.
+ 	dirty := s.changed
+diff --git a/cmd/nanolathe/nlscreen_availability.go b/cmd/nanolathe/nlscreen_availability.go
+index 8ec457e..4499357 100644
+--- a/cmd/nanolathe/nlscreen_availability.go
++++ b/cmd/nanolathe/nlscreen_availability.go
+@@ -29,6 +29,14 @@ func (s *nlScreen) cardUnavailable(c nlCard) string {
+ 			return "Content is fixed by the command-line asset stack."
+ 		}
+ 	}
++	if c.key == "transportfast" {
++		// The fast leg is the route layer's own handling: with the routes off
++		// there is no loop to lift or set a piece down, so the choice keeps its
++		// value and waits, greyed, for the parent switch.
++		if s.draft.transport.NoRoutes {
++			return "Enable Transport routes first."
++		}
++	}
+ 	if c.key == "unitlimit" {
+ 		if g := s.shell(); g != nil && g.opts.UnitLimit != 0 {
+ 			return "Unit limit is set by --unit-limit for this run."
+@@ -43,6 +51,13 @@ func (s *nlScreen) partUnavailable(c nlCard, p nlPart) string {
+ 	}
+ 	d := &s.draft
+ 	switch p.key {
++	case "transportfast":
++		// The fast leg is the route layer's own handling: without routes there
++		// is no loop to lift or set down, so the choice keeps its value and
++		// waits, greyed, for the parent switch.
++		if d.transport.NoRoutes {
++			return "Enable Transport routes first."
++		}
+ 	case "groundLightStrength":
+ 		if d.pres.GroundLight == 0 {
+ 			return "Enable Ground light in Lighting."
+diff --git a/cmd/nanolathe/nlscreen_pages.go b/cmd/nanolathe/nlscreen_pages.go
+index 39314dc..3d5426b 100644
+--- a/cmd/nanolathe/nlscreen_pages.go
++++ b/cmd/nanolathe/nlscreen_pages.go
+@@ -52,6 +52,11 @@ type nlDraft struct {
+ 	// addons is the official add-on selection (docs/DESIGN_MODS_MUTATORS.md
+ 	// §5.7) as nlAddonsText spells it, "" for none, for the same reason.
+ 	addons string
++	// transport is the transport handling preference: the route layer's
++	// switch and the fast load/unload leg under it (settings.TransportOptions).
++	// The card keeps both values whole, so a choice made while the routes are
++	// off survives switching them back on.
++	transport settings.TransportOptions
+ }
+ 
+ type nlKind int
+@@ -183,6 +188,7 @@ func (s *nlScreen) buildPages() []nlPage {
+ 		{key: "graphics", title: "Graphics", cards: s.graphicsCards()},
+ 		{key: "effects", title: "Effects", cards: s.effectCards()},
+ 		{key: "controls", title: "Controls", cards: s.controlCards()},
++		{key: "transport", title: "Transport", cards: s.transportCards()},
+ 	}
+ }
+ 
+@@ -1035,6 +1041,39 @@ func (s *nlScreen) groupCard(key, label string, pics []string, scene, text strin
+ 	}
+ }
+ 
++// transportCards is the Transport page: the route layer's switch and the fast
++// leg under it, as one card. Routes is the parent -- the route layer is this
++// build's own addition, so hand-issued loading stays available with it off --
++// and Fast load/unload is only reachable while the routes are on. Both values
++// are kept whole, so a fast choice made before switching the routes off comes
++// back unchanged.
++func (s *nlScreen) transportCards() []nlCard {
++	return []nlCard{
++		s.groupCard("transport", "Transport", []string{"armtship", "cortship"}, "naval",
++			"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Fast load/unload lifts cargo aboard and sets it down from the route itself, one piece at a time and never on ground that cannot hold it. Retail plays the hull's own pickup and drop animations instead; a carrier whose script has neither is always handled directly.",
++			nlPart{
++				key: "transportroutes", label: "Transport routes", sub: "L and U draw a load box and a drop box",
++				steps: []string{"Off", "On"},
++				get:   func(d *nlDraft) int { return onOff(d.transport.Routes()) },
++				set:   func(d *nlDraft, v int) { d.transport.NoRoutes = v == 0 },
++				copy:  func(to, from *nlDraft) { to.transport.NoRoutes = from.transport.NoRoutes },
++			},
++			nlPart{
++				key: "transportfast", label: "Fast load/unload", sub: "Retail plays the hull's own arms",
++				steps: []string{"Retail", "Fast"},
++				get:   func(d *nlDraft) int { return onOff(d.transport.Direct()) },
++				set: func(d *nlDraft, v int) {
++					d.transport.Mode = settings.TransportDirect
++					if v == 0 {
++						d.transport.Mode = settings.TransportRetail
++					}
++				},
++				copy: func(to, from *nlDraft) { to.transport.Mode = from.transport.Mode },
++			},
++		),
++	}
++}
++
+ // ---------------------------------------------------------------- CONTROLS
+ 
+ var nlSnapKeys = []string{"alt", "ctrl", "shift"}
+diff --git a/cmd/nanolathe/nlscreen_presets.go b/cmd/nanolathe/nlscreen_presets.go
+index fc79888..d83f026 100644
+--- a/cmd/nanolathe/nlscreen_presets.go
++++ b/cmd/nanolathe/nlscreen_presets.go
+@@ -233,6 +233,7 @@ func settingsOf(base settings.Settings, d nlDraft) settings.Settings {
+ 	out.UnitLimit = d.unitLimit
+ 	out.SwitchAlt = onOff(d.switchAlt)
+ 	out.InterfaceType = d.interfaceType
++	out.Transport = d.transport
+ 	if d.keys != nil {
+ 		out.KeyBindings = keyBindingsSetting(d.keys)
+ 	}
+diff --git a/cmd/nanolathe/nlscreen_regressions_test.go b/cmd/nanolathe/nlscreen_regressions_test.go
+index 7b84a86..d1c20b8 100644
+--- a/cmd/nanolathe/nlscreen_regressions_test.go
++++ b/cmd/nanolathe/nlscreen_regressions_test.go
+@@ -253,8 +253,10 @@ func TestNLScreenMouseScrollMakesLastControlReachable(t *testing.T) {
+ 	}
+ 	last := len(rows) - 1 - s.ctlScroll
+ 	s.hits.Update(screenkit.Input{X: 285, Y: 8 + float64(last)*58 + 26}, 0)
+-	if s.hits.Hot() != "ctl-snapkey-0" {
+-		t.Fatalf("last Mouse control is unreachable: hovered %q", s.hits.Hot())
++	// Reachability, not one particular card: whichever card the page ends on,
++	// its first row must be the one the scrolled view hovers.
++	if want := "ctl-" + rows[len(rows)-1].key + "-0"; s.hits.Hot() != want {
++		t.Fatalf("last Mouse control is unreachable: hovered %q, want %q", s.hits.Hot(), want)
+ 	}
+ }
+ 
+diff --git a/cmd/nanolathe/nlscreen_source.go b/cmd/nanolathe/nlscreen_source.go
+index 61af806..51486b1 100644
+--- a/cmd/nanolathe/nlscreen_source.go
++++ b/cmd/nanolathe/nlscreen_source.go
+@@ -59,6 +59,7 @@ func (s *nlScreen) draftOf(st settings.Settings) nlDraft {
+ 		unitLimit: st.UnitLimit, switchAlt: st.SwitchAltEnabled(), interfaceType: st.InterfaceType,
+ 		keys:       keyMapFromSettings(st.KeyBindings),
+ 		resolution: retailDisplayMode{st.Display.Width, st.Display.Height},
++		transport:  st.Transport,
+ 	}
+ 	if d.glowStrength < 0 {
+ 		d.glowStrength = settings.DefaultGlowStrength
+diff --git a/cmd/nanolathe/nlscreen_transport_card_test.go b/cmd/nanolathe/nlscreen_transport_card_test.go
+new file mode 100644
+index 0000000..b09489a
+--- /dev/null
++++ b/cmd/nanolathe/nlscreen_transport_card_test.go
+@@ -0,0 +1,85 @@
++package main
++
++import (
++	"path/filepath"
++	"testing"
++
++	"github.com/nanolathe-gg/nanolathe/internal/settings"
++)
++
++// The Transport card on its own top-level page: one card holding the route
++// layer's switch and the fast leg under it. The fast leg waits, greyed, while
++// the routes are off, and its value survives being switched off and on again;
++// Apply writes the pair to the settings file.
++func TestNLTransportCardGatesFastLegOnRoutes(t *testing.T) {
++	t.Setenv(settings.EnvPath, filepath.Join(t.TempDir(), "settings.json"))
++	g := &gameShell{cs: restrictionTestContent(nil)}
++	g.applySettings(settings.Defaults())
++	g.settingsWritable = true
++	s := newNLScreen(func() *gameShell { return g })
++	s.draft = s.freshDraft(g)
++
++	var card nlCard
++	for _, page := range s.pages() {
++		for _, c := range page.cards {
++			if c.key == "transport" {
++				card = c
++			}
++		}
++	}
++	if card.key != "transport" || card.kind != nlGroup || len(card.parts) != 2 {
++		t.Fatalf("the Transport card is %q kind %v with %d parts", card.key, card.kind, len(card.parts))
++	}
++	if routes, fast := card.parts[0], card.parts[1]; routes.key != "transportroutes" || fast.key != "transportfast" {
++		t.Fatalf("parts are %q and %q", routes.key, fast.key)
++	}
++	// The defaults: routes on, and the route layer's own direct leg selected.
++	if card.parts[0].get(&s.draft) != 1 || card.parts[1].get(&s.draft) != 1 {
++		t.Fatalf("defaults read routes %d fast %d", card.parts[0].get(&s.draft), card.parts[1].get(&s.draft))
++	}
++	if reason := s.partUnavailable(card, card.parts[1]); reason != "" {
++		t.Fatalf("the fast leg is unavailable with the routes on: %q", reason)
++	}
++
++	// Retail under the routes, then routes off: the choice stays and the fast
++	// leg turns unavailable, refusing an edit.
++	s.setPart(card, 1, 0)
++	if s.draft.transport.Direct() || !s.touched["transport"] {
++		t.Fatalf("choosing Retail left %+v (touched %v)", s.draft.transport, s.touched["transport"])
++	}
++	s.setPart(card, 0, 0)
++	if s.draft.transport.Routes() {
++		t.Fatal("routes stayed on")
++	}
++	if reason := s.partUnavailable(card, card.parts[1]); reason != "Enable Transport routes first." {
++		t.Fatalf("the fast leg's refusal reads %q", reason)
++	}
++	s.setPart(card, 1, 1)
++	if s.draft.transport.Direct() {
++		t.Fatal("the fast leg took an edit while the routes were off")
++	}
++
++	// Apply writes the pair; the fast leg's stored choice is still Retail.
++	if s.apply(); s.dirty() != 0 {
++		t.Fatalf("%d cards still changed after Apply", s.changed)
++	}
++	if g.transport.Routes() || g.transport.Direct() {
++		t.Fatalf("the shell reads %+v", g.transport)
++	}
++	saved, err := settings.Load()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if saved.Transport.Routes() || saved.Transport.Direct() {
++		t.Fatalf("the file holds %+v", saved.Transport)
++	}
++
++	// Routes back on: the fast leg is available again and still Retail.
++	s.setPart(card, 0, 1)
++	if reason := s.partUnavailable(card, card.parts[1]); reason != "" {
++		t.Fatalf("the fast leg is still unavailable: %q", reason)
++	}
++	if s.draft.transport.Direct() {
++		t.Fatal("switching the routes back on changed the fast leg")
++	}
++}
+\ No newline at end of file
+diff --git a/cmd/nanolathe/retail_menu_options.go b/cmd/nanolathe/retail_menu_options.go
+index c1f0f46..654326f 100644
+--- a/cmd/nanolathe/retail_menu_options.go
++++ b/cmd/nanolathe/retail_menu_options.go
+@@ -133,6 +133,7 @@ var (
+ // one is found, copying them here would be two dead fields.
+ type retailOptionsSnapshot struct {
+ 	builderOptions      settings.BuilderOptions
++	transport           settings.TransportOptions
+ 	display             settings.Display
+ 	presentation        settings.Presentation
+ 	communityHealthBars bool
+@@ -615,6 +616,7 @@ func hideRetailBattleOptionsGadgets(window *gui.Window) {
+ func (g *gameShell) retailOptionsSnapshot() retailOptionsSnapshot {
+ 	s := retailOptionsSnapshot{
+ 		builderOptions:      g.builderOptions,
++		transport:           g.transport,
+ 		display:             g.display,
+ 		presentation:        g.presentation,
+ 		communityHealthBars: client.DamageBars(),
+@@ -645,6 +647,7 @@ func (g *gameShell) restoreRetailOptionsSnapshot(s retailOptionsSnapshot) {
+ 	g.setCommunityHealthBars(s.communityHealthBars)
+ 	g.setGameplay(s.gameplay)
+ 	g.setBuilderOptions(s.builderOptions)
++	g.transport = s.transport
+ 	oldMusicVolume, oldMusicMode, oldCDMode := g.audioPrefs.MusicVol, g.audioPrefs.MusicMode, g.audioPrefs.CDMode
+ 	g.audioPrefs = s.audio
+ 	g.audioPrefs.MusicVol, g.audioPrefs.MusicMode, g.audioPrefs.CDMode = oldMusicVolume, oldMusicMode, oldCDMode
+@@ -1636,7 +1639,7 @@ func (g *gameShell) setRetailShadowBits(on bool) {
+ func retailOptionsCue(key string) string {
+ 	switch key {
+ 	case "communityhud", "nhealth", "ncounters", "nreload", "nveteran", "ngroups", "nallies", "nweather", "nvictory",
+-		"builders", "bghold", "bgman", "bgroam", "bphold", "bpman", "bproam", "ncycle", "ndouble", "nhundred", "nswitchalt", "noverview",
++		"builders", "bghold", "bgman", "bgroam", "bphold", "bpman", "bproam", "ncycle", "ndouble", "nhundred", "nswitchalt", "noverview", "nroutes", "ntransport",
+ 		"placement", "npreview", "nroverlay", "norderdrag", "nteamnano", "nmexsnap", "nwrecksnap", "nsnapmod",
+ 		"nanolathe", "ngameplay", "nrender", "nfps", "nsidebar", "nuiscale", "nzoom", "nicons", "nradardots",
+ 		"nglow", "nwater", "nlights", "nfinish", "nheat", "nmarks", "nnano",
+@@ -1986,7 +1989,7 @@ func retailOptionsCueKey(name string) string {
+ 	switch name {
+ 	case "COMMUNITYHUD", "NHEALTH", "NCOUNTERS", "NRELOAD", "NVETERAN", "NGROUPS", "NALLIES", "NWEATHER", "NVICTORY":
+ 		return strings.ToLower(name)
+-	case "BUILDERS", "BGHOLD", "BGMAN", "BGROAM", "BPHOLD", "BPMAN", "BPROAM", "NCYCLE", "NDOUBLE", "NHUNDRED", "NSWITCHALT", "NOVERVIEW":
++	case "BUILDERS", "BGHOLD", "BGMAN", "BGROAM", "BPHOLD", "BPMAN", "BPROAM", "NCYCLE", "NDOUBLE", "NHUNDRED", "NSWITCHALT", "NOVERVIEW", "NROUTES", "NTRANSPORT":
+ 		return strings.ToLower(name)
+ 	case "NANOLATHE":
+ 		return "nanolathe"
+diff --git a/cmd/nanolathe/settings.go b/cmd/nanolathe/settings.go
+index a0d7980..ba122f9 100644
+--- a/cmd/nanolathe/settings.go
++++ b/cmd/nanolathe/settings.go
+@@ -89,6 +89,8 @@ func (g *gameShell) applySettings(s settings.Settings) {
+ 	// only what the key map can play (keymap.go).
+ 	g.keyMap = keyMapFromSettings(s.KeyBindings)
+ 	g.builderOptions = s.BuilderOptions
++	g.transport = s.Transport
++	g.transport.Normalize()
+ 	g.fullscreen = s.Fullscreen
+ 	g.monitor = s.Monitor
+ 	// The interface language is presentation only (language.go).
+@@ -245,6 +247,7 @@ func (g *gameShell) liveSettings() settings.Settings {
+ 		Gameplay:         g.gameplay.Normalize(),
+ 		GameplayFeatures: g.gameplayFeatures,
+ 		BuilderOptions:   g.builderOptions,
++		Transport:        g.transport,
+ 		// A selected library mod may temporarily supersede this saved mount
+ 		// input; unrelated writes keep it for the next base-content start
+ 		// (DESIGN_MODS_MUTATORS §4.3).
+diff --git a/internal/headless/runner.go b/internal/headless/runner.go
+index 064fecc..8ab31db 100644
+--- a/internal/headless/runner.go
++++ b/internal/headless/runner.go
+@@ -49,7 +49,10 @@ const (
+ // camera and HUD from the completed authoritative session [08 R-ENTRY-01
+ // §2–§8][I6].
+ type FreshBattleRequest struct {
+-	BuilderOptions   *orders.BuilderOptions
++	BuilderOptions *orders.BuilderOptions
++	// TransportRetail asks for the retail pickup and drop legs on transport
++	// routes rather than the loop linking cargo itself. Zero is the direct leg.
++	TransportRetail  bool
+ 	CommunitySources session.CommunitySources
+ 	Gameplay         gameplay.Mode
+ 	SelectedSide     int
+@@ -286,7 +289,7 @@ func ComposeFreshBattle(request FreshBattleRequest) (FreshBattle, error) {
+ 	case ScenarioCampaign:
+ 		sess, err = session.NewMissionWithEntryOptions(request.FS, request.Catalog, identity, request.Difficulty, request.SimulationSeed, request.CRTSeed, session.MissionEntryOptions{BuilderOptions: request.BuilderOptions, CommunitySources: request.CommunitySources, Gameplay: request.Gameplay, SelectedSide: request.SelectedSide, SelectedSideSet: request.SelectedSideSet, ContentLimits: request.ContentLimits, Mutators: request.Mutators, AIOverrides: request.AIOverrides}, request.Progress)
+ 	case ScenarioDirectOTA, ScenarioSkirmish, ScenarioSurvival:
+-		sess, err = session.NewSkirmishWithEntryOptions(request.FS, request.Catalog, cfg, session.SkirmishEntryOptions{BuilderOptions: request.BuilderOptions, CommunitySources: request.CommunitySources, Progress: request.Progress, ContentLimits: request.ContentLimits, Mutators: request.Mutators, Restrictions: request.Restrictions, AIOverrides: request.AIOverrides, AutomatedPlayers: request.AutomatedPlayers, SimArt: request.SimArt})
++		sess, err = session.NewSkirmishWithEntryOptions(request.FS, request.Catalog, cfg, session.SkirmishEntryOptions{BuilderOptions: request.BuilderOptions, TransportRetail: request.TransportRetail, CommunitySources: request.CommunitySources, Progress: request.Progress, ContentLimits: request.ContentLimits, Mutators: request.Mutators, Restrictions: request.Restrictions, AIOverrides: request.AIOverrides, AutomatedPlayers: request.AutomatedPlayers, SimArt: request.SimArt})
+ 	default:
+ 		err = fmt.Errorf("headless: unsupported fresh battle kind %q", kind)
+ 	}
+diff --git a/internal/i18n/locales/chinese.json b/internal/i18n/locales/chinese.json
+index d587ceb..da74bd4 100644
+--- a/internal/i18n/locales/chinese.json
++++ b/internal/i18n/locales/chinese.json
+@@ -687,6 +687,15 @@
+   "With nothing selected, Ctrl-drag marks the map for your allies: Alt a rectangle, Shift a line, Ctrl+Alt a circle, Ctrl+double-click a dot anywhere. The right button erases. Marks wear your player colour, replay with the battle and never fade.": "没有选中任何单位时,Ctrl 拖拽可在地图上为盟友做标记:Alt 画矩形,Shift 画直线,Ctrl+Alt 画圆,Ctrl 双击在指针处写字.右键擦除.标记使用你的玩家颜色,随录像回放,永不消失.",
+   "The map ink stroke width, in pixels; a solid dot is twice as wide. Click to step to the next width and wrap. The band starts at 4 px, the thinnest mark that still reads around a unit, and ends at 16 px. Applies to every new mark and to the live preview.": "地图墨迹的笔画粗细(像素),实心圆点为其两倍.点击切到下一档并循环.档位从 4 像素到 16 像素:4 像素是仍能在单位周围看清的最细笔画.对之后所有标记与实时预览生效.",
+   "Where a mark sits relative to the battlefield. On ground paints it into the terrain layer, so a unit walking over an annotation covers it the way it covers the ground it stands on; Foreground keeps it above every model, so nothing ever hides it. Ground reads as a drawing on the map, foreground as a note pinned to the camera.": "标记相对战场的位置.地面把标记画进地形层,走过去的单位会像盖住地面一样盖住它;前景让标记压在所有模型之上,任何东西都遮不住.地面像画在地图上,前景像贴在镜头前的便条.",
++  "// ===== 运输线路与快速装卸 (9) =====": "",
++  "Transport": "运输",
++  "Transport routes": "运输线路",
++  "Fast load/unload": "快速装卸",
++  "L and U draw a load box and a drop box": "L 和 U 画出装载框与卸载框",
++  "Retail plays the hull's own arms": "原版播放船体自身的抓放动作",
++  "Fast": "快速",
++  "Enable Transport routes first.": "请先开启运输线路.",
++  "Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Fast load/unload lifts cargo aboard and sets it down from the route itself, one piece at a time and never on ground that cannot hold it. Retail plays the hull's own pickup and drop animations instead; a carrier whose script has neither is always handled directly.": "运输线路用 L 和 U 画出装载框与卸载框,你派上去的运输单位就在两者之间往返.快速装卸由线路自己把货物收进舱里,再放到能站住的地面上,一次一件.零售模式改为播放船体自带的抓放动作;脚本里两个动作都没有的运输单位始终按直接装卸处理.",
+   "// ===== 遭遇战设置 (11) =====": "",
+   "Allied Sight": "共享视野",
+   "Clear All": "全部清除",
+diff --git a/internal/movement/cargo.go b/internal/movement/cargo.go
+index c775428..0b2ad85 100644
+--- a/internal/movement/cargo.go
++++ b/internal/movement/cargo.go
+@@ -628,10 +628,59 @@ func (s *System) TryUnload(w *units.World, carrierHandle, cargoHandle pool.Handl
+ 	if !s.ValidateUnloadSite(w, cargoHandle, dropX, dropZ, s.Terrain) {
+ 		return false, UnableUnloadMessage // verbatim [04 §10.2]
+ 	}
++	// The release that follows deliberately writes no position: `[04 R-AIR-01
++	// §10]` item 2 keeps the cargo at its hang point and lets its own next mover
++	// tick place it. That is right for an aircraft putting cargo down at the
++	// point it is already hovering over, and wrong for a hull: the hang point is
++	// the deck, the deck is wherever the ship is, and a ship unloads offshore.
++	// Every piece then landed on the hull's own cell -- the first one looked
++	// released because its own mover walked it, the rest stacked on the same
++	// water cell and never moved again. The site this call just validated is
++	// where the piece goes, so put it there: the release then has nothing left
++	// to guess.
+ 	s.releaseUnloadCargo(w, carrier, cargo)
++	s.placeUnloadedCargo(w, cargo, dropX, dropZ)
+ 	return true, ""
+ }
+ 
++// placeUnloadedCargo writes a just-released piece onto its validated site.
++//
++// This is the direct position commit of `[04 R-COLL-01 §4]`, reached through
++// PlaceUnit: it clears the old footprint, writes XYZ, stamps the new one and
++// publishes. The stamp matters as much as the position -- the drop mark list
++// reads each unit's committed X/Z to decide which cells are taken, so a piece
++// that is only re-linked and never placed leaves its site looking free and the
++// next piece lands on top of it.
++func (s *System) placeUnloadedCargo(w *units.World, cargo *units.Unit, x, z numeric.Fixed) {
++	if s == nil || w == nil || cargo == nil || cargo.Def == nil {
++		return
++	}
++	y := cargo.Y
++	if t := s.Terrain; t != nil {
++		if cargo.Def.Floater {
++			// A floater rests on the surface line, not on the bed
++			// [04 R-MOV-01 §5]: the ground correction writes exactly this.
++			y = numeric.Fixed((int64(t.SeaLevel) - int64(cargo.Def.Waterline)) << 16)
++		} else {
++			y = t.HeightAt(x, z)
++			if y < 0 {
++				y = cargo.Y
++			}
++		}
++	}
++	// The leg it was flying is over: a cargo that keeps its velocity walks off
++	// the site the moment it is released, which puts it back on the hull.
++	if st := handleRow(s.Steers, cargo.Handle); st != nil {
++		st.Speed = 0
++		st.PendingHeading = st.Heading
++	}
++	if fl := handleRow(s.Flights, cargo.Handle); fl != nil {
++		fl.VX, fl.VY, fl.VZ = 0, 0, 0
++		fl.Speed = 0
++	}
++	s.PlaceUnit(orders.PlaceRequest{Unit: cargo.Handle, X: x, Y: y, Z: z})
++}
++
+ // releaseUnloadCargo follows an accepted unload-site test. The executor's
+ // retained target owns that test, while the current list head is released;
+ // revalidating the head here would change that distinction after a reattach
+diff --git a/internal/orders/binding.go b/internal/orders/binding.go
+index 4293b3f..e51245b 100644
+--- a/internal/orders/binding.go
++++ b/internal/orders/binding.go
+@@ -175,6 +175,15 @@ type AirGoalRequest struct {
+ 	Flags   uint16
+ }
+ 
++// TransportPolicy carries the player's transport handling preference into the
++// loop.
++type TransportPolicy interface {
++	// DirectTransport reports whether the loop should link and release cargo
++	// itself. False asks for the retail orders and the hull's own script, one
++	// piece at a time.
++	DirectTransport() bool
++}
++
+ // PlaceRequest names one live unit and the world position a handler is
+ // committing it to, for the direct position commit of [04 R-COLL-01 §4]. It
+ // carries no radius, no node and no mode: the setter writes the position it is
+@@ -280,6 +289,17 @@ type FeatureView struct {
+ // WorldQueryAdapter owns deterministic target/feature lookup and geometry
+ // queries. ForEachUnit and ForEachFeature must invoke callbacks in retail pool
+ // order; callers must not replace them with map traversal [P0-00 A,D][I1].
++// TransportCommit is the engine's transport linkage commit, offered to the
++// order layer so a loop can attach and detach cargo whose script does not.
++//
++// AttachCargo links cargo to carrier the way an accepted `attach-unit` does;
++// DetachCargo releases it onto (x, z) the way an accepted unload does, and must
++// refuse a site the terrain validator refuses.
++type TransportCommit interface {
++	AttachCargo(carrier, cargo pool.Handle) bool
++	DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool
++}
++
+ type WorldQueryAdapter struct {
+ 	// Per-slot installation provenance, never gameplay or wire state (§16.3.59).
+ 	checkpointProofs checkpointWorldQueryAdapterProofs
+@@ -295,6 +315,29 @@ type WorldQueryAdapter struct {
+ 	forEachFeature      func(func(FeatureView) bool)
+ 	terrainHeight       func(numeric.Fixed, numeric.Fixed) (numeric.Fixed, bool)
+ 	seaLevel            func() uint8
++	// Transport is the loop's own transport linkage commit. Retail reaches the
++	// linkage inside the carrier's `TransportPickup` / `TransportDrop` script
++	// callbacks, and this package cannot import the movement package that owns
++	// the commit. A MOD transport that drives loading from its own state leaves
++	// those callbacks empty, so the executor re-arms for ever and the loop walks
++	// past a box that is full. Transport lets the loop make the linkage itself
++	// once the executor has given up. Nil keeps the retail path alone.
++	//
++	// It is an interface, not a callback: the checkpoint callback inventory is
++	// the order layer's schema, and an engine capability must not change it.
++	Transport TransportCommit
++	// TransportPolicy is the player's load/unload preference. The loop can do
++	// a leg two ways: dispatch the retail `Ground_Pickup` / `Ground_Drop` order
++	// and let the hull's script perform it one piece at a time, or link and
++	// release the cargo itself, which skips the hull's arm animation entirely.
++	// Which one a player wants is a preference, so it is read from here rather
++	// than fixed in the loop. Nil keeps the retail path.
++	//
++	// Like Transport it is an interface, not a callback: the checkpoint
++	// callback inventory is the order layer's schema and a preference must not
++	// change it.
++	TransportPolicy TransportPolicy
++
+ 	// DeclaresAlliance is the one-directional row read of [05 R-SHARE-01 §1]:
+ 	// row A of `from` indexed by `toward`. `Hostile` above answers the
+ 	// symmetric question the command resolver asks [04 R-ORD-02 §1]; this
+diff --git a/internal/orders/binding_callbacks.go b/internal/orders/binding_callbacks.go
+index e5269d4..d770969 100644
+--- a/internal/orders/binding_callbacks.go
++++ b/internal/orders/binding_callbacks.go
+@@ -380,6 +380,11 @@ type WorldQueryAdapterConfig struct {
+ 	SeaLevel            func() uint8
+ 	DeclaresAlliance    func(from, toward uint8) bool
+ 	MappingWord         func(tileX, tileZ int32) (uint16, bool)
++	// Transport is the loop's fallback linkage commit; see TransportCommit.
++	Transport TransportCommit
++	// TransportPolicy is the loop's load/unload preference; see
++	// TransportPolicy.
++	TransportPolicy TransportPolicy
+ }
+ 
+ // NewWorldQueryAdapter copies configuration without invoking any callback.
+@@ -399,6 +404,8 @@ func newWorldQueryAdapter(c WorldQueryAdapterConfig, authority *checkpoint.Bindi
+ 	b.SetSeaLevelWithCheckpointBinding(c.SeaLevel, authority)
+ 	b.SetDeclaresAllianceWithCheckpointBinding(c.DeclaresAlliance, authority)
+ 	b.SetMappingWordWithCheckpointBinding(c.MappingWord, authority)
++	b.Transport = c.Transport
++	b.TransportPolicy = c.TransportPolicy
+ 	return b
+ }
+ 
+diff --git a/internal/orders/transport_loop.go b/internal/orders/transport_loop.go
+index 2378a7a..5e8e070 100644
+--- a/internal/orders/transport_loop.go
++++ b/internal/orders/transport_loop.go
+@@ -1352,6 +1352,35 @@ const transportLoopDropFan = 8
+ // drifting around a cluttered coastline does not keep a stale path.
+ const transportLoopApproachRefresh = 24
+ 
++// CancelTransportLoop drops every transport loop record from the carrier's
++// queue. A hand-issued order takes a hull off its route: the loop's record sits
++// at the head and re-installs a goal on every pass, so an order pushed behind it
++// never runs and the hull drives back to its box. Clearing the route first lets
++// the hand command be the only thing left to do.
++func CancelTransportLoop(u *units.Unit) int {
++	if u == nil {
++		return 0
++	}
++	q := QueueForUnit(u)
++	if q == nil {
++		return 0
++	}
++	id := Lookup("Transport_Loop")
++	if id == 0 {
++		return 0
++	}
++	removed := 0
++	for i := len(q.primary) - 1; i >= 0; i-- {
++		n := q.primary[i]
++		if n == nil || n.ID != id {
++			continue
++		}
++		q.unlinkPrimary(n)
++		removed++
++	}
++	return removed
++}
++
+ // CancelTransportLoopMatching drops this carrier's transport loop records whose
+ // two rectangles match words' first eight words exactly. The shared zone layer
+ // calls it when a seat deletes an area: a loop whose box no longer exists keeps
+@@ -1391,6 +1420,350 @@ func CancelTransportLoopMatching(u *units.Unit, words []uint32) int {
+ 	return removed
+ }
+ 
++// ---------------------------------------------------------------------------
++// Direct legs
++//
++// A route's leg used to have one way of running: dispatch the retail
++// Ground_Pickup / Ground_Drop at the head and let the hull's own script do the
++// linkage, one piece at a time, with the arm animation. That is the retail look
++// and it stays available, but it cannot be the only way. A hull whose script
++// carries no pickup or drop callback never links anything at all; a box drawn on
++// the shore sits outside the arm's reach, so the piece is refused for ever; and
++// every leg costs the script's whole performance before the loop may admit it
++// failed. The result on screen was ships parked at a box that never loaded or
++// never unloaded.
++//
++// A direct leg links and releases the cargo itself, in the pass that decides to
++// do it: the piece is drawn to the hull and attached; the hull drives at the
++// drop box and each piece is placed on a free cell inside it. No order is
++// spawned, no script runs, and a leg takes as long as the drive.
++//
++// The phases carry their own numbers, past the retail 0..4, so a record can
++// never run half of one machine and half of the other: the handler reads the
++// preference once at entry and the stored phase says which machine it is in.
++
++const (
++	transportLoopPhaseDirectLoad     = 10
++	transportLoopPhaseDirectApproach = 11
++	transportLoopPhaseDirectRelease  = 12
++	transportLoopPhaseDirectSettle   = 13
++
++	// transportLoopReach is how far a piece may stand and still be linked
++	// without walking to the hull: a Hulk is six cells across, so six cells
++	// from its centre is a piece at the hull rather than one across the box.
++	transportLoopReach = numeric.Fixed(6 * 16 << 16)
++
++	// transportLoopGatherRefresh is how often a walking piece is reminded where
++	// the hull is. Re-issuing on every pass would replace its own approach
++	// record each tick and it would never arrive.
++	transportLoopGatherRefresh = 20
++
++	// transportLoopStallTicks is how long a carrier may sit at the same spot on
++	// the way to the drop box before the loop stops waiting for a legal berth
++	// and releases from where it floats. A box on the shore has no berth for a
++	// hull, so without this the approach never ends.
++	transportLoopStallTicks = 45
++)
++
++// transportLoopDirectCommit returns the engine commit a direct leg uses.
++func transportLoopDirectCommit(qb *QueueBinding) TransportCommit {
++	if qb == nil {
++		return nil
++	}
++	return qb.World.Transport
++}
++
++// transportLoopDirect reports whether a leg is run by the loop itself. Both
++// halves must be present: without the commit there is nothing to call, and a
++// player who asked for the retail handling gets it.
++func transportLoopDirect(qb *QueueBinding) bool {
++	if transportLoopDirectCommit(qb) == nil {
++		return false
++	}
++	if p := qb.World.TransportPolicy; p != nil && !p.DirectTransport() {
++		return false
++	}
++	return true
++}
++
++// transportLoopDirectHandler runs one direct leg.
++func transportLoopDirectHandler(u *units.Unit, n *Node, pickup, drop transportLoopRect, q *Queue, tick uint32) Code {
++	qb := q.Binding()
++	commit := transportLoopDirectCommit(qb)
++	switch n.Phase {
++	case 0, transportLoopPhaseDirectLoad:
++		return transportLoopDirectLoad(u, n, qb, commit, pickup, drop, tick)
++	case transportLoopPhaseDirectApproach:
++		return transportLoopDirectApproach(u, n, qb, drop, tick)
++	case transportLoopPhaseDirectRelease:
++		return transportLoopDirectRelease(u, n, qb, commit, drop, tick)
++	case transportLoopPhaseDirectSettle:
++		return transportLoopDirectSettle(u, n, tick)
++	}
++	// A record written by the retail machine enters this one at the load scan.
++	n.Phase = transportLoopPhaseDirectLoad
++	return 2
++}
++
++// transportLoopDirectLoad scans the load box, draws a piece in and attaches it.
++// One piece per pass, so a cargo list that grew is observed before the next
++// attempt and a full hold is noticed on the tick it fills.
++func transportLoopDirectLoad(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, pickup, drop transportLoopRect, tick uint32) Code {
++	if tick%15 == 0 {
++		transportLoopClearDropBox(u, qb, drop, pickup, tick)
++	}
++	if tick%30 == 0 {
++		transportLoopFillBox(u, qb, pickup, tick)
++	}
++	// Head for the drop box. Everything the load arm remembers is cleared here:
++	// the next load starts at the near end of a freshly built list.
++	toDrop := func() Code {
++		n.Param1, n.Param2, n.Param3 = 0, 0, 0
++		n.RetailSubtypeUnitB = 0
++		n.GuardY = 0
++		n.Flags &^= transportLoopFlagLoadApproachDone
++		n.Phase = transportLoopPhaseDirectApproach
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	// A hold with no room, or a box that refused the cap, leaves for the drop
++	// box as soon as there is something aboard to drop.
++	if !transportLoopHasRoom(u) || n.GuardY >= transportLoopLoadGiveUp {
++		if len(u.Attachment.Cargo) != 0 {
++			return toDrop()
++		}
++	}
++	cands := transportLoopCandidates(u, pickup)
++	if len(cands) == 0 {
++		if tick%30 == 0 {
++			workStatus(u, statusCant, transportLoopEmptyAreaText)
++		}
++		n.Deadline = int32(tick + transportLoopIdleRescan)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	cursor := int(n.RetailSubtypeUnitB)
++	if cursor < 0 || cursor >= len(cands) {
++		cursor = 0
++	}
++	target := cands[cursor]
++	dx, dz := target.X-u.X, target.Z-u.Z
++	if dx < 0 {
++		dx = -dx
++	}
++	if dz < 0 {
++		dz = -dz
++	}
++	if dx > transportLoopReach || dz > transportLoopReach {
++		// Out of reach: gather it. One move toward the hull, refreshed, so a
++		// piece across the box walks over instead of waiting for the hull — in
++		// an inland box the hull can never come to it at all.
++		if n.Param2 == 0 || tick-n.Param2 > transportLoopGatherRefresh {
++			transportLoopGather(u, target, tick)
++			n.Param2 = tick
++		}
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	n.Param2 = 0
++	if commit.AttachCargo(u.Handle, target.Handle) {
++		n.GuardY = 0
++		if !transportLoopHasRoom(u) {
++			return toDrop()
++		}
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	// The engine refused this piece: it is not cargo for this hull, or it is
++	// already carried. Step over it rather than retrying it every tick, and let
++	// the refusal cap end the leg so a box of buildings cannot spin here.
++	n.GuardY++
++	n.RetailSubtypeUnitB = pool.Handle(cursor + 1)
++	n.Deadline = int32(tick + 1)
++	n.DynamicGate |= gateDeadline
++	return 2
++}
++
++// transportLoopGather sends one piece a short move toward the carrier.
++func transportLoopGather(carrier, piece *units.Unit, tick uint32) {
++	if carrier == nil || piece == nil {
++		return
++	}
++	q := QueueOfUnit(piece)
++	if q == nil {
++		return
++	}
++	id := Lookup("Move_Ground")
++	if piece.Def != nil && piece.Def.CanFly {
++		id = Lookup("VTOL_Move")
++	}
++	if id == 0 {
++		return
++	}
++	q.Push(id, NewNodeForOrder(id, 0, carrier.X, carrier.Y, carrier.Z, tick, piece.Handle, false))
++}
++
++// transportLoopDirectApproach drives the hull at the drop box and hands over to
++// the release arm. The box is inside the hull's footprint only for a ground
++// carrier (a yard's landing pad, a shore box a tank can enter); a ship's box
++// sits on the shore it can never enter, so arrival is "as close as it gets",
++// and a hull that stops making progress releases from where it floats.
++func transportLoopDirectApproach(u *units.Unit, n *Node, qb *QueueBinding, drop transportLoopRect, tick uint32) Code {
++	if len(u.Attachment.Cargo) == 0 {
++		n.Phase = transportLoopPhaseDirectLoad
++		n.Param1, n.Param2, n.Param3 = 0, 0, 0
++		n.Flags &^= transportLoopFlagLoadApproachDone
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	cargo := transportLoopTopCargo(u, qb)
++	stops := transportLoopStops(drop, qb, cargo, u.X, u.Z)
++	if len(stops) == 0 {
++		// No cell inside the box can take this piece. Try the rectangle one
++		// cell wider before standing off: the box's own edges are inside the
++		// hull's shadow when it parks, and the hull's cell reads as taken.
++		if n.GuardX == 0 {
++			n.GuardX = 1
++			wide := transportLoopWideRect(drop)
++			if w := transportLoopStops(wide, qb, cargo, u.X, u.Z); len(w) != 0 {
++				stops = w
++			}
++		}
++		if len(stops) == 0 {
++			if tick%30 == 0 {
++				workStatus(u, statusCant, transportLoopNoDropCellText)
++			}
++			n.Deadline = int32(tick + transportLoopIdleRescan)
++			n.DynamicGate |= gateDeadline
++			return 2
++		}
++	}
++	release := func() Code {
++		n.Phase = transportLoopPhaseDirectRelease
++		n.Param2 = 0
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	// Inside the box, or close enough that the near cell is a placement the
++	// commit accepts: nothing left to drive for.
++	if drop.inside(u.X, u.Z) || drop.near(u.X, u.Z, transportLoopExitSlack) {
++		return release()
++	}
++	if n.Param1 == 0 {
++		n.Param1 = tick // this drive's window starts now
++	}
++	// The box has no berth for this hull (it is on the shore) or the way there
++	// is blocked: stop waiting on a goal that will never be reached and release
++	// from where the hull floats. Every cell is still validated by the commit,
++	// so a hull out of reach simply walks its retry counter to the rescan.
++	if tick-n.Param1 > transportLoopStallTicks {
++		return release()
++	}
++	x, z := stops[0][0], stops[0][1]
++	if x != n.GoalX || z != n.GoalZ || tick-n.Param2 > transportLoopApproachRefresh {
++		installTransportGoal(u, n, x, u.Y, z, 0)
++		n.GoalX, n.GoalZ = x, z
++		n.Param2 = tick
++	}
++	n.Deadline = int32(tick + 1)
++	n.DynamicGate |= gateDeadline
++	return 2
++}
++
++// transportLoopDirectRelease places one piece on a free cell inside the box.
++// The commit validates the site itself, so a cell the terrain refuses costs one
++// attempt and the next cell is tried in the same pass; four cells per pass keeps
++// a box full of refusals from spinning, and the retry counter moves the start
++// point so a box with one bad cell is not stuck on it.
++func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, drop transportLoopRect, tick uint32) Code {
++	// The piece to set down is the list head. The handle is enough for the
++	// commit, so a queue whose lookup is not installed still unloads: the
++	// terrain test then runs with no cargo shape, which only widens the mark
++	// list and leaves the refusal to the commit itself.
++	cargo := transportLoopTopCargo(u, qb)
++	var handle pool.Handle
++	if cargo != nil {
++		handle = cargo.Handle
++	} else if len(u.Attachment.Cargo) != 0 {
++		handle = u.Attachment.Cargo[len(u.Attachment.Cargo)-1]
++	}
++	if handle == 0 {
++		n.Phase = transportLoopPhaseDirectLoad
++		n.Param1, n.Param2, n.Param3 = 0, 0, 0
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	stops := transportLoopStops(drop, qb, cargo, u.X, u.Z)
++	if len(stops) == 0 {
++		if w := transportLoopStops(transportLoopWideRect(drop), qb, cargo, u.X, u.Z); len(w) != 0 {
++			stops = w
++		}
++	}
++	start := transportLoopUnloadStart(u, n.Param2, len(stops))
++	tried := 0
++	for i := 0; i < len(stops) && tried < 4; i++ {
++		s := stops[(start+i)%len(stops)]
++		if commit.DetachCargo(u.Handle, handle, s[0], s[1]) {
++			releaseGoal(u, n)
++			n.Param1, n.Param2 = 0, 0
++			n.Param3 = tick
++			n.Phase = transportLoopPhaseDirectSettle
++			n.Deadline = int32(tick + 1)
++			n.DynamicGate |= gateDeadline
++			return 2
++		}
++		tried++
++	}
++	// Every cell this pass was refused. Step the retry index and drive again:
++	// the next pass rebuilds the list from the ground, so a cell freed by a
++	// piece that walked off its own landing becomes available on its own.
++	n.Param2++
++	if n.Param2 > transportLoopUnloadRetries {
++		// The box takes none of this piece anywhere. Stand off and rescan rather
++		// than park on the approach arm: a hull that sits there reads as the
++		// order having done nothing.
++		if tick%30 == 0 {
++			workStatus(u, statusCant, transportLoopNoDropCellText)
++		}
++		n.Param1, n.Param2 = 0, 0
++		n.Phase = transportLoopPhaseDirectLoad
++		n.Deadline = int32(tick + transportLoopIdleRescan)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	n.Param1 = 0 // a fresh stall window for the next drive
++	n.Phase = transportLoopPhaseDirectApproach
++	n.Deadline = int32(tick + 1)
++	n.DynamicGate |= gateDeadline
++	return 2
++}
++
++// transportLoopDirectSettle lets the placed piece stamp its own cell before the
++// next one is dropped, then goes back for more.
++func transportLoopDirectSettle(u *units.Unit, n *Node, tick uint32) Code {
++	if tick-n.Param3 < transportLoopUnloadSettleTicks {
++		n.Deadline = int32(tick + 1)
++		n.DynamicGate |= gateDeadline
++		return 2
++	}
++	if len(u.Attachment.Cargo) != 0 {
++		n.Phase = transportLoopPhaseDirectApproach
++	} else {
++		n.Phase = transportLoopPhaseDirectLoad
++	}
++	n.Param1, n.Param2, n.Param3 = 0, 0, 0
++	n.RetailSubtypeUnitB = 0
++	n.Deadline = int32(tick + 1)
++	n.DynamicGate |= gateDeadline
++	return 2
++}
++
+ // transportLoopHandler is the record machine.
+ //
+ //	0 scan the pickup area: loaded already -> 2; candidate found -> spawn the
+@@ -1416,6 +1789,11 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
+ 	if q == nil {
+ 		return 7
+ 	}
++	// The loop links and releases the cargo itself unless the player asked for
++	// the retail handling; see the direct legs above.
++	if transportLoopDirect(q.Binding()) {
++		return transportLoopDirectHandler(u, n, pickup, drop, q, tick)
++	}
+ 	// Every arm below assigns n.Phase itself and returns 2 ("continue
+ 	// unchanged"). Returning 1 would increment the phase the arm just wrote and
+ 	// skip a step: the approach arm's 2 -> 3 advance became 2 -> 4, so the loop
+@@ -1570,12 +1948,6 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
+ 		n.Deadline = int32(tick + transportLoopIdleRescan)
+ 		n.DynamicGate |= gateDeadline
+ 		return 2
+-		// Every pass re-arms one tick ahead. The scan reads the ground fresh on
+-		// each pass, and a box that someone fills a second from now has to be
+-		// answered on the next tick, not after the generic backoff.
+-		n.Deadline = int32(tick + 1)
+-		n.DynamicGate |= gateDeadline
+-		return 2
+ 	case 1:
+ 		if len(u.Attachment.Cargo) > int(n.GuardX) {
+ 			n.RetailSubtypeUnitA = 0 // the reservation is spent
+diff --git a/internal/orders/transport_loop_direct_test.go b/internal/orders/transport_loop_direct_test.go
+new file mode 100644
+index 0000000..8ecc5f7
+--- /dev/null
++++ b/internal/orders/transport_loop_direct_test.go
+@@ -0,0 +1,209 @@
++package orders
++
++import (
++	"testing"
++
++	"github.com/nanolathe-gg/nanolathe/internal/content"
++	"github.com/nanolathe-gg/nanolathe/internal/pool"
++	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
++	"github.com/nanolathe-gg/nanolathe/internal/units"
++)
++
++// directCommit stands in for the engine commit the loop calls in a direct leg.
++// It performs the linkage the way the movement package does: the cargo leaves
++// the world walk and joins the carrier's list, and a release writes the site.
++type directCommit struct {
++	units    map[pool.Handle]*units.Unit
++	carrier  *units.Unit
++	attached []pool.Handle
++	dropped  [][3]numeric.Fixed
++	// occupied mirrors the placement blocker: a cell a piece already stands on
++	// is refused, exactly as ValidateUnloadSite refuses it against the stamped
++	// footprint.
++	occupied map[[2]numeric.Fixed]pool.Handle
++}
++
++func (d *directCommit) AttachCargo(carrier, cargo pool.Handle) bool {
++	c := d.units[cargo]
++	if c == nil {
++		return false
++	}
++	d.carrier.Attachment.Cargo = append(d.carrier.Attachment.Cargo, cargo)
++	c.Attachment.Carrier = carrier
++	d.attached = append(d.attached, cargo)
++	return true
++}
++
++func (d *directCommit) DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
++	c := d.units[cargo]
++	if c == nil {
++		return false
++	}
++	cell := [2]numeric.Fixed{x, z}
++	if d.occupied == nil {
++		d.occupied = map[[2]numeric.Fixed]pool.Handle{}
++	}
++	if other, taken := d.occupied[cell]; taken && other != cargo {
++		return false
++	}
++	kept := d.carrier.Attachment.Cargo[:0]
++	for _, h := range d.carrier.Attachment.Cargo {
++		if h != cargo {
++			kept = append(kept, h)
++		}
++	}
++	d.carrier.Attachment.Cargo = kept
++	c.Attachment.Carrier = 0
++	c.X, c.Z = x, z
++	d.occupied[cell] = cargo
++	d.dropped = append(d.dropped, [3]numeric.Fixed{numeric.Fixed(cargo), x, z})
++	return true
++}
++
++// directWorld builds a shoreline world: water west of x=100 cells, land east of
++// it, and one floating carrier with a hold of two.
++func directWorld(pieces ...*units.Unit) (*units.Unit, *directCommit, *QueueBinding) {
++	carrier := &units.Unit{
++		Handle: 1,
++		X:      numeric.Fixed(768 << 16), Z: numeric.Fixed(512 << 16),
++		Def: &content.UnitDef{CanLoad: true, TransportCapacity: 2, Floater: true},
++	}
++	commit := &directCommit{units: map[pool.Handle]*units.Unit{carrier.Handle: carrier}, carrier: carrier}
++	for _, p := range pieces {
++		commit.units[p.Handle] = p
++	}
++	b := &QueueBinding{World: NewWorldQueryAdapter(WorldQueryAdapterConfig{
++		ForEachUnit: func(visit func(pool.Handle, *units.Unit) bool) {
++			visit(carrier.Handle, carrier)
++			for _, p := range pieces {
++				if !visit(p.Handle, p) {
++					return
++				}
++			}
++		},
++		LookupUnit: func(h pool.Handle) *units.Unit { return commit.units[h] },
++		TerrainHeight: func(x, _ numeric.Fixed) (numeric.Fixed, bool) {
++			if x < numeric.Fixed(1600<<16) {
++				return 0, true
++			}
++			return numeric.Fixed(50 << 16), true
++		},
++		SeaLevel:  func() uint8 { return 10 },
++		Transport: commit,
++	})}
++	return carrier, commit, b
++}
++
++// TestTransportLoopDirectLinksCargoWithoutSpawningAnOrder: a piece standing at
++// the hull goes aboard in the pass, with no pickup record queued at all. The
++// retail leg is the one that spawns Ground_Pickup and waits for the arm; a
++// direct leg must never leave a record behind, because that wait is what made a
++// shore box look like a transport that never loaded.
++func TestTransportLoopDirectLinksCargoWithoutSpawningAnOrder(t *testing.T) {
++	piece := &units.Unit{
++		Handle: 2,
++		X:      numeric.Fixed(800 << 16), Z: numeric.Fixed(512 << 16),
++		Def: &content.UnitDef{TransportSize: 1, CanMove: true},
++	}
++	carrier, commit, b := directWorld(piece)
++	q := BindQueueBinding(carrier, b)
++	n := &Node{ID: Lookup("Transport_Loop"), RetailSubtypeWords32: PackTransportLoopWords(0, 384<<16, 1024<<16, 256<<16, 3200<<16, 384<<16, 1024<<16, 256<<16, nil)}
++	pickup, drop, ok := transportLoopRects(n)
++	if !ok {
++		t.Fatal("the record's rectangles did not read back")
++	}
++	for tick := uint32(1); tick < 10; tick++ {
++		if code := transportLoopDirectHandler(carrier, n, pickup, drop, q, tick); code != 2 {
++			t.Fatalf("tick %d: handler returned %d, want continue", tick, code)
++		}
++	}
++	if len(commit.attached) != 1 || commit.attached[0] != piece.Handle {
++		t.Fatalf("attached %v, want the one piece at the hull", commit.attached)
++	}
++	if len(q.primary) != 0 {
++		t.Fatalf("a direct leg queued %d records; the retail leg is the one that spawns a pickup", len(q.primary))
++	}
++}
++
++// retailPolicy asks for the hull's own arms.
++type retailPolicy struct{}
++
++func (retailPolicy) DirectTransport() bool { return false }
++
++// TestTransportLoopRetailPolicyStillSpawnsThePickup: a player who chose the
++// retail handling gets the retail leg, untouched — the direct machine is a
++// choice, not a replacement.
++func TestTransportLoopRetailPolicyStillSpawnsThePickup(t *testing.T) {
++	piece := &units.Unit{
++		Handle: 2,
++		X:      numeric.Fixed(800 << 16), Z: numeric.Fixed(512 << 16),
++		Def: &content.UnitDef{TransportSize: 1, CanMove: true},
++	}
++	carrier, commit, b := directWorld(piece)
++	b.World.TransportPolicy = retailPolicy{}
++	q := BindQueueBinding(carrier, b)
++	n := &Node{ID: Lookup("Transport_Loop"), RetailSubtypeWords32: PackTransportLoopWords(0, 384<<16, 1024<<16, 256<<16, 3200<<16, 384<<16, 1024<<16, 256<<16, nil)}
++	pickup, drop, ok := transportLoopRects(n)
++	if !ok {
++		t.Fatal("the record's rectangles did not read back")
++	}
++	if transportLoopDirect(b) {
++		t.Fatal("the retail policy was read as a direct leg")
++	}
++	for tick := uint32(1); tick < 4; tick++ {
++		if code := transportLoopHandler(carrier, n, 0, tick); code != 2 {
++			t.Fatalf("tick %d: handler returned %d", tick, code)
++		}
++	}
++	if len(commit.attached) != 0 {
++		t.Fatalf("the direct commit ran under the retail policy: %v", commit.attached)
++	}
++	if len(q.primary) == 0 {
++		t.Fatal("the retail leg spawned no pickup record")
++	}
++	_ = pickup
++	_ = drop
++}
++
++// TestTransportLoopDirectDropsEveryPieceInsideTheBox: a loaded hull puts each
++// piece on its own cell inside the drop box, and two pieces never share one.
++func TestTransportLoopDirectDropsEveryPieceInsideTheBox(t *testing.T) {
++	a := &units.Unit{Handle: 2, Def: &content.UnitDef{TransportSize: 1, CanMove: true}}
++	c := &units.Unit{Handle: 3, Def: &content.UnitDef{TransportSize: 1, CanMove: true}}
++	carrier, commit, b := directWorld(a, c)
++	carrier.X, carrier.Z = numeric.Fixed(1640<<16), numeric.Fixed(480<<16) // just offshore
++	carrier.Attachment.Cargo = []pool.Handle{a.Handle, c.Handle}
++	a.Attachment.Carrier, c.Attachment.Carrier = carrier.Handle, carrier.Handle
++	q := BindQueueBinding(carrier, b)
++	n := &Node{ID: Lookup("Transport_Loop"), RetailSubtypeWords32: PackTransportLoopWords(0, 384<<16, 1024<<16, 256<<16, 1600<<16, 384<<16, 1024<<16, 256<<16, nil)}
++	pickup, drop, ok := transportLoopRects(n)
++	if !ok {
++		t.Fatal("the record's rectangles did not read back")
++	}
++	for tick := uint32(1); tick < 80 && len(commit.dropped) < 2; tick++ {
++		if code := transportLoopDirectHandler(carrier, n, pickup, drop, q, tick); code != 2 {
++			t.Fatalf("tick %d: handler returned %d, want continue", tick, code)
++		}
++	}
++	if len(commit.dropped) != 2 {
++		t.Fatalf("dropped %d pieces, want both", len(commit.dropped))
++	}
++	seen := map[[2]numeric.Fixed]bool{}
++	for _, d := range commit.dropped {
++		x, z := d[1], d[2]
++		if x < drop.X || x > drop.X+drop.W || z < drop.Z || z > drop.Z+drop.H {
++			t.Fatalf("piece dropped at (%v,%v), outside the box", x, z)
++		}
++		if x < numeric.Fixed(1600<<16) {
++			t.Fatalf("piece dropped on water at x=%v", x)
++		}
++		cell := [2]numeric.Fixed{x, z}
++		if seen[cell] {
++			t.Fatalf("two pieces dropped on the same cell %v", cell)
++		}
++		seen[cell] = true
++	}
++	if len(carrier.Attachment.Cargo) != 0 {
++		t.Fatalf("the hold still lists %d pieces", len(carrier.Attachment.Cargo))
++	}
++}
+diff --git a/internal/replay/compose.go b/internal/replay/compose.go
+index 38ec6b4..b166ca7 100644
+--- a/internal/replay/compose.go
++++ b/internal/replay/compose.go
+@@ -104,5 +104,8 @@ func Compose(h Header, c Content) (*session.Session, error) {
+ 		}
+ 		return nil, err
+ 	}
++	// The recording's transport handling, so the playback runs the legs the
++	// battle ran. A header without the field played the direct link.
++	s.SetTransportRetail(transportRetailFromHeader(h))
+ 	return s, nil
+ }
+diff --git a/internal/replay/record.go b/internal/replay/record.go
+index 038fde9..538b126 100644
+--- a/internal/replay/record.go
++++ b/internal/replay/record.go
+@@ -49,6 +49,9 @@ func SinglePlayerHeader(s *session.Session, config session.EffectiveMatchConfig)
+ 	if digest, ok := s.SimulationContentDigest(); ok {
+ 		h.Identity.Content = digest
+ 	}
++	// The transport handling this battle runs under, so an accepter plays the
++	// same legs rather than whatever its own device is set to.
++	h.Extensions = withTransportMode(h.Extensions, s.TransportRetail())
+ 	return h, nil
+ }
+ 
+@@ -72,6 +75,9 @@ func OnlineHeader(s *session.Session, config session.EffectiveMatchConfig, ident
+ 		return Header{}, err
+ 	}
+ 	h.Identity = identity
++	// The transport handling the seat's battle ran under, for the same reason
++	// the single-player header carries it.
++	h.Extensions = withTransportMode(h.Extensions, s.TransportRetail())
+ 	return h, nil
+ }
+ 
+diff --git a/internal/replay/transport_mode.go b/internal/replay/transport_mode.go
+new file mode 100644
+index 0000000..6d60cf5
+--- /dev/null
++++ b/internal/replay/transport_mode.go
+@@ -0,0 +1,52 @@
++package replay
++
++// The transport-mode header extension records which pickup and drop legs a
++// battle ran, because the legs are a simulation input: a recording played back
++// under the other handling would diverge from the ticks it stored. The field
++// is optional, so a recording written before it existed still plays, and a
++// build that does not know it still reads the file.
++const (
++	// transportModeExtensionID identifies the transport-mode field. IDs are
++	// assigned here, in ascending order, and never reused.
++	transportModeExtensionID uint16 = 1
++	// transportModeRetail is the payload of a battle that dispatched the
++	// retail pickup and drop legs. Any other payload — absent, empty or zero —
++	// means the direct link, which is the default handling.
++	transportModeRetail byte = 1
++)
++
++// transportRetailFromHeader reports whether h recorded the retail transport
++// legs. A header without the extension linked cargo directly.
++func transportRetailFromHeader(h Header) bool {
++	for _, field := range h.Extensions {
++		if field.ID == transportModeExtensionID {
++			return len(field.Data) == 1 && field.Data[0] == transportModeRetail
++		}
++	}
++	return false
++}
++
++// withTransportMode returns fields with the transport-mode field carrying
++// retail, keeping ascending ID order. A direct-link battle needs no field: the
++// absent value already means the direct link, and leaving it out keeps
++// recordings of the default handling byte-identical to what older builds
++// wrote.
++func withTransportMode(fields []HeaderExtension, retail bool) []HeaderExtension {
++	if !retail {
++		return fields
++	}
++	field := HeaderExtension{ID: transportModeExtensionID, Data: []byte{transportModeRetail}}
++	for i, existing := range fields {
++		if existing.ID == transportModeExtensionID {
++			fields[i] = field
++			return fields
++		}
++		if existing.ID > transportModeExtensionID {
++			out := make([]HeaderExtension, 0, len(fields)+1)
++			out = append(out, fields[:i]...)
++			out = append(out, field)
++			return append(out, fields[i:]...)
++		}
++	}
++	return append(fields, field)
++}
+diff --git a/internal/replay/transport_mode_test.go b/internal/replay/transport_mode_test.go
+new file mode 100644
+index 0000000..378a07f
+--- /dev/null
++++ b/internal/replay/transport_mode_test.go
+@@ -0,0 +1,48 @@
++package replay
++
++import "testing"
++
++func TestTransportModeFieldRoundTrips(t *testing.T) {
++	fields := withTransportMode(nil, true)
++	if err := validateHeaderExtensions(fields); err != nil {
++		t.Fatalf("validate: %v", err)
++	}
++	if !transportRetailFromHeader(Header{Extensions: fields}) {
++		t.Fatal("retail field did not read back as retail")
++	}
++}
++
++func TestTransportModeAbsentMeansDirect(t *testing.T) {
++	if transportRetailFromHeader(Header{}) {
++		t.Fatal("a header without the field must mean the direct link")
++	}
++	// A direct-link battle writes no field, so its header stays what older
++	// builds wrote.
++	if fields := withTransportMode(nil, false); len(fields) != 0 {
++		t.Fatalf("direct link wrote %d fields", len(fields))
++	}
++}
++
++func TestTransportModeKeepsAscendingIDs(t *testing.T) {
++	fields := []HeaderExtension{{ID: 5, Data: []byte{1}}}
++	got := withTransportMode(fields, true)
++	if len(got) != 2 || got[0].ID != transportModeExtensionID || got[1].ID != 5 {
++		t.Fatalf("fields not in ascending order: %+v", got)
++	}
++	if err := validateHeaderExtensions(got); err != nil {
++		t.Fatalf("validate: %v", err)
++	}
++	// Recording twice must not duplicate the field.
++	if again := withTransportMode(got, true); len(again) != 2 {
++		t.Fatalf("field duplicated: %+v", again)
++	}
++}
++
++func TestTransportModeOnlyOneByteIsRetail(t *testing.T) {
++	for _, data := range [][]byte{nil, {}, {0}, {1, 0}, {2}} {
++		h := Header{Extensions: []HeaderExtension{{ID: transportModeExtensionID, Data: data}}}
++		if transportRetailFromHeader(h) {
++			t.Fatalf("payload %v read as retail", data)
++		}
++	}
++}
+diff --git a/internal/save/sidecar.go b/internal/save/sidecar.go
+index 8d0b49e..8b0e038 100644
+--- a/internal/save/sidecar.go
++++ b/internal/save/sidecar.go
+@@ -216,6 +216,11 @@ type Sidecar struct {
+ 	// (session.SurvivalRecord, docs/DESIGN_SURVIVAL.md §11), raw like AI;
+ 	// absent in every other battle. Its presence makes the file schema 4.
+ 	Survival json.RawMessage `json:"survival,omitempty"`
++	// TransportRetail records that this battle's transport routes ran the
++	// retail pickup/drop legs. Absent means the direct leg, which is the
++	// default and also what a file written before this field existed means:
++	// those battles linked cargo directly.
++	TransportRetail bool `json:"transportRetail,omitempty"`
+ 	// SurvivalBest is the host's personal-best eligibility record
+ 	// (docs/DESIGN_SURVIVAL.md §11), raw like Survival; valid only with a
+ 	// Survival director. The save package does not interpret its shape.
+diff --git a/internal/session/commands.go b/internal/session/commands.go
+index 2c22065..d1f66df 100644
+--- a/internal/session/commands.go
++++ b/internal/session/commands.go
+@@ -1856,6 +1856,13 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
+ 		if q == nil {
+ 			continue
+ 		}
++		// A hand-issued order takes this carrier off its transport route. The
++		// loop's record sits at the head and re-installs a goal every pass, so
++		// anything pushed behind it never runs: the hull would ignore the
++		// player's move and drive back to its load box. The transport gestures
++		// themselves (Transport_Loop and the rectangles it is drawn from) never
++		// reach this arm, so drawing a route never cancels one.
++		orders.CancelTransportLoop(u)
+ 		trackedMove := c.Order.TrackQueuedMove && c.Order.Queued && targetHandle == 0 && isHumanMoveOrder(id)
+ 		if c.Order.Queued {
+ 			// The producer's first act, once per acting unit: a queued
+@@ -1914,6 +1921,10 @@ func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutc
+ 			continue
+ 		}
+ 		queued := c.Order.Queued
++		// Same rule as the single-target arm: a player order ends the route on
++		// this carrier. Transport_Loop folded away above, so nothing here is
++		// the route's own gesture.
++		orders.CancelTransportLoop(u)
+ 		for i, goal := range c.Order.Targets {
+ 			var target *units.Unit
+ 			if goal.Target != 0 {
+diff --git a/internal/session/composition.go b/internal/session/composition.go
+index 7de07d4..cca4814 100644
+--- a/internal/session/composition.go
++++ b/internal/session/composition.go
+@@ -1020,6 +1020,15 @@ func (s *Session) newOrderBinding() *orders.QueueBinding {
+ 		// past the stride wraps into the next row as the flat index does.
+ 		// Only a genuine past-the-end index is refused, and refusing makes the
+ 		// caller run its full test rather than invent a word.
++		// The loop's own transport commit. Retail reaches the linkage inside
++		// the carrier's `TransportPickup` / `TransportDrop` callbacks; a MOD
++		// transport that drives load and unload from its own state leaves those
++		// empty, so the loop falls back to the same commits the COB opcodes use.
++		Transport: sessionTransportCommit{s: s},
++		// The player's load/unload preference. A hull whose script has no
++		// pickup/drop callback is linked directly whatever this says; see
++		// orders.transportLoopRetail.
++		TransportPolicy: sessionTransportPolicy{s: s},
+ 		MappingWord: func(tileX, tileZ int32) (uint16, bool) {
+ 			if s.Vis == nil || tileX < 0 || tileZ < 0 {
+ 				return 0, false
+@@ -3245,3 +3254,52 @@ func (s *Session) orderSlotVerb(u *units.Unit, idx int, verb func(*units.Unit, i
+ 	}
+ 	return ok
+ }
++
++// sessionTransportPolicy is orders.TransportPolicy over the session's transport
++// handling preference.
++type sessionTransportPolicy struct {
++	s *Session
++}
++
++// DirectTransport reports whether the transport loop should link and release
++// cargo itself. The zero value of the session's own field is the unset state and
++// reads as direct: every transport leg skips the hull's arm animation unless the
++// player asked for it.
++func (p sessionTransportPolicy) DirectTransport() bool {
++	if p.s == nil || !p.s.transportDirectSet {
++		return true
++	}
++	return p.s.transportDirect
++}
++
++// sessionTransportCommit is orders.TransportCommit over the session's movement
++// service. The order layer cannot import the movement package, and the two
++// commits rewrite the occupancy tables, so both take the script-move mutex the
++// COB attach/drop opcodes already take.
++type sessionTransportCommit struct {
++	s *Session
++}
++
++// AttachCargo links cargo to carrier the way an accepted attach opcode does.
++func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
++	s := c.s
++	if s == nil || s.Movement == nil || s.Units == nil {
++		return false
++	}
++	s.scriptMovMu.Lock()
++	defer s.scriptMovMu.Unlock()
++	return s.Movement.ScriptAttachCargo(s.Units, carrier, cargo, -1, 1)
++}
++
++// DetachCargo releases cargo onto (x, z), refusing a site the terrain
++// validator refuses.
++func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
++	s := c.s
++	if s == nil || s.Movement == nil || s.Units == nil {
++		return false
++	}
++	s.scriptMovMu.Lock()
++	defer s.scriptMovMu.Unlock()
++	ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z)
++	return ok
++}
+diff --git a/internal/session/retail_stage.go b/internal/session/retail_stage.go
+index bd7b843..e2ecc7e 100644
+--- a/internal/session/retail_stage.go
++++ b/internal/session/retail_stage.go
+@@ -100,6 +100,11 @@ type RetailLoadDeps struct {
+ 	// and put every restored carrier back on its route (transport_zone.go).
+ 	TransportZones  []save.SidecarTransportZone
+ 	TransportRoutes []save.SidecarTransportRoute
++	// TransportRetail is the transport handling the saved battle ran under,
++	// taken from its sidecar. The player's current setting is not consulted on
++	// a load: the mode is a simulation input, and switching it would make the
++	// restored battle diverge from the recording that produced it.
++	TransportRetail bool
+ 	// SeatDifficulties are the computer seats' own difficulty words a
+ 	// continued online replay's room gave them when they differed
+ 	// (SkirmishConfig.SeatDifficulty, docs/DESIGN_MULTIPLAYER.md §6.6). The
+@@ -319,6 +324,7 @@ func StageRetailBattle(bank *save.Bank, deps RetailLoadDeps) (*RetailBattleStage
+ 	// session literal itself needs no extra fields.
+ 	s.zones.restoreZones = deps.TransportZones
+ 	s.zones.restoreRoutes = deps.TransportRoutes
++	s.transportDirect, s.transportDirectSet = !deps.TransportRetail, true
+ 	s.SeedSessionRNG(deps.SimSeed, deps.CRTSeed)
+ 	if err := s.Clock.LoadBoxChecked(image.Scheduler); err != nil {
+ 		return nil, fmt.Errorf("session: restore scheduler: %w", err)
+diff --git a/internal/session/session.go b/internal/session/session.go
+index c1dba82..b6eb835 100644
+--- a/internal/session/session.go
++++ b/internal/session/session.go
+@@ -147,6 +147,13 @@ type Session struct {
+ 	// by admitted ink commands and read only by publication, so no simulation
+ 	// phase and no checksum depends on it.
+ 	ink inkLayer
++	// transportDirect is the player's transport handling preference: true when
++	// the transport loop links and releases cargo itself instead of dispatching
++	// the retail pickup and drop orders. transportDirectSet records that a
++	// preference was actually supplied, so a session built without one still
++	// reads as direct rather than as the zero value.
++	transportDirect    bool
++	transportDirectSet bool
+ 	// zones is the shared transport zone layer: presentation state written only
+ 	// by admitted zone commands and read only by publication. Deleting a zone
+ 	// also stops the loop records running on it.
+@@ -1640,3 +1647,16 @@ func NewFrontEndCRT(seed uint32) rng.CRT { return rng.NewCRT(seed) }
+ func (s *Session) SetPublicationObserver(observer func(*frame.Frame)) {
+ 	s.publicationObserver = observer
+ }
++
++// TransportRetail reports whether this battle dispatches the retail transport
++// pickup and drop legs.
++func (s *Session) TransportRetail() bool {
++	return s.transportDirectSet && !s.transportDirect
++}
++
++// SetTransportRetail puts the battle on the retail transport legs (retail
++// true) or the direct link. A restored or replayed battle takes the value its
++// save or recording carries, never the device's current preference.
++func (s *Session) SetTransportRetail(retail bool) {
++	s.transportDirect, s.transportDirectSet = !retail, true
++}
+diff --git a/internal/session/skirmish.go b/internal/session/skirmish.go
+index 565e4fd..00ff7c3 100644
+--- a/internal/session/skirmish.go
++++ b/internal/session/skirmish.go
+@@ -672,6 +672,12 @@ const (
+ // load-time choices that never reach a tick.
+ type SkirmishEntryOptions struct {
+ 	BuilderOptions   *orders.BuilderOptions
++	// TransportRetail asks the transport loop for the retail pickup/drop legs:
++	// the hull's own script performs each hand-off, one piece at a time. The
++	// zero value links and releases directly, which skips the arm animation.
++	// A carrier whose script declares neither callback is linked directly
++	// either way.
++	TransportRetail bool
+ 	CommunitySources CommunitySources
+ 	Progress         content.Progress
+ 	// ContentLimits come from the mounted content set's profile
+@@ -910,6 +916,8 @@ func composeSkirmish(entry skirmishEntry, options SkirmishEntryOptions, audio vf
+ 	}
+ 	s := &Session{
+ 		checkpointAdmission: entry.checkpointAdmission,
++		transportDirect:     !options.TransportRetail,
++		transportDirectSet:  true,
+ 		Gameplay:            cfg.Gameplay.Normalize(),
+ 		CommunitySources:    options.CommunitySources,
+ 		Community:           entryFeatures,
+diff --git a/internal/settings/settings.go b/internal/settings/settings.go
+index 4391698..f3a8e8a 100644
+--- a/internal/settings/settings.go
++++ b/internal/settings/settings.go
+@@ -510,6 +510,9 @@ type Settings struct {
+ 	Gameplay         gameplay.Mode       `json:"gameplay"`
+ 	GameplayFeatures community.Overrides `json:"gameplayFeatures,omitempty"`
+ 	BuilderOptions   BuilderOptions      `json:"builderOptions"`
++	// Transport is the local player's transport handling preference. It is a
++	// preference, not a rule set: the battle reads it once at entry.
++	Transport TransportOptions `json:"transport"`
+ 	// ContentProfile is the saved form of --mod-config: the path of a
+ 	// nanolathe-mod.json whose content section and rules apply when no mod is
+ 	// selected (a manual --root stack, or the base install), or empty for
+@@ -1446,6 +1449,7 @@ func Defaults() Settings {
+ 		GameSpeed: DefaultGameSpeed, InterfaceType: DefaultInterfaceType, SwitchAlt: DefaultSwitchAlt, Clock: DefaultClock}
+ 	s.Gameplay = gameplay.Modern
+ 	s.BuilderOptions = DefaultBuilderOptions()
++	s.Transport = DefaultTransportOptions()
+ 	s.Display = DefaultDisplay()
+ 	s.Presentation = DefaultPresentation()
+ 	s.Audio = DefaultAudio()
+@@ -1533,6 +1537,7 @@ func (s *Settings) Normalize() {
+ 	}
+ 	s.Gameplay = s.Gameplay.Normalize()
+ 	s.BuilderOptions.Normalize()
++	s.Transport.Normalize()
+ 	// A stored profile selector is kept verbatim apart from surrounding
+ 	// space: it may be a shipped name or a host path, and this package owns
+ 	// neither vocabulary. An unknown selector is rejected where it is
+diff --git a/internal/settings/transport_options.go b/internal/settings/transport_options.go
+new file mode 100644
+index 0000000..52adada
+--- /dev/null
++++ b/internal/settings/transport_options.go
+@@ -0,0 +1,58 @@
++package settings
++
++// TransportMode names how the transport loop performs a load or unload leg.
++//
++//   - TransportDirect links and releases the cargo itself. The piece goes
++//     aboard or comes off at once, with no arm animation. This is the default.
++//   - TransportRetail dispatches the retail `Ground_Pickup` / `Ground_Drop`
++//     order and lets the hull's own script do the work, one piece at a time.
++//
++// A carrier whose script declares neither callback cannot run a retail leg at
++// all, so it is linked directly whatever this says. That covers the MOD
++// transports that drive loading and unloading from their own engine state.
++type TransportMode string
++
++const (
++	TransportDirect TransportMode = "direct"
++	TransportRetail TransportMode = "retail"
++)
++
++// TransportOptions is the stored form of those preferences.
++//
++// Mode is a simulation input and is read at battle entry (see
++// TransportMode). NoRoutes is a command-side preference and is read the
++// moment a gesture is made: it decides whether the L/U transport gestures
++// produce a route at all. The route layer is this build's own addition, not a
++// retail one, so a player who wants stock transport behaviour -- hand-issued
++// load and unload only -- can switch it off without losing the direct leg.
++type TransportOptions struct {
++	Mode TransportMode `json:"mode"`
++	// NoRoutes disables the transport-route gestures. The zero value keeps
++	// them on, which is what an older settings file means.
++	NoRoutes bool `json:"noRoutes,omitempty"`
++}
++
++func DefaultTransportOptions() TransportOptions {
++	return TransportOptions{Mode: TransportDirect}
++}
++
++// Normalize folds an absent or unknown mode to the default. The default is the
++// direct leg: it is what every route wants unless the player asks for the
++// retail animation.
++func (o *TransportOptions) Normalize() {
++	switch o.Mode {
++	case TransportDirect, TransportRetail:
++	default:
++		o.Mode = TransportDirect
++	}
++}
++
++// Direct reports the preference as the loop consumes it.
++func (o TransportOptions) Direct() bool {
++	return o.Mode != TransportRetail
++}
++
++// Routes reports whether the transport-route gestures are enabled.
++func (o TransportOptions) Routes() bool {
++	return !o.NoRoutes
++}

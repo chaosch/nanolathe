@@ -49,7 +49,10 @@ const (
 // camera and HUD from the completed authoritative session [08 R-ENTRY-01
 // §2–§8][I6].
 type FreshBattleRequest struct {
-	BuilderOptions   *orders.BuilderOptions
+	BuilderOptions *orders.BuilderOptions
+	// TransportRetail asks for the retail pickup and drop legs on transport
+	// routes rather than the loop linking cargo itself. Zero is the direct leg.
+	TransportRetail  bool
 	CommunitySources session.CommunitySources
 	Gameplay         gameplay.Mode
 	SelectedSide     int
@@ -286,7 +289,7 @@ func ComposeFreshBattle(request FreshBattleRequest) (FreshBattle, error) {
 	case ScenarioCampaign:
 		sess, err = session.NewMissionWithEntryOptions(request.FS, request.Catalog, identity, request.Difficulty, request.SimulationSeed, request.CRTSeed, session.MissionEntryOptions{BuilderOptions: request.BuilderOptions, CommunitySources: request.CommunitySources, Gameplay: request.Gameplay, SelectedSide: request.SelectedSide, SelectedSideSet: request.SelectedSideSet, ContentLimits: request.ContentLimits, Mutators: request.Mutators, AIOverrides: request.AIOverrides}, request.Progress)
 	case ScenarioDirectOTA, ScenarioSkirmish, ScenarioSurvival:
-		sess, err = session.NewSkirmishWithEntryOptions(request.FS, request.Catalog, cfg, session.SkirmishEntryOptions{BuilderOptions: request.BuilderOptions, CommunitySources: request.CommunitySources, Progress: request.Progress, ContentLimits: request.ContentLimits, Mutators: request.Mutators, Restrictions: request.Restrictions, AIOverrides: request.AIOverrides, AutomatedPlayers: request.AutomatedPlayers, SimArt: request.SimArt})
+		sess, err = session.NewSkirmishWithEntryOptions(request.FS, request.Catalog, cfg, session.SkirmishEntryOptions{BuilderOptions: request.BuilderOptions, TransportRetail: request.TransportRetail, CommunitySources: request.CommunitySources, Progress: request.Progress, ContentLimits: request.ContentLimits, Mutators: request.Mutators, Restrictions: request.Restrictions, AIOverrides: request.AIOverrides, AutomatedPlayers: request.AutomatedPlayers, SimArt: request.SimArt})
 	default:
 		err = fmt.Errorf("headless: unsupported fresh battle kind %q", kind)
 	}

@@ -1,0 +1,194 @@
+From 8038e9d1f486bab3aa78c7ad7cd6507709f43f53 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 11:40:00 +0800
+Subject: [PATCH] nlscreen: centre the transport scene on its water before
+ anything else
+
+The panel showed empty ground: when no hull could be placed the staging
+returned before it set the camera, so the frame stayed on the centre the
+film layer picked for the map instead of the canal. The camera is set as
+soon as the water is measured now, a failed hull no longer unmakes the
+shot, and the framing is pulled back so both banks are in view.
+---
+ cmd/nanolathe/nlscreen_scenes.go | 96 ++++++++++++++++++++------------
+ 1 file changed, 59 insertions(+), 37 deletions(-)
+
+diff --git a/cmd/nanolathe/nlscreen_scenes.go b/cmd/nanolathe/nlscreen_scenes.go
+index b3feec5..951fe9b 100644
+--- a/cmd/nanolathe/nlscreen_scenes.go
++++ b/cmd/nanolathe/nlscreen_scenes.go
+@@ -83,7 +83,7 @@ var nlPresets = map[string]nlPreset{
+ 	// guessed from a map's listed size.
+ 	"transport": {
+ 		scene:  film.Scene{Kind: "battle", Map: "Canal Crossing", Seed: 7, PreTicks: 90},
+-		camera: still(0, 0, 1.2),
++		camera: still(0, 0, 0.8),
+ 		loop:   60,
+ 		stage:  nlStageTransport,
+ 	},
+@@ -613,8 +613,9 @@ func (st *nlStage) storage() {
+ // nlStageTransport stages the route the card is about: a load box on one bank
+ // of the map's canal, a drop box on the other, and two hulls working the water
+ // between them. The canal is measured from the map instead of guessed from a
+-// coordinate, so the scene lands on water wherever the map puts its canal, and
+-// the boxes are pulled inland until they sit on ground that holds them.
++// coordinate, so the scene lands on water wherever the map puts its canal. The
++// camera is centred on that water first thing, so a scene that fails to place a
++// hull still shows the canal rather than whatever the film layer picked.
+ func nlStageTransport(st *nlStage) {
+ 	s := st.s
+ 	if s == nil || s.World == nil || st.roster == nil || st.roster.cat == nil {
+@@ -624,14 +625,18 @@ func nlStageTransport(st *nlStage) {
+ 	sea := w.SeaLevelWorld()
+ 	water := func(x, z int32) bool { return w.HeightAt(nlFixed(x), nlFixed(z)) < sea }
+ 	const cell = int32(16)
+-	const boxW, boxH = int32(6 * cell), int32(6 * 16)
++	const boxW, boxH = int32(8 * cell), int32(6 * cell)
+ 	// The canal is the widest run of water in any of the map's horizontal bands.
+ 	// The band is walked rather than assumed because a canal is not always in the
+ 	// exact middle of the playable area.
+ 	type run struct{ x0, x1, z int32 }
+-	var best run
+-	for band := int32(1); band <= 9; band++ {
+-		z := w.PlayBottom/10*band/cell*cell + 8
++	// A canal reads best when it is between six and thirty cells wide: narrower
++	// than a hull's footprint hides the traffic, wider pushes the far bank out
++	// of the panel. Anything bounded by land is kept as the fallback, so a map
++	// with unusual proportions still gets its widest crossing.
++	var best, fallback run
++	for band := int32(1); band <= 15; band++ {
++		z := w.PlayBottom/16*band/cell*cell + 8
+ 		start := int32(-1)
+ 		for x := int32(0); x <= w.PlayRight; x += cell {
+ 			if x < w.PlayRight && water(x, z) {
+@@ -641,32 +646,44 @@ func nlStageTransport(st *nlStage) {
+ 				continue
+ 			}
+ 			if start >= 0 {
+-				if width := x - start; width > best.x1-best.x0 && width <= 48*cell {
+-					best = run{start, x, z}
++				// A run has to have land on both sides: a band that is water edge
++				// to edge is open sea with no far bank to drop on.
++				if width := x - start; start > 0 && x < w.PlayRight {
++					if width >= 6*cell && width <= 30*cell && width > best.x1-best.x0 {
++						best = run{start, x, z}
++					}
++					if width > fallback.x1-fallback.x0 {
++						fallback = run{start, x, z}
++					}
+ 				}
+ 				start = -1
+ 			}
+ 		}
+ 	}
+-	if best.x1-best.x0 < 4*cell {
+-		st.limit("This map has no canal wide enough for the route preview.")
++	if best.x1-best.x0 < 6*cell {
++		best = fallback
++	}
++	if best.x1-best.x0 < 3*cell {
++		st.limit("This map has no water for the route preview.")
+ 		return
+ 	}
+ 	mid, zc := (best.x0+best.x1)/2, best.z
++	// The camera belongs on the canal whatever happens to the hulls below.
++	st.cx, st.cz = mid, zc
+ 	box := func(x0 int32) [4]numeric.Fixed {
+ 		return [4]numeric.Fixed{
+ 			nlFixed(x0), nlFixed(zc - boxH/2),
+ 			numeric.Fixed(int64(boxW) << 16), numeric.Fixed(int64(boxH) << 16),
+ 		}
+ 	}
+-	// A box is only good where all of it stands: three samples each way catch
+-	// the cross canal as well as the bank.
++	// A box is only good where all of it stands: a grid of samples catches the
++	// cross canal as well as the bank.
+ 	held := func(r [4]numeric.Fixed) bool {
+ 		x0 := int32(r[0].Floor())
+ 		z0 := int32(r[1].Floor())
+-		for i := int32(0); i <= 2; i++ {
++		for i := int32(0); i <= 4; i++ {
+ 			for j := int32(0); j <= 2; j++ {
+-				if water(x0+boxW*i/2, z0+boxH*j/2) {
++				if water(x0+boxW*i/4, z0+boxH*j/2) {
+ 					return false
+ 				}
+ 			}
+@@ -674,19 +691,20 @@ func nlStageTransport(st *nlStage) {
+ 		return true
+ 	}
+ 	loadX, dropX := best.x0-2*cell-boxW, best.x1+2*cell
+-	for i := 0; i < 8 && !held(box(loadX)); i++ {
++	for i := 0; i < 10 && loadX > cell && !held(box(loadX)); i++ {
+ 		loadX -= 2 * cell
+ 	}
+-	for i := 0; i < 8 && !held(box(dropX)); i++ {
++	for i := 0; i < 10 && dropX+boxW < w.PlayRight && !held(box(dropX)); i++ {
+ 		dropX += 2 * cell
+ 	}
+-	if loadX < cell || dropX+boxW > w.PlayRight {
+-		st.limit("This map has no bank wide enough for the route preview.")
+-		return
+-	}
+ 	load, drop := box(loadX), box(dropX)
+-	// The hull is whichever unit carries cargo and floats; the roster's picks
+-	// are land armies, so the catalog is scanned for the transport instead.
++	if loadX > cell && dropX+boxW < w.PlayRight && held(load) && held(drop) {
++		// The zone is what the HUD lists and what deleting an area stops, so the
++		// preview publishes the same pair of rectangles its hulls run on.
++		s.PublishTransportZone(load, drop)
++	}
++	// The hull is whichever unit carries cargo and floats; the roster's picks are
++	// land armies, so the catalog is scanned for the transport instead.
+ 	hull := ""
+ 	for _, name := range st.roster.cat.SortedUnitKeys() {
+ 		def, ok := st.roster.cat.Unit(name)
+@@ -706,30 +724,34 @@ func nlStageTransport(st *nlStage) {
+ 		st.limit("This content has no transport hull for the route preview.")
+ 		return
+ 	}
++	// A canal can be narrower than a hull's footprint, so each hull is tried at
++	// a few points along the water instead of only at its middle: the pair stays
++	// on the canal even when the one spot the camera looks at is too tight.
+ 	placed := 0
+-	for k := int32(0); k < 2; k++ {
+-		u := st.unit(hull, s.LocalOwner, mid, zc-3*cell+k*6*cell, 8)
++	for k := 0; k < 2; k++ {
++		baseZ := zc - 4*cell + int32(k)*8*cell
++		var u *units.Unit
++		for _, off := range [][2]int32{{0, 0}, {0, 1}, {0, -1}, {0, 2}, {0, -2}, {1, 0}, {-1, 0}, {0, 4}, {0, -4}} {
++			u = st.unit(hull, s.LocalOwner, mid+off[0]*cell, baseZ+off[1]*cell, 4)
++			if u != nil {
++				break
++			}
++		}
+ 		if u == nil {
+ 			continue
+ 		}
+-		if s.StartTransportRoute(u, load, drop) {
+-			placed++
+-		}
+-	}
+-	if placed == 0 {
+-		st.limit("This content has no transport hull that fits this water.")
+-		return
++		placed++
++		s.StartTransportRoute(u, load, drop)
+ 	}
+ 	// Cargo standing in the load box, so the first lift happens on screen.
+ 	for i := int32(0); i < 3; i++ {
+ 		x := loadX + 2*cell + i%2*2*cell
+ 		z := zc - 2*cell + i/2*3*cell
+-		st.unit([]string{"armflash", "armstump", "armck"}[i], s.LocalOwner, x, z, 4)
++		st.unit([]string{"armflash", "armstump", "armck"}[i], s.LocalOwner, x, z, 6)
++	}
++	if placed == 0 {
++		st.limit("This content has no transport hull that fits this water.")
+ 	}
+-	s.PublishTransportZone(load, drop)
+-	// The camera frames the canal from its own centre, which is where the two
+-	// shore boxes and the water between them are.
+-	st.cx, st.cz = mid, zc
+ }
+ 
+ func nlStageNaval(st *nlStage) {

@@ -1,0 +1,49 @@
+From 6d3e1957ee6c0358c71d775e5907801f30baaae1 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 20:14:33 +0800
+Subject: [PATCH] transport: gather pushes to the head of the queue, not the
+ tail
+
+---
+ internal/orders/transport_loop.go | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/internal/orders/transport_loop.go b/internal/orders/transport_loop.go
+index e087cae..cb9a489 100644
+--- a/internal/orders/transport_loop.go
++++ b/internal/orders/transport_loop.go
+@@ -1502,6 +1502,8 @@ const (
+ 	// transportLoopGatherRefresh is how often a walking piece is reminded where
+ 	// the hull is. Re-issuing on every pass would replace its own approach
+ 	// record each tick and it would never arrive.
++	transportLoopGatherClose = numeric.Fixed(2 * 16 << 16)
++
+ 	transportLoopGatherRefresh = 20
+ 
+ 	// transportLoopGatherBatch is how many pieces one gather pass waves at the
+@@ -1734,7 +1736,24 @@ func transportLoopGather(carrier, piece *units.Unit, tick uint32) {
+ 	if id == 0 {
+ 		return
+ 	}
+-	q.Push(id, NewNodeForOrder(id, 0, carrier.X, carrier.Y, carrier.Z, tick, piece.Handle, false))
++	// Already walking here: leave it alone.
++	if h := q.Head(); h != nil && h.ID == id {
++		dx, dz := h.GoalX-carrier.X, h.GoalZ-carrier.Z
++		if dx < 0 {
++			dx = -dx
++		}
++		if dz < 0 {
++			dz = -dz
++		}
++		if dx <= transportLoopGatherClose && dz <= transportLoopGatherClose {
++			return
++		}
++	}
++	// PushHead, not Push. A gather queued at the tail only runs after every record
++	// already in front of it, so on a unit that was busy -- guarding, building,
++	// still holding the stand-by order the scene gave it -- the move never ran at
++	// all. That is why the gather looked like it only ever spoke to idle units.
++	q.PushHead(id, NewNodeForOrder(id, 0, carrier.X, carrier.Y, carrier.Z, tick, piece.Handle, false))
+ }
+ 
+ // transportLoopHullToBox sails the carrier toward the rectangle it is working.

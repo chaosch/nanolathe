@@ -1,0 +1,127 @@
+From d9930b55356545594ae55fe7e7a11e8d88c11ae7 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 13:07:21 +0800
+Subject: [PATCH] nlscreen: crew the route with the Arm transport ship and its
+ first tiers
+
+The scene had water and boxes but no traffic: the hull scan looked for a
+capacity field the transport does not answer to, so nothing was placed.
+The ship is now taken by name, armtship, with the scan kept only for
+content that renames it, and the load box is filled with the Arm units a
+player would ferry, two to a row, so the first lift happens on screen.
+---
+ cmd/nanolathe/nlscreen_scenes.go | 78 ++++++++++++++++++++++----------
+ 1 file changed, 54 insertions(+), 24 deletions(-)
+
+diff --git a/cmd/nanolathe/nlscreen_scenes.go b/cmd/nanolathe/nlscreen_scenes.go
+index 98542e3..fdb62cb 100644
+--- a/cmd/nanolathe/nlscreen_scenes.go
++++ b/cmd/nanolathe/nlscreen_scenes.go
+@@ -742,32 +742,58 @@ func nlStageTransport(st *nlStage) {
+ 	if span := float64((dropX+boxW)-loadX) / float64(cell); span > 12 {
+ 		st.fitZoom = clamp(56/span, 0.28, 0.9)
+ 	}
+-	// The hull is whichever unit carries cargo and floats; the roster's picks are
+-	// land armies, so the catalog is scanned for the transport instead.
+-	hull := ""
+-	for _, name := range st.roster.cat.SortedUnitKeys() {
+-		def, ok := st.roster.cat.Unit(name)
+-		if !ok || def == nil || !def.CanLoad || !def.Floater || def.BMCode == 0 || def.TransportCapacity <= 0 {
+-			continue
++	// placeExact creates one unit by its catalog key, without the roster's
++	// faction substitution: the card is about a transport route, and a
++	// substituted "compatible" unit is not the transport it describes.
++	placeExact := func(name string, x, z, rings int32) *units.Unit {
++		def, ok := s.Catalog.Unit(name)
++		if !ok || def == nil {
++			return nil
+ 		}
+-		lower := strings.ToLower(name)
+-		if strings.Contains(lower, "hulk") || strings.Contains(lower, "trans") || strings.Contains(lower, "tship") {
+-			hull = name
+-			break
++		px, pz, y, ok := st.spot(def, x, z, rings)
++		if !ok {
++			fmt.Fprintf(os.Stderr, "nanolathe: preview transport: no ground for %s near %d,%d%s\n",
++				name, x, z, nlRefusal(s, def, x, z))
++			return nil
+ 		}
+-		if hull == "" {
+-			hull = name
++		h, err := s.Units.Create(def, s.LocalOwner, nlFixed(px), y, nlFixed(pz))
++		if err != nil {
++			return nil
++		}
++		u := s.Units.Unit(h)
++		if s.Movement != nil {
++			s.Movement.EnsureUnit(u)
++		}
++		s.BindStagedOrderQueue(u)
++		return u
++	}
++	// The Arm transport ship, by name. A scan for anything that floats and
++	// carries is only the fallback for content that renames it.
++	hulls := []string{"armtship"}
++	if def, ok := s.Catalog.Unit("armtship"); !ok || def == nil {
++		hulls = nil
++		for _, name := range st.roster.cat.SortedUnitKeys() {
++			def, ok := st.roster.cat.Unit(name)
++			if !ok || def == nil || !def.CanLoad || !def.Floater || def.BMCode == 0 {
++				continue
++			}
++			lower := strings.ToLower(name)
++			if strings.Contains(lower, "hulk") || strings.Contains(lower, "trans") || strings.Contains(lower, "tship") {
++				hulls = []string{name}
++				break
++			}
+ 		}
+ 	}
+-	placed := 0
+-	if hull != "" {
++	placed, cargo := 0, 0
++	if len(hulls) > 0 {
++		hull := hulls[0]
+ 		// A canal can be narrower than a hull's footprint, so each hull is tried
+ 		// at a few points along the water instead of only at its middle.
+ 		for k := 0; k < 2; k++ {
+ 			baseZ := zc - 4*cell + int32(k)*8*cell
+ 			var u *units.Unit
+-			for _, off := range [][2]int32{{0, 0}, {0, 1}, {0, -1}, {0, 2}, {0, -2}, {1, 0}, {-1, 0}, {0, 4}, {0, -4}} {
+-				u = st.unit(hull, s.LocalOwner, mid+off[0]*cell, baseZ+off[1]*cell, 4)
++			for _, off := range [][2]int32{{0, 0}, {0, 1}, {0, -1}, {0, 2}, {0, -2}, {1, 0}, {-1, 0}, {0, 4}, {0, -4}, {0, 6}, {0, -6}} {
++				u = placeExact(hull, mid+off[0]*cell, baseZ+off[1]*cell, 6)
+ 				if u != nil {
+ 					break
+ 				}
+@@ -778,11 +804,15 @@ func nlStageTransport(st *nlStage) {
+ 			placed++
+ 			s.StartTransportRoute(u, load, drop)
+ 		}
+-		// Cargo standing in the load box, so the first lift happens on screen.
+-		for i := int32(0); i < 3; i++ {
+-			bx := loadX + 2*cell + i%2*2*cell
+-			bz := zc - 2*cell + i/2*3*cell
+-			st.unit([]string{"armflash", "armstump", "armck"}[i], s.LocalOwner, bx, bz, 6)
++		// Cargo in the load box: the Arm first- and second-tier units a player
++		// would be ferrying, on the same side as the hull, two to a row so the
++		// first lift happens on screen instead of after a queue of pickups.
++		for i, name := range []string{"armflash", "armpw", "armstump", "armrock", "armzeus"} {
++			bx := loadX + (2+int32(i%2)*2)*cell
++			bz := zc - 2*cell + int32(i/2)*2*cell
++			if placeExact(name, bx, bz, 5) != nil {
++				cargo++
++			}
+ 		}
+ 	} else {
+ 		st.limit("This content has no transport hull for the route preview.")
+@@ -790,8 +820,8 @@ func nlStageTransport(st *nlStage) {
+ 	// One line per staging, on stderr with the other scene diagnostics: the
+ 	// panel is the only place these numbers can be read, and a wrong picture has
+ 	// to be explainable from a single run.
+-	fmt.Fprintf(os.Stderr, "nanolathe: preview transport: playable %dx%d seed %d,%d water %d..%d on z %d boxes %v hull %q placed %d zoom %.2f\n",
+-		w.PlayRight, w.PlayBottom, seedX, seedZ, x0, x1, zc, published, hull, placed, st.fitZoom)
++	fmt.Fprintf(os.Stderr, "nanolathe: preview transport: playable %dx%d seed %d,%d water %d..%d on z %d boxes %v hulls %v placed %d cargo %d zoom %.2f\n",
++		w.PlayRight, w.PlayBottom, seedX, seedZ, x0, x1, zc, published, hulls, placed, cargo, st.fitZoom)
+ }
+ 
+ func nlStageNaval(st *nlStage) {

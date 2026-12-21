@@ -753,6 +753,15 @@ func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleComman
 	if b.transportPickup == nil || cl == nil {
 		return
 	}
+	// The route layer is this build's addition, so it has a switch of its own.
+	// With it off the gesture draws its boxes and produces nothing: the player
+	// keeps stock behaviour, hand-issued loads and unloads only.
+	if b.shell != nil && !b.shell.transport.Routes() {
+		if ring := b.messageRing(); ring != nil {
+			ring.PostSilent("Transport routes are off", 0, b.currentTick())
+		}
+		return
+	}
 	// The gesture may have drawn either rectangle first; the command always
 	// carries pickup then drop, so the stored box is swapped into place.
 	pickup, drop := *b.transportPickup, transportPickupRect{start: d.start, end: d.end}

@@ -52,6 +52,11 @@ type nlDraft struct {
 	// addons is the official add-on selection (docs/DESIGN_MODS_MUTATORS.md
 	// §5.7) as nlAddonsText spells it, "" for none, for the same reason.
 	addons string
+	// transport is the transport handling preference: the route layer's
+	// switch and the fast load/unload leg under it (settings.TransportOptions).
+	// The card keeps both values whole, so a choice made while the routes are
+	// off survives switching them back on.
+	transport settings.TransportOptions
 }
 
 type nlKind int
@@ -183,6 +188,7 @@ func (s *nlScreen) buildPages() []nlPage {
 		{key: "graphics", title: "Graphics", cards: s.graphicsCards()},
 		{key: "effects", title: "Effects", cards: s.effectCards()},
 		{key: "controls", title: "Controls", cards: s.controlCards()},
+		{key: "gameplay", title: "Gameplay", cards: s.gameplayCards()},
 	}
 }
 
@@ -1032,6 +1038,41 @@ func (s *nlScreen) groupCard(key, label string, pics []string, scene, text strin
 			return alt, true
 		},
 		enhanced: true,
+	}
+}
+
+// gameplayCards is the Gameplay page: this build's own additions that a battle
+// reads, as cards. Transport is its first, and the page grows as more arrive. Routes is the parent -- the route layer is this
+// build's own addition, so hand-issued loading stays available with it off --
+// and Fast load/unload is only reachable while the routes are on. Both values
+// are kept whole, so a fast choice made before switching the routes off comes
+// back unchanged.
+func (s *nlScreen) gameplayCards() []nlCard {
+	return []nlCard{
+		// No stills: the panel runs a live route, and a thumbnail of one
+		// guessed hull would be a second, quieter guess at the same thing.
+		s.groupCard("transport", "Transport", nil, "transport",
+			"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Fast load/unload lifts cargo aboard and sets it down from the route itself, one piece at a time and never on ground that cannot hold it. Retail plays the hull's own pickup and drop animations instead; a carrier whose script has neither is always handled directly.",
+			nlPart{
+				key: "transportroutes", label: "Transport routes", sub: "L and U draw a load box and a drop box",
+				steps: []string{"Off", "On"},
+				get:   func(d *nlDraft) int { return onOff(d.transport.Routes()) },
+				set:   func(d *nlDraft, v int) { d.transport.NoRoutes = v == 0 },
+				copy:  func(to, from *nlDraft) { to.transport.NoRoutes = from.transport.NoRoutes },
+			},
+			nlPart{
+				key: "transportfast", label: "Fast load/unload", sub: "Retail plays the hull's own arms",
+				steps: []string{"Retail", "Fast"},
+				get:   func(d *nlDraft) int { return onOff(d.transport.Direct()) },
+				set: func(d *nlDraft, v int) {
+					d.transport.Mode = settings.TransportDirect
+					if v == 0 {
+						d.transport.Mode = settings.TransportRetail
+					}
+				},
+				copy: func(to, from *nlDraft) { to.transport.Mode = from.transport.Mode },
+			},
+		),
 	}
 }
 

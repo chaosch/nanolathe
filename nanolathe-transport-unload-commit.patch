@@ -1,0 +1,249 @@
+From 3478685ad5517393023b9dda6e587417591e2012 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 18:29:32 +0800
+Subject: [PATCH] transport: ask the commit where a piece may stand, and never
+ share a load lane
+
+---
+ internal/orders/binding.go                    |   5 +
+ internal/orders/transport_loop.go             | 101 +++++++++++++++---
+ internal/orders/transport_loop_direct_test.go |  13 +++
+ .../orders/transport_loop_sailout_test.go     |  13 ++-
+ internal/session/composition.go               |  13 +++
+ 5 files changed, 125 insertions(+), 20 deletions(-)
+
+diff --git a/internal/orders/binding.go b/internal/orders/binding.go
+index e51245b..e102632 100644
+--- a/internal/orders/binding.go
++++ b/internal/orders/binding.go
+@@ -298,6 +298,11 @@ type FeatureView struct {
+ type TransportCommit interface {
+ 	AttachCargo(carrier, cargo pool.Handle) bool
+ 	DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool
++	// CanUnload answers the same question DetachCargo answers, without doing
++	// anything. Candidates come from the orders side, which can see the box but
++	// not the movement profile; the commit owns the profile, so the only way to
++	// offer a hull places it will actually accept is to ask it here first.
++	CanUnload(carrier, cargo pool.Handle, x, z numeric.Fixed) bool
+ }
+ 
+ type WorldQueryAdapter struct {
+diff --git a/internal/orders/transport_loop.go b/internal/orders/transport_loop.go
+index 4eba489..b4b6f52 100644
+--- a/internal/orders/transport_loop.go
++++ b/internal/orders/transport_loop.go
+@@ -1506,7 +1506,7 @@ const (
+ 	// transportLoopBerthGap is one hull's lane offset along a box edge: five
+ 	// cells, wider than a transport's own beam, so neighbouring berths do not
+ 	// overlap.
+-	transportLoopBerthGap = numeric.Fixed(5 * 16 << 16)
++	transportLoopBerthGap = numeric.Fixed(8 * 16 << 16)
+ 
+ 	// transportLoopLoadWait is how long a hull with cargo aboard waits for the
+ 	// box to offer one more piece before it leaves for the drop. Two hulls
+@@ -1738,6 +1738,29 @@ func queueRunsTransportLoop(q *Queue, id ID) bool {
+ 	return false
+ }
+ 
++// transportLoopGrow returns the rectangle with its rim pushed out by ring on
++// every side.
++func transportLoopGrow(rect transportLoopRect, ring numeric.Fixed) transportLoopRect {
++	if ring <= 0 {
++		return rect
++	}
++	return transportLoopRect{
++		X: rect.X - ring, Z: rect.Z - ring,
++		W: rect.W + ring*2, H: rect.H + ring*2,
++	}
++}
++
++// clampFixed keeps a berth inside the box it belongs to.
++func clampFixed(v, lo, hi numeric.Fixed) numeric.Fixed {
++	if v < lo {
++		return lo
++	}
++	if v > hi {
++		return hi
++	}
++	return v
++}
++
+ // transportLoopBerthCrowded reports whether another carrier working a route is
+ // berthed close enough that the two would foul each other's turn.
+ func transportLoopBerthCrowded(u *units.Unit) bool {
+@@ -1844,23 +1867,42 @@ func transportLoopHullToBox(u *units.Unit, n *Node, rect transportLoopRect, tick
+ 		return
+ 	}
+ 	gx, gz := rect.nearest(u.X, u.Z)
+-	// Two hulls on one box both drive at its nearest corner and sit on top of
+-	// each other, which reads as a fight for the berth. Each carrier keeps its
+-	// own lane along the box's near edge instead.
++	// Park on the box's own edge, and stand off it by half a hull: a berth that
++	// sits exactly on the rim puts half the hull over the cargo area, where it
++	// fights the load for cells.
++	stand := numeric.Fixed(3 * 16 << 16)
++	switch {
++	case gx == rect.X:
++		gx -= stand
++	case gx == rect.X+rect.W:
++		gx += stand
++	case gz == rect.Z:
++		gz -= stand
++	case gz == rect.Z+rect.H:
++		gz += stand
++	}
++	// The lane runs along the box, spaced from the box centre rather than from
++	// this hull's own drift: measured from where the hull happens to float, two
++	// hulls that arrived a few cells apart still ended up a few cells apart, and
++	// their bows fouled on the turn. The lane comes from this hull's slot among
++	// the carriers running the route, so a hull that joins pushes every berth
++	// apart and a hull that dies closes the gap.
+ 	if gz >= rect.Z && gz <= rect.Z+rect.H {
+-		// The lane comes from this hull's slot among the carriers currently
+-		// running the route, so a hull that joins pushes every berth apart and
+-		// a hull that dies closes the gap. A per-handle offset looked the same
+-		// on paper and failed the moment three hulls shared a residue: two of
+-		// them always berthed on top of each other.
+-		if index, total := transportLoopRouteSlot(u); total > 1 {
+-			gz += numeric.Fixed(int64(transportLoopBerthGap/2) * int64(2*index-(total-1)))
+-		}
+-		if gz < rect.Z {
+-			gz = rect.Z
+-		} else if gz > rect.Z+rect.H {
+-			gz = rect.Z + rect.H
++		index, total := transportLoopRouteSlot(u)
++		if total > 1 {
++			gz = rect.Z + rect.H/2 +
++				numeric.Fixed(int64(transportLoopBerthGap/2)*int64(2*index-(total-1)))
++		} else if transportLoopBerthCrowded(u) {
++			// The route scan cannot see the other hull (a staged queue, a record
++			// it cannot read), but there clearly is one alongside. Split by
++			// parity: two hulls side by side always differ in it.
++			if int(u.Handle)%2 == 0 {
++				gz = rect.Z + rect.H/2 - transportLoopBerthGap/2
++			} else {
++				gz = rect.Z + rect.H/2 + transportLoopBerthGap/2
++			}
+ 		}
++		gz = clampFixed(gz, rect.Z, rect.Z+rect.H)
+ 	}
+ 	if gx == n.GoalX && gz == n.GoalZ && tick-n.Param3 < transportLoopHullRefresh {
+ 		return
+@@ -2001,11 +2043,38 @@ func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit
+ 		}
+ 		placed := false
+ 		for i := 0; i < len(stops) && i < transportLoopDropTries; i++ {
++			// Ask the commit before committing: the marks come from the box, the
++			// answer about whether a piece may stand there comes from the
++			// movement profile, and only one of the two knows about slopes.
++			if !commit.CanUnload(u.Handle, handle, stops[i][0], stops[i][1]) {
++				continue
++			}
+ 			if commit.DetachCargo(u.Handle, handle, stops[i][0], stops[i][1]) {
+ 				placed = true
+ 				break
+ 			}
+ 		}
++		if !placed {
++			// The box holds no site the profile accepts. Walk outwards before
++			// giving up: the drawn rectangle is a target, not a fence, and a
++			// hull that came all this way with a hold full of cargo belongs on
++			// the nearest shore that can take it.
++			for _, ring := range []numeric.Fixed{4 * 16 << 16, 8 * 16 << 16} {
++				wide := transportLoopGrow(drop, ring)
++				for _, site := range transportLoopStopsStep(wide, qb, cargo, u.X, u.Z, 1, false) {
++					if !commit.CanUnload(u.Handle, handle, site[0], site[1]) {
++						continue
++					}
++					if commit.DetachCargo(u.Handle, handle, site[0], site[1]) {
++						placed = true
++						break
++					}
++				}
++				if placed {
++					break
++				}
++			}
++		}
+ 		if !placed {
+ 			break
+ 		}
+diff --git a/internal/orders/transport_loop_direct_test.go b/internal/orders/transport_loop_direct_test.go
+index 04d9816..a49dd67 100644
+--- a/internal/orders/transport_loop_direct_test.go
++++ b/internal/orders/transport_loop_direct_test.go
+@@ -34,6 +34,19 @@ func (d *directCommit) AttachCargo(carrier, cargo pool.Handle) bool {
+ 	return true
+ }
+ 
++// CanUnload mirrors the engine's site check: a cell another piece already
++// stands on is refused, everything else is offered to the commit.
++func (d *directCommit) CanUnload(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
++	if d.units[cargo] == nil {
++		return false
++	}
++	cell := [2]numeric.Fixed{x, z}
++	if other, taken := d.occupied[cell]; taken && other != cargo {
++		return false
++	}
++	return true
++}
++
+ func (d *directCommit) DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
+ 	c := d.units[cargo]
+ 	if c == nil {
+diff --git a/internal/orders/transport_loop_sailout_test.go b/internal/orders/transport_loop_sailout_test.go
+index 0f03357..7f1cc33 100644
+--- a/internal/orders/transport_loop_sailout_test.go
++++ b/internal/orders/transport_loop_sailout_test.go
+@@ -70,8 +70,11 @@ func TestTransportLoopLoadSailsTheHullToItsBox(t *testing.T) {
+ 	first := spy.goals[0]
+ 	// X is the box's near edge; Z is on the carrier's own berth lane along that
+ 	// edge, so it only has to fall inside the edge span.
+-	if first.X != numeric.Fixed(2000<<16) {
+-		t.Fatalf("goal x=%v, want the box's near edge %v", first.X, numeric.Fixed(2000<<16))
++	// The berth stands three cells off the rim so the hull does not overhang the
++	// cargo area.
++	stand := numeric.Fixed(3 * 16 << 16)
++	if first.X != numeric.Fixed(2000<<16)-stand {
++		t.Fatalf("goal x=%v, want the box's near edge minus a stand-off %v", first.X, numeric.Fixed(2000<<16)-stand)
+ 	}
+ 	if first.Z < numeric.Fixed(384<<16) || first.Z > numeric.Fixed(640<<16) {
+ 		t.Fatalf("goal z=%v, outside the box edge 384..640", first.Z)
+@@ -145,8 +148,10 @@ func TestTransportLoopSettleSailsBackToTheLoadBox(t *testing.T) {
+ 	if len(spy.goals) == 0 {
+ 		t.Fatal("nothing carried the hull back to the load box")
+ 	}
+-	if got := spy.goals[0].X; got != numeric.Fixed(2600<<16) {
+-		t.Fatalf("return goal x=%v, want the load box's near edge %v", got, numeric.Fixed(2600<<16))
++	stand := numeric.Fixed(3 * 16 << 16)
++	if got := spy.goals[0].X; got != numeric.Fixed(2600<<16)+stand {
++		t.Fatalf("return goal x=%v, want the load box's near edge plus a stand-off %v",
++			got, numeric.Fixed(2600<<16)+stand)
+ 	}
+ }
+ 
+diff --git a/internal/session/composition.go b/internal/session/composition.go
+index cca4814..cd5d5f1 100644
+--- a/internal/session/composition.go
++++ b/internal/session/composition.go
+@@ -3291,6 +3291,19 @@ func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
+ 	return s.Movement.ScriptAttachCargo(s.Units, carrier, cargo, -1, 1)
+ }
+ 
++// CanUnload reports whether (x, z) is a site the unload itself would accept.
++// The loop uses it to prune its candidate marks, so a beach cell the placement
++// rules refuse is never offered as one the hull "tried".
++func (c sessionTransportCommit) CanUnload(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {
++	s := c.s
++	if s == nil || s.Movement == nil || s.Units == nil {
++		return false
++	}
++	s.scriptMovMu.Lock()
++	defer s.scriptMovMu.Unlock()
++	return s.Movement.ValidateUnloadSite(s.Units, cargo, x, z, nil)
++}
++
+ // DetachCargo releases cargo onto (x, z), refusing a site the terrain
+ // validator refuses.
+ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool {

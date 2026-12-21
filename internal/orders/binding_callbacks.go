@@ -380,6 +380,11 @@ type WorldQueryAdapterConfig struct {
 	SeaLevel            func() uint8
 	DeclaresAlliance    func(from, toward uint8) bool
 	MappingWord         func(tileX, tileZ int32) (uint16, bool)
+	// Transport is the loop's fallback linkage commit; see TransportCommit.
+	Transport TransportCommit
+	// TransportPolicy is the loop's load/unload preference; see
+	// TransportPolicy.
+	TransportPolicy TransportPolicy
 }
 
 // NewWorldQueryAdapter copies configuration without invoking any callback.
@@ -399,6 +404,8 @@ func newWorldQueryAdapter(c WorldQueryAdapterConfig, authority *checkpoint.Bindi
 	b.SetSeaLevelWithCheckpointBinding(c.SeaLevel, authority)
 	b.SetDeclaresAllianceWithCheckpointBinding(c.DeclaresAlliance, authority)
 	b.SetMappingWordWithCheckpointBinding(c.MappingWord, authority)
+	b.Transport = c.Transport
+	b.TransportPolicy = c.TransportPolicy
 	return b
 }
 

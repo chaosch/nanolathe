@@ -133,6 +133,7 @@ var (
 // one is found, copying them here would be two dead fields.
 type retailOptionsSnapshot struct {
 	builderOptions      settings.BuilderOptions
+	transport           settings.TransportOptions
 	display             settings.Display
 	presentation        settings.Presentation
 	communityHealthBars bool
@@ -615,6 +616,7 @@ func hideRetailBattleOptionsGadgets(window *gui.Window) {
 func (g *gameShell) retailOptionsSnapshot() retailOptionsSnapshot {
 	s := retailOptionsSnapshot{
 		builderOptions:      g.builderOptions,
+		transport:           g.transport,
 		display:             g.display,
 		presentation:        g.presentation,
 		communityHealthBars: client.DamageBars(),
@@ -645,6 +647,7 @@ func (g *gameShell) restoreRetailOptionsSnapshot(s retailOptionsSnapshot) {
 	g.setCommunityHealthBars(s.communityHealthBars)
 	g.setGameplay(s.gameplay)
 	g.setBuilderOptions(s.builderOptions)
+	g.transport = s.transport
 	oldMusicVolume, oldMusicMode, oldCDMode := g.audioPrefs.MusicVol, g.audioPrefs.MusicMode, g.audioPrefs.CDMode
 	g.audioPrefs = s.audio
 	g.audioPrefs.MusicVol, g.audioPrefs.MusicMode, g.audioPrefs.CDMode = oldMusicVolume, oldMusicMode, oldCDMode
@@ -1636,7 +1639,7 @@ func (g *gameShell) setRetailShadowBits(on bool) {
 func retailOptionsCue(key string) string {
 	switch key {
 	case "communityhud", "nhealth", "ncounters", "nreload", "nveteran", "ngroups", "nallies", "nweather", "nvictory",
-		"builders", "bghold", "bgman", "bgroam", "bphold", "bpman", "bproam", "ncycle", "ndouble", "nhundred", "nswitchalt", "noverview",
+		"builders", "bghold", "bgman", "bgroam", "bphold", "bpman", "bproam", "ncycle", "ndouble", "nhundred", "nswitchalt", "noverview", "nroutes", "ntransport",
 		"placement", "npreview", "nroverlay", "norderdrag", "nteamnano", "nmexsnap", "nwrecksnap", "nsnapmod",
 		"nanolathe", "ngameplay", "nrender", "nfps", "nsidebar", "nuiscale", "nzoom", "nicons", "nradardots",
 		"nglow", "nwater", "nlights", "nfinish", "nheat", "nmarks", "nnano",
@@ -1986,7 +1989,7 @@ func retailOptionsCueKey(name string) string {
 	switch name {
 	case "COMMUNITYHUD", "NHEALTH", "NCOUNTERS", "NRELOAD", "NVETERAN", "NGROUPS", "NALLIES", "NWEATHER", "NVICTORY":
 		return strings.ToLower(name)
-	case "BUILDERS", "BGHOLD", "BGMAN", "BGROAM", "BPHOLD", "BPMAN", "BPROAM", "NCYCLE", "NDOUBLE", "NHUNDRED", "NSWITCHALT", "NOVERVIEW":
+	case "BUILDERS", "BGHOLD", "BGMAN", "BGROAM", "BPHOLD", "BPMAN", "BPROAM", "NCYCLE", "NDOUBLE", "NHUNDRED", "NSWITCHALT", "NOVERVIEW", "NROUTES", "NTRANSPORT":
 		return strings.ToLower(name)
 	case "NANOLATHE":
 		return "nanolathe"

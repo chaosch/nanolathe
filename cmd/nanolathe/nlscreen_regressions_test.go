@@ -253,8 +253,10 @@ func TestNLScreenMouseScrollMakesLastControlReachable(t *testing.T) {
 	}
 	last := len(rows) - 1 - s.ctlScroll
 	s.hits.Update(screenkit.Input{X: 285, Y: 8 + float64(last)*58 + 26}, 0)
-	if s.hits.Hot() != "ctl-snapkey-0" {
-		t.Fatalf("last Mouse control is unreachable: hovered %q", s.hits.Hot())
+	// Reachability, not one particular card: whichever card the page ends on,
+	// its first row must be the one the scrolled view hovers.
+	if want := "ctl-" + rows[len(rows)-1].key + "-0"; s.hits.Hot() != want {
+		t.Fatalf("last Mouse control is unreachable: hovered %q, want %q", s.hits.Hot(), want)
 	}
 }
 

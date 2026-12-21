@@ -147,6 +147,13 @@ type Session struct {
 	// by admitted ink commands and read only by publication, so no simulation
 	// phase and no checksum depends on it.
 	ink inkLayer
+	// transportDirect is the player's transport handling preference: true when
+	// the transport loop links and releases cargo itself instead of dispatching
+	// the retail pickup and drop orders. transportDirectSet records that a
+	// preference was actually supplied, so a session built without one still
+	// reads as direct rather than as the zero value.
+	transportDirect    bool
+	transportDirectSet bool
 	// zones is the shared transport zone layer: presentation state written only
 	// by admitted zone commands and read only by publication. Deleting a zone
 	// also stops the loop records running on it.
@@ -1639,4 +1646,17 @@ func NewFrontEndCRT(seed uint32) rng.CRT { return rng.NewCRT(seed) }
 // authoritative phases [01 §4.4][I6].
 func (s *Session) SetPublicationObserver(observer func(*frame.Frame)) {
 	s.publicationObserver = observer
+}
+
+// TransportRetail reports whether this battle dispatches the retail transport
+// pickup and drop legs.
+func (s *Session) TransportRetail() bool {
+	return s.transportDirectSet && !s.transportDirect
+}
+
+// SetTransportRetail puts the battle on the retail transport legs (retail
+// true) or the direct link. A restored or replayed battle takes the value its
+// save or recording carries, never the device's current preference.
+func (s *Session) SetTransportRetail(retail bool) {
+	s.transportDirect, s.transportDirectSet = !retail, true
 }

@@ -37,6 +37,11 @@ import (
 // NANOLATHE button falls back to the Mods & Mutators window.
 var nlScreenInst *nlScreen
 
+// nlPageMax is the largest page count the per-page card focus is sized for.
+// The page list may grow; this stays the upper bound, so a build that stored
+// the array cannot index past its end.
+const nlPageMax = 8
+
 type nlScreen struct {
 	host func() *gameShell
 
@@ -56,8 +61,11 @@ type nlScreen struct {
 	preview       *nlPreview
 	hits          screenkit.Hits
 
-	page     int
-	focus    [5]int
+	page int
+	// focus holds one card index per page. It is sized past the page list
+	// rather than to it: a page added after a build that stored the array must
+	// not index past its end, and the whole array is cleared on entry anyway.
+	focus    [nlPageMax]int
 	draft    nlDraft
 	touched  map[string]bool
 	mods     []modlibrary.Mod
@@ -179,7 +187,7 @@ func (s *nlScreen) show(g *gameShell) {
 	s.capture, s.ctlGroup, s.ctlRow, s.ctlScroll = nlCapture{}, 0, 0, 0
 	s.compare, s.dialog, s.toast, s.closing = false, "", "", false
 	s.page, s.pageT, s.heroT, s.openT = 0, 0, 0, 0
-	s.focus = [5]int{}
+	s.focus = [nlPageMax]int{}
 	// Each opening asks the add-on catalogue again once the card shows; a
 	// Get still running is followed (pollAddons).
 	s.addonList.fetched, s.addonList.failure = false, ""
@@ -375,6 +383,7 @@ func (s *nlScreen) snapshot(g *gameShell) nlDraft {
 		restrictions:  nlLiveRestrictions(g).String(),
 		addons:        nlAddonsText(g.cs.addonSelection),
 		language:      languageIndex(),
+		transport:     g.transport,
 	}
 	if d.glowStrength < 0 {
 		d.glowStrength = settings.DefaultGlowStrength
@@ -612,6 +621,12 @@ func (s *nlScreen) applyDraft(g *gameShell, draft nlDraft, touched map[string]bo
 	}
 	g.switchAlt = next.switchAlt
 	g.interfaceType = next.interfaceType
+	// The transport card is one preference pair: the route layer's switch acts
+	// on the next gesture, the fast leg on the next battle entry, so Apply only
+	// records it and the save below writes it to the settings file.
+	if touched["transport"] {
+		g.setTransportOptions(next.transport)
+	}
 	// The keyboard: the draft map as edited, over whatever profile the
 	// preset above selected, since the profile bar already showed it.
 	if draft.keys != nil && (touched["keys"] || draft.controls != 0) {
@@ -1499,9 +1514,16 @@ func (s *nlScreen) drawHeader(screen *ebiten.Image, pages []nlPage) {
 	px := ax - 28*u - bw - pw
 	f := s.fonts.Display
 	tabStyle := screenkit.Style{Size: 16 * u, Tracking: 0.14, Upper: true, Shadow: 0.1}
+	// Six tabs are one more than the header was laid out for: the gap closes a
+	// step so the last tab's hit target still ends before Presets
+	// (DESIGN_INTERFACE_HUD_INPUT §3.17).
+	tabGap := 34 * u
+	if len(pages) >= 6 {
+		tabGap = 22 * u
+	}
 	tabWidth := 0.0
 	for _, p := range pages {
-		tabWidth += f.Measure(p.title, tabStyle) + 34*u
+		tabWidth += f.Measure(p.title, tabStyle) + tabGap
 	}
 	// The final tab's hit target extends ten units past its text. Reserve
 	// that target and a gap before Presets before fitting the revision.
@@ -1536,7 +1558,7 @@ func (s *nlScreen) drawHeader(screen *ebiten.Image, pages []nlPage) {
 			screenkit.VGradient(screen, screenkit.Rect{X: x, Y: 67 * u, W: tw, H: 3 * u}, color.RGBA{184, 255, 194, 255}, color.RGBA{21, 168, 43, 255})
 		}
 		s.hits.Add(screenkit.Region{ID: id, Rect: screenkit.Rect{X: x - 10*u, Y: 30 * u, W: tw + 20*u, H: 46 * u}, Click: func() { s.selectPage(i) }})
-		x += tw + 34*u
+		x += tw + tabGap
 	}
 	// Apply and Back on the right.
 	dirty := s.changed
@@ -1744,7 +1766,7 @@ func (s *nlScreen) drawHero(screen *ebiten.Image, page nlPage, card *nlCard, idx
 	y := 144 * u
 	df, bf := s.fonts.Display, s.fonts.Body
 	ks := screenkit.Style{Size: 12 * u, Tracking: 0.32, Top: alphaC(nlKicker, a), Upper: true, Shadow: 0.1}
-	kx := x + df.Draw(screen, page.title, x, y, ks) + 12*u
+	kx := x + df.Draw(screen, nlLang(page.title), x, y, ks) + 12*u
 	screenkit.Disc(screen, kx, y-6*u, 2.5*u, alphaC(nlGreen, a))
 	count := s.ui.text(nlTextKey{kind: "count", i: idx + 1, j: len(page.cards)}, func() string { return fmt.Sprintf("%d / %d", idx+1, len(page.cards)) })
 	kx += 16*u + df.Draw(screen, count, kx+16*u, y, ks)
@@ -1797,7 +1819,7 @@ func (s *nlScreen) drawHero(screen *ebiten.Image, page nlPage, card *nlCard, idx
 	}
 	y += 22 * u
 	{
-		desc := card.desc(&s.draft, v)
+		desc := nlLang(card.desc(&s.draft, v))
 		st := screenkit.Style{Size: 13 * u, Top: alphaC(nlBody, a), Shadow: 0.12}
 		y += s.drawWrapped(screen, bf, desc, x, y, 620*u, 2.15, st)
 	}
@@ -1890,7 +1912,7 @@ func (s *nlScreen) drawHero(screen *ebiten.Image, page nlPage, card *nlCard, idx
 			var off, on string
 			if card.kind == nlGroup {
 				p := card.parts[s.selectedPart(card)]
-				off, on = p.label+" "+p.steps[0], p.label+" "+nlPartValueText(p, &s.draft)
+				off, on = s.ui.upperCase(p.label)+" "+nlLang(p.steps[0]), s.ui.upperCase(p.label)+" "+nlLang(nlPartValueText(p, &s.draft))
 			} else {
 				off, on = card.steps[bv], card.steps[v]
 			}
@@ -1912,8 +1934,8 @@ func (s *nlScreen) drawHero(screen *ebiten.Image, page nlPage, card *nlCard, idx
 			screenkit.Disc(screen, r.X+22*u, r.Y+20*u, 7*u, lamp)
 		} else if card.kind == nlGroup {
 			p := card.parts[s.selectedPart(card)]
-			tag(p.label+" "+p.steps[0], xw-14*u, 2)
-			tag(p.label+" "+nlPartValueText(p, &s.draft), xw+14*u, 0)
+			tag(s.ui.upperCase(p.label)+" "+nlLang(p.steps[0]), xw-14*u, 2)
+			tag(s.ui.upperCase(p.label)+" "+nlLang(nlPartValueText(p, &s.draft)), xw+14*u, 0)
 		} else {
 			tag(card.steps[bv], xw-14*u, 2)
 			tag(card.steps[v], xw+14*u, 0)
@@ -2144,7 +2166,8 @@ func (s *nlScreen) heroProfileChanges(screen *ebiten.Image, v int, x, y, a float
 		cx, cy := x+float64(col)*colW, y+float64(row)*21*u
 		st := screenkit.Style{Size: 11 * u, Top: alphaC(nlBody, a), Shadow: 0.1}
 		// A label ends before its values in any language.
-		bf.Draw(screen, c.label, cx, cy+12*u, fitStyle(bf, c.label, st, 188*u, 8*u))
+		label := s.ui.upperCase(c.label)
+		bf.Draw(screen, label, cx, cy+12*u, fitStyle(bf, label, st, 188*u, 8*u))
 		vx := cx + 196*u
 		st.Top = alphaC(nlDim, a)
 		vx += bf.Draw(screen, c.from, vx, cy+12*u, st) + 8*u
@@ -2269,7 +2292,7 @@ func (s *nlScreen) heroGroup(screen *ebiten.Image, card *nlCard, x, y, a float64
 		if p.choices {
 			controlWidth = 16 * u
 			for _, label := range p.steps {
-				w := max(76*u, df.Measure(label, screenkit.Style{Size: 11 * u})+20*u)
+				w := max(76*u, df.Measure(nlLang(label), screenkit.Style{Size: 11 * u})+20*u)
 				choiceWidths = append(choiceWidths, w)
 				controlWidth += w + 4*u
 			}
@@ -2278,7 +2301,7 @@ func (s *nlScreen) heroGroup(screen *ebiten.Image, card *nlCard, x, y, a float64
 		textW := r.W - controlWidth - 34*u
 		label := s.ui.upperCase(p.label)
 		df.Draw(screen, label, r.X+18*u, r.Y+min(25*u, rowH-25*u), fitStyle(df, label, screenkit.Style{Verbatim: true, Size: 16 * u, Tracking: 0.08, Top: alphaC(nlCream, a)}, textW, 11*u))
-		sub := p.sub
+		sub := nlLang(p.sub)
 		if disabled {
 			sub = reason
 		}
@@ -2298,7 +2321,7 @@ func (s *nlScreen) heroGroup(screen *ebiten.Image, card *nlCard, x, y, a float64
 					screenkit.Outline(screen, cr, 1.5*u, alphaC(nlKicker, a))
 					ink = nlCream
 				}
-				df.Draw(screen, p.steps[k], cr.X+cr.W/2, cr.Y+cr.H/2+4*u, screenkit.Style{Size: 11 * u, Top: alphaC(ink, a), Align: 1})
+				df.Draw(screen, nlLang(p.steps[k]), cr.X+cr.W/2, cr.Y+cr.H/2+4*u, screenkit.Style{Size: 11 * u, Top: alphaC(ink, a), Align: 1})
 				s.hits.Add(screenkit.Region{ID: lid, Rect: cr, Disable: disabled, Click: func() { s.setPart(*card, i, k) }})
 				lx += w + 4*u
 			}
@@ -2323,7 +2346,7 @@ func (s *nlScreen) heroGroup(screen *ebiten.Image, card *nlCard, x, y, a float64
 				s.segment(screen, lr, state, s.hits.HoverAmount(lid))
 				s.hits.Add(screenkit.Region{ID: lid, Rect: lr.Inset(-3 * u), Disable: disabled, Click: func() { s.setPart(*card, i, k) }})
 			}
-			df.Draw(screen, nlPartValueText(p, &s.draft), lx-12*u, r.Y+r.H/2+6*u, screenkit.Style{Size: 14 * u, Tracking: 0.04, Top: alphaC(nlGreenText, a), Align: 2})
+			df.Draw(screen, nlLang(nlPartValueText(p, &s.draft)), lx-12*u, r.Y+r.H/2+6*u, screenkit.Style{Size: 14 * u, Tracking: 0.04, Top: alphaC(nlGreenText, a), Align: 2})
 		}
 		if disabled {
 			screenkit.Fill(screen, screenkit.Rect{X: r.X + r.W - controlWidth, Y: r.Y, W: controlWidth, H: r.H}, color.RGBA{8, 12, 8, 145})
@@ -2331,6 +2354,11 @@ func (s *nlScreen) heroGroup(screen *ebiten.Image, card *nlCard, x, y, a float64
 	}
 	return y + float64(len(card.parts))*(rowH+6*u)
 }
+
+// nlLang is one authored label in the interface language. Card and part
+// vocabulary stays in English in the data: the change diff, the save file and
+// the tests all compare those keys, and only the draw site translates.
+func nlLang(text string) string { return i18n.T(text) }
 
 // partSwitch is a row's small throw switch, as the grouped cards and the
 // Add-ons card draw it: the knob covers the side not chosen, over a lit

@@ -1,0 +1,159 @@
+From 556243a4badc9f9410f2673297de2870f5723302 Mon Sep 17 00:00:00 2001
+From: assistant <a@b>
+Date: Mon, 21 Dec 2026 18:18:02 +0800
+Subject: [PATCH] transport: unload on the dense lattice and recognise a hull
+ by the loop in its queue
+
+---
+ internal/orders/transport_loop.go | 94 ++++++++++++++++++++++++++++---
+ 1 file changed, 86 insertions(+), 8 deletions(-)
+
+diff --git a/internal/orders/transport_loop.go b/internal/orders/transport_loop.go
+index 1d0af2b..4eba489 100644
+--- a/internal/orders/transport_loop.go
++++ b/internal/orders/transport_loop.go
+@@ -1184,7 +1184,7 @@ const transportLoopGatherSlack = numeric.Fixed(8 * 16 << 16)
+ // piece for this pass.
+ const (
+ 	transportLoopDropCap   = 8
+-	transportLoopDropTries = 12
++	transportLoopDropTries = 24
+ )
+ 
+ // transportLoopStops lists the drop stops inside the box, farthest from the box
+@@ -1240,7 +1240,7 @@ func transportLoopTopCargo(u *units.Unit, qb *QueueBinding) *units.Unit {
+ }
+ 
+ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
+-	return transportLoopStopsStep(rect, qb, cargo, ox, oz, transportLoopStopSpacing)
++	return transportLoopStopsStep(rect, qb, cargo, ox, oz, transportLoopStopSpacing, true)
+ }
+ 
+ // transportLoopStopsDense is the fallback lattice at one cell per mark.
+@@ -1253,10 +1253,10 @@ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.U
+ // mark is still a set of distinct, ground-fitting, unoccupied cells; the commit
+ // keeps the final say, so offering more of them costs nothing.
+ func transportLoopStopsDense(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
+-	return transportLoopStopsStep(rect, qb, cargo, ox, oz, 1)
++	return transportLoopStopsStep(rect, qb, cargo, ox, oz, 1, false)
+ }
+ 
+-func transportLoopStopsStep(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed, spacing int) [][2]numeric.Fixed {
++func transportLoopStopsStep(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed, spacing int, checkGround bool) [][2]numeric.Fixed {
+ 	if rect.W <= 0 || rect.H <= 0 {
+ 		return nil
+ 	}
+@@ -1324,7 +1324,14 @@ func transportLoopStopsStep(rect transportLoopRect, qb *QueueBinding, cargo *uni
+ 	var ranked []stop
+ 	for z := rect.Z + nearZ; z <= rect.Z+rect.H; z += step {
+ 		for x := rect.X + nearX; x <= rect.X+rect.W; x += step {
+-			if blocked(x, z) || !transportLoopGroundFits(qb, cargo, x, z) {
++			// Terrain is only a pre-filter on the spaced lattice. On the dense
++			// fallback the commit decides: a beach cell whose header height sits
++			// at or just under sea level is still ground a unit stands on, and
++			// refusing it here kept every drop box on a Gulf coast unusable.
++			if blocked(x, z) {
++				continue
++			}
++			if checkGround && !transportLoopGroundFits(qb, cargo, x, z) {
+ 				continue
+ 			}
+ 			dx := int64(x - ox)
+@@ -1712,6 +1719,70 @@ func transportLoopGather(carrier, piece *units.Unit, tick uint32) {
+ // transportLoopHullToBox sails the carrier toward the rectangle it is working.
+ // The goal is the nearest point of the box, skipped once the hull is already
+ // that close, so a hull standing in the box is never nudged off its own berth.
++// queueRunsTransportLoop reports whether the queue holds a Transport_Loop
++// record anywhere, which is what "this hull is working a route" means.
++func queueRunsTransportLoop(q *Queue, id ID) bool {
++	if q == nil || id == 0 {
++		return false
++	}
++	for _, n := range q.primary {
++		if n != nil && n.ID == id {
++			return true
++		}
++	}
++	for _, n := range q.secondary {
++		if n != nil && n.ID == id {
++			return true
++		}
++	}
++	return false
++}
++
++// transportLoopBerthCrowded reports whether another carrier working a route is
++// berthed close enough that the two would foul each other's turn.
++func transportLoopBerthCrowded(u *units.Unit) bool {
++	if u == nil {
++		return false
++	}
++	b := bindingOfUnit(u)
++	if b == nil || b.World == nil {
++		return false
++	}
++	walk := b.World.ForEachUnitHook()
++	if walk == nil {
++		return false
++	}
++	id := Lookup("Transport_Loop")
++	// One lane gap is exactly the spacing the lane assignment asks for, so a pair
++	// sitting on their own lanes is not crowded and will not be nudged again.
++	clear := transportLoopBerthGap
++	crowded := false
++	walk(func(_ pool.Handle, other *units.Unit) bool {
++		if crowded || other == nil || other.Dying || other.Def == nil || !other.Def.CanLoad {
++			return scanNext
++		}
++		if other.Handle == u.Handle {
++			return scanNext
++		}
++		q := QueueOfUnit(other)
++		if q == nil || !queueRunsTransportLoop(q, id) {
++			return scanNext
++		}
++		dx, dz := other.X-u.X, other.Z-u.Z
++		if dx < 0 {
++			dx = -dx
++		}
++		if dz < 0 {
++			dz = -dz
++		}
++		if dx < clear && dz < clear {
++			crowded = true
++		}
++		return scanNext
++	})
++	return crowded
++}
++
+ // transportLoopRouteSlot is this carrier's index among the carriers running the
+ // same route, by handle, plus how many there are. Berth spacing is a property of
+ // the whole line, not of one hull: a hull that joins has to move the others
+@@ -1739,8 +1810,11 @@ func transportLoopRouteSlot(u *units.Unit) (index, total int) {
+ 		if q == nil {
+ 			return scanNext
+ 		}
+-		h := q.Head()
+-		if h == nil || h.ID != id {
++		// Anywhere in the queue, not just at the head: a staged hull carries the
++		// scene's stand-by record in front of the loop, and reading only the head
++		// made every hull look like the only one on the line -- so two hulls both
++		// took lane zero and berthed on top of each other.
++		if !queueRunsTransportLoop(q, id) {
+ 			return scanNext
+ 		}
+ 		handles = append(handles, other.Handle)
+@@ -1762,7 +1836,11 @@ func transportLoopHullToBox(u *units.Unit, n *Node, rect transportLoopRect, tick
+ 	if u == nil || n == nil {
+ 		return
+ 	}
+-	if rect.near(u.X, u.Z, transportLoopReach) {
++	// Already alongside: a loading hull stays where it floats. The one
++	// exception is a hull that is sharing its berth with another carrier -- that
++	// is a collision waiting to happen when they turn, and one short nudge onto
++	// its own lane fixes it for the rest of the load.
++	if rect.near(u.X, u.Z, transportLoopReach) && !transportLoopBerthCrowded(u) {
+ 		return
+ 	}
+ 	gx, gz := rect.nearest(u.X, u.Z)

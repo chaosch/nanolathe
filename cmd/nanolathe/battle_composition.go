@@ -144,6 +144,7 @@ func skirmishBattleRequest(opts Options, cs *contentSet, cfg session.SkirmishCon
 		Restrictions:     opts.Restrictions,
 		AIOverrides:      opts.AIOverrides,
 		BuilderOptions:   sessionBuilderOptions(loadedSettings().BuilderOptions),
+		TransportRetail:  !loadedSettings().Transport.Direct(),
 		Kind:             kind, Map: cfg.MapName, Difficulty: cfg.Difficulty, Skirmish: cfg,
 		LocalOwner: localOwner, Watching: watching,
 		SimulationSeed: cfg.RNGSimSeed, CRTSeed: cfg.RNGCrtSeed,

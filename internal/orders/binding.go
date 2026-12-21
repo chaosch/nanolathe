@@ -175,6 +175,15 @@ type AirGoalRequest struct {
 	Flags   uint16
 }
 
+// TransportPolicy carries the player's transport handling preference into the
+// loop.
+type TransportPolicy interface {
+	// DirectTransport reports whether the loop should link and release cargo
+	// itself. False asks for the retail orders and the hull's own script, one
+	// piece at a time.
+	DirectTransport() bool
+}
+
 // PlaceRequest names one live unit and the world position a handler is
 // committing it to, for the direct position commit of [04 R-COLL-01 §4]. It
 // carries no radius, no node and no mode: the setter writes the position it is
@@ -280,6 +289,22 @@ type FeatureView struct {
 // WorldQueryAdapter owns deterministic target/feature lookup and geometry
 // queries. ForEachUnit and ForEachFeature must invoke callbacks in retail pool
 // order; callers must not replace them with map traversal [P0-00 A,D][I1].
+// TransportCommit is the engine's transport linkage commit, offered to the
+// order layer so a loop can attach and detach cargo whose script does not.
+//
+// AttachCargo links cargo to carrier the way an accepted `attach-unit` does;
+// DetachCargo releases it onto (x, z) the way an accepted unload does, and must
+// refuse a site the terrain validator refuses.
+type TransportCommit interface {
+	AttachCargo(carrier, cargo pool.Handle) bool
+	DetachCargo(carrier, cargo pool.Handle, x, z numeric.Fixed) bool
+	// CanUnload answers the same question DetachCargo answers, without doing
+	// anything. Candidates come from the orders side, which can see the box but
+	// not the movement profile; the commit owns the profile, so the only way to
+	// offer a hull places it will actually accept is to ask it here first.
+	CanUnload(carrier, cargo pool.Handle, x, z numeric.Fixed) bool
+}
+
 type WorldQueryAdapter struct {
 	// Per-slot installation provenance, never gameplay or wire state (§16.3.59).
 	checkpointProofs checkpointWorldQueryAdapterProofs
@@ -295,6 +320,29 @@ type WorldQueryAdapter struct {
 	forEachFeature      func(func(FeatureView) bool)
 	terrainHeight       func(numeric.Fixed, numeric.Fixed) (numeric.Fixed, bool)
 	seaLevel            func() uint8
+	// Transport is the loop's own transport linkage commit. Retail reaches the
+	// linkage inside the carrier's `TransportPickup` / `TransportDrop` script
+	// callbacks, and this package cannot import the movement package that owns
+	// the commit. A MOD transport that drives loading from its own state leaves
+	// those callbacks empty, so the executor re-arms for ever and the loop walks
+	// past a box that is full. Transport lets the loop make the linkage itself
+	// once the executor has given up. Nil keeps the retail path alone.
+	//
+	// It is an interface, not a callback: the checkpoint callback inventory is
+	// the order layer's schema, and an engine capability must not change it.
+	Transport TransportCommit
+	// TransportPolicy is the player's load/unload preference. The loop can do
+	// a leg two ways: dispatch the retail `Ground_Pickup` / `Ground_Drop` order
+	// and let the hull's script perform it one piece at a time, or link and
+	// release the cargo itself, which skips the hull's arm animation entirely.
+	// Which one a player wants is a preference, so it is read from here rather
+	// than fixed in the loop. Nil keeps the retail path.
+	//
+	// Like Transport it is an interface, not a callback: the checkpoint
+	// callback inventory is the order layer's schema and a preference must not
+	// change it.
+	TransportPolicy TransportPolicy
+
 	// DeclaresAlliance is the one-directional row read of [05 R-SHARE-01 §1]:
 	// row A of `from` indexed by `toward`. `Hostile` above answers the
 	// symmetric question the command resolver asks [04 R-ORD-02 §1]; this

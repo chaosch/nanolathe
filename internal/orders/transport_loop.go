@@ -420,7 +420,10 @@ func transportLoopScanWideList(u *units.Unit, rect transportLoopRect) []*units.U
 		if !transportLoopCarryable(candidate) {
 			return scanNext
 		}
-		if !rect.inside(candidate.X, candidate.Z) {
+		// A radius around the box, not the box itself: units idling just
+		// outside the drawn rectangle are exactly the ones a fast load is
+		// expected to hoover up.
+		if !rect.near(candidate.X, candidate.Z, transportLoopGatherSlack) {
 			return scanNext
 		}
 		if _, taken := claims[candidate.Handle]; taken {
@@ -1171,6 +1174,25 @@ func footprintCells(u *units.Unit) (int32, int32) {
 // leaves a whole footprint plus a cell of clearance between neighbours.
 const transportLoopStopSpacing = 3
 
+// transportLoopGatherSlack widens the load box for the fast-load sweep: a unit
+// idling this far outside the drawn rectangle is still cargo the hull is
+// expected to take.
+const transportLoopGatherSlack = numeric.Fixed(8 * 16 << 16)
+
+// transportLoopDropSlack is how far from the box a loaded hull may float and
+// still be unloaded. A hull unloads from the waterline and the box is drawn on
+// the bank, so the hull's own width sits between its centre and the rim: four
+// cells measured from the centre was inside the hull itself.
+const transportLoopDropSlack = numeric.Fixed(12 * 16 << 16)
+
+// transportLoopDropCap is how many pieces one unload pass sets down, and
+// transportLoopDropTries how many marks it may refuse before giving up on that
+// piece for this pass.
+const (
+	transportLoopDropCap   = 8
+	transportLoopDropTries = 24
+)
+
 // transportLoopStops lists the drop stops inside the box, farthest from the box
 // centre first.
 //
@@ -1224,11 +1246,28 @@ func transportLoopTopCargo(u *units.Unit, qb *QueueBinding) *units.Unit {
 }
 
 func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
+	return transportLoopStopsStep(rect, qb, cargo, ox, oz, transportLoopStopSpacing, true)
+}
+
+// transportLoopStopsDense is the fallback lattice at one cell per mark.
+//
+// The spaced lattice exists so pieces do not land shoulder to shoulder, and on
+// a wide bank it is all a drop needs. On a narrow one the spacing plus the
+// margin that every standing unit carries around itself can leave the whole box
+// with no mark, and then a hull that had already put one piece down found
+// nothing for the second and drove home with the rest of the load. One cell per
+// mark is still a set of distinct, ground-fitting, unoccupied cells; the commit
+// keeps the final say, so offering more of them costs nothing.
+func transportLoopStopsDense(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed) [][2]numeric.Fixed {
+	return transportLoopStopsStep(rect, qb, cargo, ox, oz, 1, false)
+}
+
+func transportLoopStopsStep(rect transportLoopRect, qb *QueueBinding, cargo *units.Unit, ox, oz numeric.Fixed, spacing int, checkGround bool) [][2]numeric.Fixed {
 	if rect.W <= 0 || rect.H <= 0 {
 		return nil
 	}
 	const pxPerTile = int32(16)
-	step := numeric.Fixed(int64(transportLoopStopSpacing*pxPerTile) << 16)
+	step := numeric.Fixed(int64(spacing) * int64(pxPerTile) << 16)
 	if step <= 0 {
 		return nil
 	}
@@ -1275,14 +1314,14 @@ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.U
 	// box corner, the nearest lattice point could sit a whole spacing away from
 	// the carrier and the closest free ground beside it was never a candidate
 	// at all.
-	nearX := ox - rect.X
-	nearZ := oz - rect.Z
-	if nearX > 0 && step > 0 {
-		nearX = nearX % step
-	}
-	if nearZ > 0 && step > 0 {
-		nearZ = nearZ % step
-	}
+	// The lattice is anchored on the box corner, not phased on the hull. A
+	// phase that follows the carrier slides the whole grid every time it nudges,
+	// and on a small box the slide alone could leave a single usable row: one
+	// piece went down and the next load found no mark at all, then ping-ponged
+	// between load and drop for as long as the order lived. Anchored on the
+	// corner the mark set is the same on every pass, so "no mark" means the box
+	// really is full and not that the hull happens to be standing in a bad spot.
+	nearX, nearZ := numeric.Fixed(0), numeric.Fixed(0)
 	type stop struct {
 		x, z numeric.Fixed
 		d    int64
@@ -1291,7 +1330,14 @@ func transportLoopStops(rect transportLoopRect, qb *QueueBinding, cargo *units.U
 	var ranked []stop
 	for z := rect.Z + nearZ; z <= rect.Z+rect.H; z += step {
 		for x := rect.X + nearX; x <= rect.X+rect.W; x += step {
-			if blocked(x, z) || !transportLoopGroundFits(qb, cargo, x, z) {
+			// Terrain is only a pre-filter on the spaced lattice. On the dense
+			// fallback the commit decides: a beach cell whose header height sits
+			// at or just under sea level is still ground a unit stands on, and
+			// refusing it here kept every drop box on a Gulf coast unusable.
+			if blocked(x, z) {
+				continue
+			}
+			if checkGround && !transportLoopGroundFits(qb, cargo, x, z) {
 				continue
 			}
 			dx := int64(x - ox)
@@ -1352,6 +1398,35 @@ const transportLoopDropFan = 8
 // drifting around a cluttered coastline does not keep a stale path.
 const transportLoopApproachRefresh = 24
 
+// CancelTransportLoop drops every transport loop record from the carrier's
+// queue. A hand-issued order takes a hull off its route: the loop's record sits
+// at the head and re-installs a goal on every pass, so an order pushed behind it
+// never runs and the hull drives back to its box. Clearing the route first lets
+// the hand command be the only thing left to do.
+func CancelTransportLoop(u *units.Unit) int {
+	if u == nil {
+		return 0
+	}
+	q := QueueForUnit(u)
+	if q == nil {
+		return 0
+	}
+	id := Lookup("Transport_Loop")
+	if id == 0 {
+		return 0
+	}
+	removed := 0
+	for i := len(q.primary) - 1; i >= 0; i-- {
+		n := q.primary[i]
+		if n == nil || n.ID != id {
+			continue
+		}
+		q.unlinkPrimary(n)
+		removed++
+	}
+	return removed
+}
+
 // CancelTransportLoopMatching drops this carrier's transport loop records whose
 // two rectangles match words' first eight words exactly. The shared zone layer
 // calls it when a seat deletes an area: a loop whose box no longer exists keeps
@@ -1391,6 +1466,697 @@ func CancelTransportLoopMatching(u *units.Unit, words []uint32) int {
 	return removed
 }
 
+// ---------------------------------------------------------------------------
+// Direct legs
+//
+// A route's leg used to have one way of running: dispatch the retail
+// Ground_Pickup / Ground_Drop at the head and let the hull's own script do the
+// linkage, one piece at a time, with the arm animation. That is the retail look
+// and it stays available, but it cannot be the only way. A hull whose script
+// carries no pickup or drop callback never links anything at all; a box drawn on
+// the shore sits outside the arm's reach, so the piece is refused for ever; and
+// every leg costs the script's whole performance before the loop may admit it
+// failed. The result on screen was ships parked at a box that never loaded or
+// never unloaded.
+//
+// A direct leg links and releases the cargo itself, in the pass that decides to
+// do it: the piece is drawn to the hull and attached; the hull drives at the
+// drop box and each piece is placed on a free cell inside it. No order is
+// spawned, no script runs, and a leg takes as long as the drive.
+//
+// The phases carry their own numbers, past the retail 0..4, so a record can
+// never run half of one machine and half of the other: the handler reads the
+// preference once at entry and the stored phase says which machine it is in.
+
+const (
+	transportLoopPhaseDirectLoad     = 10
+	transportLoopPhaseDirectApproach = 11
+	transportLoopPhaseDirectRelease  = 12
+	transportLoopPhaseDirectSettle   = 13
+
+	// transportLoopReach is how far a piece may stand and still be linked
+	// without walking to the hull: a Hulk is six cells across, so six cells
+	// from its centre is a piece at the hull rather than one across the box.
+	transportLoopReach = numeric.Fixed(6 * 16 << 16)
+
+	// transportLoopGatherRefresh is how often a walking piece is reminded where
+	// the hull is. Re-issuing on every pass would replace its own approach
+	// record each tick and it would never arrive.
+	transportLoopGatherRefresh = 20
+
+	// transportLoopGatherBatch is how many pieces one gather pass waves at the
+	// hull. Each is one short move order; the whole box walking at once is what
+	// makes a large pickup take a few seconds instead of a few minutes.
+	transportLoopGatherBatch = 24
+
+	// transportLoopBerthGap is one hull's lane offset along a box edge: five
+	// cells, wider than a transport's own beam, so neighbouring berths do not
+	// overlap.
+	transportLoopBerthGap = numeric.Fixed(8 * 16 << 16)
+
+	// transportLoopLoadWait is how long a hull with cargo aboard waits for the
+	// box to offer one more piece before it leaves for the drop. Two hulls
+	// sharing one box otherwise left one of them standing on station for ever
+	// with a half load, and a box the player had already emptied read as a
+	// route that had stopped instead of one on its way to unload.
+	transportLoopLoadWait = 60
+
+	// transportLoopLoadHold is how long a hull may stand at a box while loading
+	// before it leaves with what it has. Content that declares no real capacity
+	// never reports a full hold, and a route whose hull waits for a "full" that
+	// never comes reads exactly like one that is not running.
+	transportLoopLoadHold = 360
+
+	// transportLoopHoldCap is the plain count cap: enough pieces to read as a
+	// loaded hull on screen, and a stop for content whose capacity is a
+	// sentinel rather than a number.
+	transportLoopHoldCap = 8
+
+	// transportLoopHullRefresh is how often the load leg re-installs the carrier's
+	// own point goal. A bank box is never inside a hull's footprint, so the hull
+	// has to sail to it; the goal is only replaced when the near point moves or
+	// after this window, because a goal re-installed every tick restarts the path
+	// the mover is already walking and the hull never arrives.
+	transportLoopHullRefresh = 150
+
+	// transportLoopStallTicks is how long a carrier may sit at the same spot on
+	// the way to the drop box before the loop stops waiting for a legal berth
+	// and releases from where it floats. A box on the shore has no berth for a
+	// hull, so without this the approach never ends.
+	transportLoopStallTicks = 45
+)
+
+// transportLoopDirectCommit returns the engine commit a direct leg uses.
+func transportLoopDirectCommit(qb *QueueBinding) TransportCommit {
+	if qb == nil {
+		return nil
+	}
+	return qb.World.Transport
+}
+
+// transportLoopDirect reports whether a leg is run by the loop itself. Both
+// halves must be present: without the commit there is nothing to call, and a
+// player who asked for the retail handling gets it.
+func transportLoopDirect(qb *QueueBinding) bool {
+	if transportLoopDirectCommit(qb) == nil {
+		return false
+	}
+	if p := qb.World.TransportPolicy; p != nil && !p.DirectTransport() {
+		return false
+	}
+	return true
+}
+
+// transportLoopDirectHandler runs one direct leg.
+func transportLoopDirectHandler(u *units.Unit, n *Node, pickup, drop transportLoopRect, q *Queue, tick uint32) Code {
+	qb := q.Binding()
+	commit := transportLoopDirectCommit(qb)
+	// A loaded hull at the box unloads here, whatever phase says. The release
+	// phase is one way to get there; it must not be the only one, or a record
+	// that entered some other way leaves a full hold standing in the box.
+	if len(u.Attachment.Cargo) != 0 &&
+		(drop.inside(u.X, u.Z) || drop.near(u.X, u.Z, transportLoopDropSlack)) {
+		if transportLoopDropNow(u, n, qb, commit, drop, pickup, tick) {
+			releaseGoal(u, n)
+			n.Param1, n.Param2 = 0, 0
+			n.Param3 = tick
+			n.Phase = transportLoopPhaseDirectSettle
+			n.Deadline = int32(tick + 1)
+			n.DynamicGate |= gateDeadline
+			return 2
+		}
+	}
+	switch n.Phase {
+	case 0, transportLoopPhaseDirectLoad:
+		return transportLoopDirectLoad(u, n, qb, commit, pickup, drop, tick)
+	case transportLoopPhaseDirectApproach:
+		return transportLoopDirectApproach(u, n, qb, drop, tick)
+	case transportLoopPhaseDirectRelease:
+		return transportLoopDirectRelease(u, n, qb, commit, drop, pickup, tick)
+	case transportLoopPhaseDirectSettle:
+		return transportLoopDirectSettle(u, n, tick)
+	}
+	// A record written by the retail machine enters this one at the load scan.
+	n.Phase = transportLoopPhaseDirectLoad
+	return 2
+}
+
+// transportLoopDirectLoad scans the load box, draws a piece in and attaches it.
+// One piece per pass, so a cargo list that grew is observed before the next
+// attempt and a full hold is noticed on the tick it fills.
+func transportLoopDirectLoad(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, pickup, drop transportLoopRect, tick uint32) Code {
+	// Both tidying passes belong to a box that is short of cargo: clearing the
+	// drop area matters when this hull has something to set down, and the
+	// back-fill matters when the load box is thinner than the work. Run them
+	// unconditionally and a box that is already full is rearranged on every
+	// pass, which reads as the cargo wandering off on its own.
+	if len(u.Attachment.Cargo) != 0 && tick%15 == 0 {
+		transportLoopClearDropBox(u, qb, drop, pickup, tick)
+	}
+	if tick%30 == 0 && len(transportLoopCandidates(u, pickup)) < 2 {
+		transportLoopFillBox(u, qb, pickup, tick)
+	}
+	// Head for the drop box. Everything the load arm remembers is cleared here:
+	// the next load starts at the near end of a freshly built list.
+	toDrop := func() Code {
+		n.Param1, n.Param2, n.Param3 = 0, 0, 0
+		n.RetailSubtypeUnitB = 0
+		n.GuardY = 0
+		n.Flags &^= transportLoopFlagLoadApproachDone
+		n.Phase = transportLoopPhaseDirectApproach
+		n.Deadline = int32(tick + 1)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	// A hold with no room, a box that refused the cap, or a hold that has stood
+	// at the box long enough, leaves for the drop as soon as there is something
+	// aboard to drop. The declared capacity is not always a number this loop can
+	// trust — a `-1` wraps to 255, which reads as "never full" — so the clock and
+	// a plain count cap the load where the content cannot.
+	if len(u.Attachment.Cargo) != 0 {
+		if n.Param1 == 0 {
+			n.Param1 = tick
+		}
+		if !transportLoopHasRoom(u) || n.GuardY >= transportLoopLoadGiveUp ||
+			len(u.Attachment.Cargo) >= transportLoopHoldCap ||
+			tick-n.Param1 > transportLoopLoadHold {
+			return toDrop()
+		}
+	}
+	cands := transportLoopCandidates(u, pickup)
+	if len(cands) == 0 {
+		if tick%30 == 0 {
+			workStatus(u, statusCant, transportLoopEmptyAreaText)
+		}
+		// A hold that is already loaded does not wait here for ever: the box
+		// has nothing left to give it, and the pieces aboard belong on the
+		// drop side. Two seconds is enough for a piece that was on its way.
+		if len(u.Attachment.Cargo) != 0 && tick-n.Param1 > transportLoopLoadWait {
+			return toDrop()
+		}
+		// Nothing in the box yet, and the hull still belongs beside it. An empty
+		// box used to leave the carrier parked wherever it last unloaded, which
+		// reads as a dead route rather than as traffic waiting for cargo.
+		transportLoopHullToBox(u, n, pickup, tick)
+		n.Deadline = int32(tick + transportLoopIdleRescan)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	// Fast load sweeps the whole radius in one pass. Lifting one piece per tick
+	// is not a fast hold: the units standing at the waterline are already there,
+	// and every pass that takes one of them leaves the rest for the next one.
+	// Everything the hold can reach goes aboard now, up to its cap.
+	loaded := 0
+	for _, cand := range cands {
+		if !transportLoopHasRoom(u) {
+			break
+		}
+		dx, dz := cand.X-u.X, cand.Z-u.Z
+		if dx < 0 {
+			dx = -dx
+		}
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx > transportLoopReach || dz > transportLoopReach {
+			continue // out of the hold's reach: gathered below, not lifted here
+		}
+		// Reserve the piece while it is being lifted so the player's other
+		// loops leave it alone for this pass.
+		n.RetailSubtypeUnitA = cand.Handle
+		if commit.AttachCargo(u.Handle, cand.Handle) {
+			loaded++
+			n.RetailSubtypeUnitA = 0
+			n.GuardY = 0
+			continue
+		}
+		n.RetailSubtypeUnitA = 0
+		n.GuardY++
+	}
+	if loaded > 0 {
+		if n.Param1 == 0 {
+			n.Param1 = tick
+		}
+		if !transportLoopHasRoom(u) || len(u.Attachment.Cargo) >= transportLoopHoldCap {
+			return toDrop()
+		}
+		n.Deadline = int32(tick + 1)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	// Nothing inside the radius this pass: pull the whole box in and close on it
+	// at the same time, rather than waiting for the pieces to walk one by one.
+	if n.Param2 == 0 || tick-n.Param2 > transportLoopGatherRefresh {
+		for i := 0; i < len(cands) && i < transportLoopGatherBatch; i++ {
+			transportLoopGather(u, cands[i], tick)
+		}
+		n.Param2 = tick
+	}
+	transportLoopHullToBox(u, n, pickup, tick)
+	n.Deadline = int32(tick + 1)
+	n.DynamicGate |= gateDeadline
+	return 2
+}
+
+// transportLoopGather sends one piece a short move toward the carrier.
+func transportLoopGather(carrier, piece *units.Unit, tick uint32) {
+	if carrier == nil || piece == nil {
+		return
+	}
+	q := QueueOfUnit(piece)
+	if q == nil {
+		return
+	}
+	id := Lookup("Move_Ground")
+	if piece.Def != nil && piece.Def.CanFly {
+		id = Lookup("VTOL_Move")
+	}
+	if id == 0 {
+		return
+	}
+	q.Push(id, NewNodeForOrder(id, 0, carrier.X, carrier.Y, carrier.Z, tick, piece.Handle, false))
+}
+
+// transportLoopHullToBox sails the carrier toward the rectangle it is working.
+// The goal is the nearest point of the box, skipped once the hull is already
+// that close, so a hull standing in the box is never nudged off its own berth.
+// queueRunsTransportLoop reports whether the queue holds a Transport_Loop
+// record anywhere, which is what "this hull is working a route" means.
+func queueRunsTransportLoop(q *Queue, id ID) bool {
+	if q == nil || id == 0 {
+		return false
+	}
+	for _, n := range q.primary {
+		if n != nil && n.ID == id {
+			return true
+		}
+	}
+	for _, n := range q.secondary {
+		if n != nil && n.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// transportLoopGrow returns the rectangle with its rim pushed out by ring on
+// every side.
+func transportLoopGrow(rect transportLoopRect, ring numeric.Fixed) transportLoopRect {
+	if ring <= 0 {
+		return rect
+	}
+	return transportLoopRect{
+		X: rect.X - ring, Z: rect.Z - ring,
+		W: rect.W + ring*2, H: rect.H + ring*2,
+	}
+}
+
+// clampFixed keeps a berth inside the box it belongs to.
+func clampFixed(v, lo, hi numeric.Fixed) numeric.Fixed {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// transportLoopBerthCrowded reports whether another carrier working a route is
+// berthed close enough that the two would foul each other's turn.
+func transportLoopBerthCrowded(u *units.Unit) bool {
+	if u == nil {
+		return false
+	}
+	b := bindingOfUnit(u)
+	if b == nil || b.World == nil {
+		return false
+	}
+	walk := b.World.ForEachUnitHook()
+	if walk == nil {
+		return false
+	}
+	id := Lookup("Transport_Loop")
+	// One lane gap is exactly the spacing the lane assignment asks for, so a pair
+	// sitting on their own lanes is not crowded and will not be nudged again.
+	clear := transportLoopBerthGap
+	crowded := false
+	walk(func(_ pool.Handle, other *units.Unit) bool {
+		if crowded || other == nil || other.Dying || other.Def == nil || !other.Def.CanLoad {
+			return scanNext
+		}
+		if other.Handle == u.Handle {
+			return scanNext
+		}
+		q := QueueOfUnit(other)
+		if q == nil || !queueRunsTransportLoop(q, id) {
+			return scanNext
+		}
+		dx, dz := other.X-u.X, other.Z-u.Z
+		if dx < 0 {
+			dx = -dx
+		}
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx < clear && dz < clear {
+			crowded = true
+		}
+		return scanNext
+	})
+	return crowded
+}
+
+// transportLoopRouteSlot is this carrier's index among the carriers running the
+// same route, by handle, plus how many there are. Berth spacing is a property of
+// the whole line, not of one hull: a hull that joins has to move the others
+// apart, and the only way to answer that is to look at the line as it stands
+// this tick.
+func transportLoopRouteSlot(u *units.Unit) (index, total int) {
+	if u == nil {
+		return 0, 1
+	}
+	b := bindingOfUnit(u)
+	if b == nil || b.World == nil {
+		return 0, 1
+	}
+	walk := b.World.ForEachUnitHook()
+	if walk == nil {
+		return 0, 1
+	}
+	id := Lookup("Transport_Loop")
+	var handles []pool.Handle
+	walk(func(_ pool.Handle, other *units.Unit) bool {
+		if other == nil || other.Dying || other.Def == nil || !other.Def.CanLoad {
+			return scanNext
+		}
+		q := QueueOfUnit(other)
+		if q == nil {
+			return scanNext
+		}
+		// Anywhere in the queue, not just at the head: a staged hull carries the
+		// scene's stand-by record in front of the loop, and reading only the head
+		// made every hull look like the only one on the line -- so two hulls both
+		// took lane zero and berthed on top of each other.
+		if !queueRunsTransportLoop(q, id) {
+			return scanNext
+		}
+		handles = append(handles, other.Handle)
+		return scanNext
+	})
+	if len(handles) == 0 {
+		return 0, 1
+	}
+	sort.Slice(handles, func(i, j int) bool { return handles[i] < handles[j] })
+	for i, h := range handles {
+		if h == u.Handle {
+			return i, len(handles)
+		}
+	}
+	return 0, len(handles)
+}
+
+func transportLoopHullToBox(u *units.Unit, n *Node, rect transportLoopRect, tick uint32) {
+	if u == nil || n == nil {
+		return
+	}
+	// Already alongside: a loading hull stays where it floats. The one
+	// exception is a hull that is sharing its berth with another carrier -- that
+	// is a collision waiting to happen when they turn, and one short nudge onto
+	// its own lane fixes it for the rest of the load.
+	if rect.near(u.X, u.Z, transportLoopReach) && !transportLoopBerthCrowded(u) {
+		return
+	}
+	gx, gz := rect.nearest(u.X, u.Z)
+	// Park on the box's own edge, and stand off it by half a hull: a berth that
+	// sits exactly on the rim puts half the hull over the cargo area, where it
+	// fights the load for cells.
+	stand := numeric.Fixed(3 * 16 << 16)
+	switch {
+	case gx == rect.X:
+		gx -= stand
+	case gx == rect.X+rect.W:
+		gx += stand
+	case gz == rect.Z:
+		gz -= stand
+	case gz == rect.Z+rect.H:
+		gz += stand
+	}
+	// The lane runs along the box, spaced from the box centre rather than from
+	// this hull's own drift: measured from where the hull happens to float, two
+	// hulls that arrived a few cells apart still ended up a few cells apart, and
+	// their bows fouled on the turn. The lane comes from this hull's slot among
+	// the carriers running the route, so a hull that joins pushes every berth
+	// apart and a hull that dies closes the gap.
+	if gz >= rect.Z && gz <= rect.Z+rect.H {
+		index, total := transportLoopRouteSlot(u)
+		if total > 1 {
+			gz = rect.Z + rect.H/2 +
+				numeric.Fixed(int64(transportLoopBerthGap/2)*int64(2*index-(total-1)))
+		} else if transportLoopBerthCrowded(u) {
+			// The route scan cannot see the other hull (a staged queue, a record
+			// it cannot read), but there clearly is one alongside. Split by
+			// parity: two hulls side by side always differ in it.
+			if int(u.Handle)%2 == 0 {
+				gz = rect.Z + rect.H/2 - transportLoopBerthGap/2
+			} else {
+				gz = rect.Z + rect.H/2 + transportLoopBerthGap/2
+			}
+		}
+		gz = clampFixed(gz, rect.Z, rect.Z+rect.H)
+	}
+	if gx == n.GoalX && gz == n.GoalZ && tick-n.Param3 < transportLoopHullRefresh {
+		return
+	}
+	installTransportGoal(u, n, gx, u.Y, gz, 0)
+	n.GoalX, n.GoalZ = gx, gz
+	n.Param3 = tick
+}
+
+// transportLoopDirectApproach drives the hull at the drop box and hands over to
+// the release arm. The box is inside the hull's footprint only for a ground
+// carrier (a yard's landing pad, a shore box a tank can enter); a ship's box
+// sits on the shore it can never enter, so arrival is "as close as it gets",
+// and a hull that stops making progress releases from where it floats.
+func transportLoopDirectApproach(u *units.Unit, n *Node, qb *QueueBinding, drop transportLoopRect, tick uint32) Code {
+	if len(u.Attachment.Cargo) == 0 {
+		n.Phase = transportLoopPhaseDirectLoad
+		n.Param1, n.Param2, n.Param3 = 0, 0, 0
+		n.Flags &^= transportLoopFlagLoadApproachDone
+		n.Deadline = int32(tick + 1)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	cargo := transportLoopTopCargo(u, qb)
+	stops := transportLoopStops(drop, qb, cargo, u.X, u.Z)
+	if len(stops) == 0 {
+		// No cell inside the box can take this piece. Try the rectangle one
+		// cell wider before standing off: the box's own edges are inside the
+		// hull's shadow when it parks, and the hull's cell reads as taken.
+		if n.GuardX == 0 {
+			n.GuardX = 1
+			wide := transportLoopWideRect(drop)
+			if w := transportLoopStops(wide, qb, cargo, u.X, u.Z); len(w) != 0 {
+				stops = w
+			}
+		}
+		if len(stops) == 0 {
+			stops = transportLoopStopsDense(drop, qb, cargo, u.X, u.Z)
+		}
+		if len(stops) == 0 {
+			if tick%30 == 0 {
+				workStatus(u, statusCant, transportLoopNoDropCellText)
+			}
+			n.Deadline = int32(tick + transportLoopIdleRescan)
+			n.DynamicGate |= gateDeadline
+			return 2
+		}
+	}
+	release := func() Code {
+		n.Phase = transportLoopPhaseDirectRelease
+		n.Param2 = 0
+		n.Deadline = int32(tick + 1)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	// Inside the box, or close enough that the near cell is a placement the
+	// commit accepts: nothing left to drive for.
+	if drop.inside(u.X, u.Z) || drop.near(u.X, u.Z, transportLoopExitSlack) {
+		return release()
+	}
+	if n.Param1 == 0 {
+		n.Param1 = tick // this drive's window starts now
+	}
+	// The box has no berth for this hull (it is on the shore) or the way there
+	// is blocked: stop waiting on a goal that will never be reached and release
+	// from where the hull floats. The clock alone was wrong: any crossing longer
+	// than a second and a half released its cargo from wherever the hull
+	// happened to be, which put pieces inside the drop box while the ship was
+	// still at the load side. Only a hull that has actually stopped counts.
+	spot := int16((int32(u.X)>>4 ^ int32(u.Z)<<8) & 0x7FFF)
+	if n.GuardY == spot {
+		if n.RetailSubtypeUnitB < 65535 {
+			n.RetailSubtypeUnitB++
+		}
+	} else {
+		n.GuardY = spot
+		n.RetailSubtypeUnitB = 0
+	}
+	if int(n.RetailSubtypeUnitB) > int(transportLoopStallTicks) {
+		return release()
+	}
+	// Two hulls sharing a drop box both drove at their own nearest mark, which
+	// on a narrow bank is the same mark: they sat on each other and each waited
+	// for the other to move. The berth ladder is what the box already has for
+	// this — pick the mark by carrier, skipping the ones other carriers hold.
+	// Nearest first, then the first one free of another carrier. Ranking by a
+	// handle hash instead sent a hull that was already in the box off to a berth
+	// somewhere else on the bank, which is pure lost time: it is standing where
+	// it wants to unload.
+	x, z := stops[0][0], stops[0][1]
+	if bx, bz, ok := transportLoopBerth(u, qb, stops, 0); ok {
+		x, z = bx, bz
+	}
+	if x != n.GoalX || z != n.GoalZ || tick-n.Param2 > transportLoopApproachRefresh {
+		installTransportGoal(u, n, x, u.Y, z, 0)
+		n.GoalX, n.GoalZ = x, z
+		n.Param2 = tick
+	}
+	n.Deadline = int32(tick + 1)
+	n.DynamicGate |= gateDeadline
+	return 2
+}
+
+// transportLoopDirectRelease places one piece on a free cell inside the box.
+// The commit validates the site itself, so a cell the terrain refuses costs one
+// attempt and the next cell is tried in the same pass; four cells per pass keeps
+// a box full of refusals from spinning, and the retry counter moves the start
+// point so a box with one bad cell is not stuck on it.
+func transportLoopDirectRelease(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, drop, pickup transportLoopRect, tick uint32) Code {
+	if transportLoopDropNow(u, n, qb, commit, drop, pickup, tick) {
+		releaseGoal(u, n)
+		n.Param1, n.Param2 = 0, 0
+		n.Param3 = tick
+		n.Phase = transportLoopPhaseDirectSettle
+		n.Deadline = int32(tick + 1)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	// Every cell this pass was refused. Drive again rather than parking here:
+	// the list is rebuilt from the ground on the next pass, so a cell freed by a
+	// piece that walked off its own landing comes back on its own.
+	n.Param2++
+	if n.Param2 > transportLoopUnloadRetries {
+		if tick%30 == 0 {
+			workStatus(u, statusCant, transportLoopNoDropCellText)
+		}
+		n.Param1, n.Param2 = 0, 0
+		n.Phase = transportLoopPhaseDirectLoad
+		n.Deadline = int32(tick + transportLoopIdleRescan)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	n.Param1 = 0
+	n.Phase = transportLoopPhaseDirectApproach
+	n.Deadline = int32(tick + 1)
+	n.DynamicGate |= gateDeadline
+	return 2
+}
+
+// transportLoopDropNow sets the whole hold down as far as the box allows and
+// reports whether anything moved. Fast unload is a sweep, not a state machine
+// step: one piece per settle spent three ticks apiece on an eight-piece load,
+// which is most of a minute of a hull standing in the box doing half a job.
+//
+// It is called from the release phase and again from the top of the handler
+// whenever a loaded hull is already at the box, so no phase the record can enter
+// leaves a full hull parked in a drop box setting nothing down.
+func transportLoopDropNow(u *units.Unit, n *Node, qb *QueueBinding, commit TransportCommit, drop, pickup transportLoopRect, tick uint32) bool {
+	released := 0
+	for ; released < transportLoopDropCap; released++ {
+		cargo := transportLoopTopCargo(u, qb)
+		var handle pool.Handle
+		if cargo != nil {
+			handle = cargo.Handle
+		} else if len(u.Attachment.Cargo) != 0 {
+			handle = u.Attachment.Cargo[len(u.Attachment.Cargo)-1]
+		}
+		if handle == 0 {
+			break
+		}
+		stops := transportLoopStops(drop, qb, cargo, u.X, u.Z)
+		if len(stops) == 0 {
+			stops = transportLoopStopsDense(drop, qb, cargo, u.X, u.Z)
+		}
+		placed := false
+		tried := 0
+		// Preferred marks first, then everything else. The commit's own opinion is
+		// a preference, never a veto: skipping a mark it dislikes without ever
+		// asking it to unload there is how a hull stood in a full drop box and did
+		// nothing at all, with no refusal recorded anywhere.
+		for pass := 0; pass < 2 && !placed; pass++ {
+			for i := 0; i < len(stops) && tried < transportLoopDropTries; i++ {
+				site := stops[i]
+				ok := commit.CanUnload(u.Handle, handle, site[0], site[1])
+				if pass == 0 && !ok {
+					continue
+				}
+				tried++
+				if commit.DetachCargo(u.Handle, handle, site[0], site[1]) {
+					placed = true
+					break
+				}
+			}
+		}
+		if !placed {
+			// The box holds no site the commit accepts. Walk outwards before giving
+			// up: the drawn rectangle is a target, not a fence, and a hull that came
+			// all this way with a hold full of cargo belongs on the nearest shore
+			// that can take it.
+			for _, ring := range []numeric.Fixed{4 * 16 << 16, 8 * 16 << 16} {
+				wide := transportLoopGrow(drop, ring)
+				for _, site := range transportLoopStopsStep(wide, qb, cargo, u.X, u.Z, 1, false) {
+					if commit.DetachCargo(u.Handle, handle, site[0], site[1]) {
+						placed = true
+						break
+					}
+				}
+				if placed {
+					break
+				}
+			}
+		}
+		if !placed {
+			break
+		}
+	}
+	if released != 0 {
+		// Evict immediately: the drop box is where cargo is put down, not where it
+		// is parked. Every cell a released piece keeps is a cell the next drop has
+		// to refuse, and its queue is empty the moment it lands.
+		transportLoopClearDropBox(u, qb, drop, pickup, tick)
+	}
+	return released != 0
+}
+
+func transportLoopDirectSettle(u *units.Unit, n *Node, tick uint32) Code {
+	if tick-n.Param3 < transportLoopUnloadSettleTicks {
+		n.Deadline = int32(tick + 1)
+		n.DynamicGate |= gateDeadline
+		return 2
+	}
+	if len(u.Attachment.Cargo) != 0 {
+		n.Phase = transportLoopPhaseDirectApproach
+	} else {
+		n.Phase = transportLoopPhaseDirectLoad
+	}
+	n.Param1, n.Param2, n.Param3 = 0, 0, 0
+	n.RetailSubtypeUnitB = 0
+	n.Deadline = int32(tick + 1)
+	n.DynamicGate |= gateDeadline
+	return 2
+}
+
 // transportLoopHandler is the record machine.
 //
 //	0 scan the pickup area: loaded already -> 2; candidate found -> spawn the
@@ -1416,6 +2182,11 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 	if q == nil {
 		return 7
 	}
+	// The loop links and releases the cargo itself unless the player asked for
+	// the retail handling; see the direct legs above.
+	if transportLoopDirect(q.Binding()) {
+		return transportLoopDirectHandler(u, n, pickup, drop, q, tick)
+	}
 	// Every arm below assigns n.Phase itself and returns 2 ("continue
 	// unchanged"). Returning 1 would increment the phase the arm just wrote and
 	// skip a step: the approach arm's 2 -> 3 advance became 2 -> 4, so the loop
@@ -1425,10 +2196,10 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 	switch n.Phase {
 	case 0:
 		// The drop box is walked clear while the hull is away collecting, the way
-	// it always was: the cell a piece lands on is wanted back for the next
-	// drop, and a box that keeps its cargo parked fills up after a few runs.
-	// The walk itself skips anything already under a move order, so the cadence
-	// only decides how promptly a new landing is dealt with.
+		// it always was: the cell a piece lands on is wanted back for the next
+		// drop, and a box that keeps its cargo parked fills up after a few runs.
+		// The walk itself skips anything already under a move order, so the cadence
+		// only decides how promptly a new landing is dealt with.
 		if tick%15 == 0 {
 			transportLoopClearDropBox(u, q.Binding(), drop, pickup, tick)
 		}
@@ -1568,12 +2339,6 @@ func transportLoopHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32)
 			n.RetailSubtypeUnitB = 0
 		}
 		n.Deadline = int32(tick + transportLoopIdleRescan)
-		n.DynamicGate |= gateDeadline
-		return 2
-		// Every pass re-arms one tick ahead. The scan reads the ground fresh on
-		// each pass, and a box that someone fills a second from now has to be
-		// answered on the next tick, not after the generic backoff.
-		n.Deadline = int32(tick + 1)
 		n.DynamicGate |= gateDeadline
 		return 2
 	case 1:

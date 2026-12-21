@@ -187,6 +187,15 @@ func (b *battleSession) joinTransportZoneAt(cl *client.Client, x, y int32, queue
 	if b == nil || b.sess == nil || cl == nil {
 		return false
 	}
+	// Same switch as dispatchTransportLoop: a route that cannot be drawn
+	// cannot be joined either. Answer true so the click does not fall through
+	// into a hand-issued load on whatever stood under the pointer.
+	if b.shell != nil && !b.shell.transport.Routes() {
+		if ring := b.messageRing(); ring != nil {
+			ring.PostSilent("Transport routes are off", 0, b.currentTick())
+		}
+		return true
+	}
 	if len(b.selectedHandlesInSlotOrder()) == 0 {
 		return false
 	}
