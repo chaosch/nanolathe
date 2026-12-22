@@ -383,7 +383,6 @@ func (s *nlScreen) snapshot(g *gameShell) nlDraft {
 		restrictions:  nlLiveRestrictions(g).String(),
 		addons:        nlAddonsText(g.cs.addonSelection),
 		language:      languageIndex(),
-		transport:     g.transport,
 	}
 	if d.glowStrength < 0 {
 		d.glowStrength = settings.DefaultGlowStrength
@@ -621,12 +620,6 @@ func (s *nlScreen) applyDraft(g *gameShell, draft nlDraft, touched map[string]bo
 	}
 	g.switchAlt = next.switchAlt
 	g.interfaceType = next.interfaceType
-	// The transport card is one preference pair: the route layer's switch acts
-	// on the next gesture, the fast leg on the next battle entry, so Apply only
-	// records it and the save below writes it to the settings file.
-	if touched["transport"] {
-		g.setTransportOptions(next.transport)
-	}
 	// The keyboard: the draft map as edited, over whatever profile the
 	// preset above selected, since the profile bar already showed it.
 	if draft.keys != nil && (touched["keys"] || draft.controls != 0) {

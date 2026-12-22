@@ -1117,27 +1117,6 @@ type InkStroke struct {
 	Tick uint32
 }
 
-// TransportZone is one shared load/drop rectangle pair: the area a carrier
-// loops between, published by the seat that drew it so its allies see the same
-// ground. Load is where units are picked up, Drop where they are put down; W
-// and H are the box extents, so the four numbers of each rectangle are the same
-// words the transport loop record carries. Nothing here is simulation state: no
-// phase reads it, no checksum covers it, and the command stream reproduces it.
-type TransportZone struct {
-	Owner uint8
-	ID    uint32
-	LoadX numeric.Fixed
-	LoadZ numeric.Fixed
-	LoadW numeric.Fixed
-	LoadH numeric.Fixed
-	DropX numeric.Fixed
-	DropZ numeric.Fixed
-	DropW numeric.Fixed
-	DropH numeric.Fixed
-	// Tick is the tick the zone was published on, for the HUD's recency order.
-	Tick uint32
-}
-
 // SurvivalStatus is one tick's Survival director state: the wave the phase
 // refers to, the phase, whole seconds to the phase's end and the attacker's
 // live units.
@@ -1362,9 +1341,6 @@ type Frame struct {
 	// Ink is the allied map annotation layer of this tick: every stroke the
 	// player's allies drew and have not outlived.
 	Ink []InkStroke
-	// Zones is the shared transport zone layer of this tick: every load/drop
-	// rectangle pair the player's allies published and have not deleted.
-	Zones []TransportZone
 	// Players is the ten player slots' live per-tick rows, indexed by slot,
 	// slot 0..9 ascending [07 R-HUD-04 §1][I1]. Every slot is written every
 	// tick; an absent record publishes its zero value with Present false.
@@ -1535,7 +1511,6 @@ func (f *Frame) Reset() {
 	f.ShakeAmpY = 0
 	f.Survival = SurvivalStatus{}
 	f.Ink = f.Ink[:0]
-	f.Zones = f.Zones[:0]
 	f.Sharing = SharingView{}
 	f.Selection = SelectionView{Handles: f.Selection.Handles}
 	f.CommandPage = CommandPageView{

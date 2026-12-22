@@ -158,11 +158,3 @@ func (b *battleSession) hostPreferences() settings.Presentation {
 	}
 	return settings.DefaultPresentation()
 }
-
-// setTransportOptions replaces the live transport preference. Like the builder
-// options it is read only at battle entry, so an open battle keeps the mode it
-// started with and the next entry picks this one up.
-func (g *gameShell) setTransportOptions(options settings.TransportOptions) {
-	options.Normalize()
-	g.transport = options
-}

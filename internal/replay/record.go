@@ -49,9 +49,6 @@ func SinglePlayerHeader(s *session.Session, config session.EffectiveMatchConfig)
 	if digest, ok := s.SimulationContentDigest(); ok {
 		h.Identity.Content = digest
 	}
-	// The transport handling this battle runs under, so an accepter plays the
-	// same legs rather than whatever its own device is set to.
-	h.Extensions = withTransportMode(h.Extensions, s.TransportRetail())
 	return h, nil
 }
 
@@ -75,9 +72,6 @@ func OnlineHeader(s *session.Session, config session.EffectiveMatchConfig, ident
 		return Header{}, err
 	}
 	h.Identity = identity
-	// The transport handling the seat's battle ran under, for the same reason
-	// the single-player header carries it.
-	h.Extensions = withTransportMode(h.Extensions, s.TransportRetail())
 	return h, nil
 }
 

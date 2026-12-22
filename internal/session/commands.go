@@ -45,33 +45,6 @@ const HumanInkErase HumanCommandKind = 49
 // allies read, filtered by the same alliance rule as a drawn stroke.
 const HumanInkText HumanCommandKind = 50
 
-// HumanTransportZone publishes or deletes one shared transport zone: the pair
-// of load/drop rectangles a carrier loops between. A published zone stays on
-// the ground for the whole match and every ally sees it; deleting it stops the
-// transport loop records that were running on that pair of rectangles.
-const HumanTransportZone HumanCommandKind = 51
-
-// Transport zone operations, the wire's `op` values.
-const (
-	// TransportZoneAdd publishes a new zone. The identity is the layer's: the
-	// client sends zero and the session assigns the next one.
-	TransportZoneAdd uint8 = 0
-	// TransportZoneRemove deletes the zone named by Owner and ID, and stops
-	// the traffic on it.
-	TransportZoneRemove uint8 = 1
-)
-
-// HumanTransportZoneCommand is one zone publication or deletion. Load and Drop
-// are x, z, width, height in world units, the same four numbers the transport
-// loop record carries.
-type HumanTransportZoneCommand struct {
-	Op    uint8
-	Owner uint8
-	ID    uint32
-	Load  [4]numeric.Fixed
-	Drop  [4]numeric.Fixed
-}
-
 // HumanEconomyActivityCommand pauses until an explicit resume.
 // The selected activity controls both resources.
 type HumanEconomyActivityCommand struct {
@@ -438,7 +411,6 @@ type HumanCommand struct {
 	Ink                HumanInkCommand
 	InkErase           HumanInkEraseCommand
 	InkText            HumanInkTextCommand
-	TransportZone      HumanTransportZoneCommand
 	Selection          HumanSelectionCommand
 	Order              HumanOrderCommand
 	Stop               HumanStopCommand
@@ -1614,8 +1586,6 @@ func (s *Session) applyBoundPlayerCommand(b *boundCommand, tick uint32) bool {
 		s.eraseInk(c.InkErase, b.issuer, tick)
 	case HumanInkText:
 		s.applyInkText(c.InkText, b.issuer, tick)
-	case HumanTransportZone:
-		s.applyTransportZone(c.TransportZone, b.issuer, tick)
 	case HumanSpawn:
 		s.applySpawnCommand(c.Spawn, b.issuer, tick)
 	case HumanDeveloperSpawn:
@@ -1856,13 +1826,6 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
 		if q == nil {
 			continue
 		}
-		// A hand-issued order takes this carrier off its transport route. The
-		// loop's record sits at the head and re-installs a goal every pass, so
-		// anything pushed behind it never runs: the hull would ignore the
-		// player's move and drive back to its load box. The transport gestures
-		// themselves (Transport_Loop and the rectangles it is drawn from) never
-		// reach this arm, so drawing a route never cancels one.
-		orders.CancelTransportLoop(u)
 		trackedMove := c.Order.TrackQueuedMove && c.Order.Queued && targetHandle == 0 && isHumanMoveOrder(id)
 		if c.Order.Queued {
 			// The producer's first act, once per acting unit: a queued
@@ -1902,13 +1865,6 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
 // feature entries keep their place (§7.4.3).
 func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutcome {
 	c := &b.c
-	// Transport_Loop is one record per carrier, not one record per point. The
-	// four targets are the two rectangles' opposite corners, so the batch
-	// expansion below (which is right for a reclaim area) would spawn four
-	// loops per carrier. Fold them into one record instead.
-	if int(c.Order.Code) == int(orders.Lookup("Transport_Loop")) {
-		return s.applyBoundTransportLoop(b, tick)
-	}
 	handles, outcome := s.boundActorList(b)
 	for _, h := range handles {
 		u := s.humanUnit(h)
@@ -1921,10 +1877,6 @@ func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutc
 			continue
 		}
 		queued := c.Order.Queued
-		// Same rule as the single-target arm: a player order ends the route on
-		// this carrier. Transport_Loop folded away above, so nothing here is
-		// the route's own gesture.
-		orders.CancelTransportLoop(u)
 		for i, goal := range c.Order.Targets {
 			var target *units.Unit
 			if goal.Target != 0 {
@@ -1949,83 +1901,6 @@ func (s *Session) applyBoundOrderBatch(b *boundCommand, tick uint32) CommandOutc
 		}
 	}
 	return outcome
-}
-
-// applyBoundTransportLoop folds the four corner targets of the transport
-// gesture into one loop record per carrier. The targets arrive as pickup
-// corner A, pickup corner B, drop corner A, drop corner B; each rectangle is
-// stored as vertex plus size in the record's RetailSubtypeWords32, which the
-// checkpoint codec already preserves [see orders/transport_loop.go].
-func (s *Session) applyBoundTransportLoop(b *boundCommand, tick uint32) CommandOutcome {
-	c := &b.c
-	if len(c.Order.Targets) != 4 {
-		return CommandNoOp
-	}
-	handles, outcome := s.boundActorList(b)
-	if outcome != CommandApplied {
-		return outcome
-	}
-	id := orders.Lookup("Transport_Loop")
-	if id == 0 {
-		return CommandNoOp
-	}
-	px, pz, pw, ph := transportRectFromCorners(c.Order.Targets[0].Position, c.Order.Targets[1].Position)
-	dx, dz, dw, dh := transportRectFromCorners(c.Order.Targets[2].Position, c.Order.Targets[3].Position)
-	words := orders.PackTransportLoopWords(px, pz, pw, ph, dx, dz, dw, dh, nil)
-	queued := c.Order.Queued
-	for _, h := range handles {
-		u := s.humanUnit(h)
-		if u == nil || u.Def == nil {
-			continue
-		}
-		if !u.Def.CanLoad {
-			// A unit the content does not mark canload can never run the loop:
-			// the record would sit on its queue and the hull would never move.
-			// Say so where the player is looking instead of dropping the order.
-			orders.NotifyStatus(u, orders.StatusCant, "This unit cannot carry cargo")
-			continue
-		}
-		s.bindOrderQueue(u)
-		q := orders.QueueForUnit(u)
-		if q == nil {
-			continue
-		}
-		if !queued {
-			q.PurgeUnprotected()
-			q.DropLeadingAutoOps()
-		}
-		n := orders.NewNodeForOrder(id, 0, px, u.Y, pz, tick, u.Handle, queued)
-		n.RetailSubtypeWords32 = words
-		// A carrier that joins while it is already holding something belongs on
-		// the drop leg: sending it back to the load box first is what made a
-		// hull with a full hold drive away from its own drop area.
-		if len(u.Attachment.Cargo) != 0 {
-			n.Phase = 2
-		}
-		q.Push(id, n)
-		queued = true
-	}
-	return outcome
-}
-
-// transportRectFromCorners turns two opposite corners into vertex plus size.
-func transportRectFromCorners(a, b orders.ResolvePos) (x, z, w, h numeric.Fixed) {
-	x, z = a.X, a.Z
-	if b.X < x {
-		x = b.X
-	}
-	if b.Z < z {
-		z = b.Z
-	}
-	w = a.X - b.X
-	if w < 0 {
-		w = -w
-	}
-	h = a.Z - b.Z
-	if h < 0 {
-		h = -h
-	}
-	return x, z, w, h
 }
 
 // applyBoundCancelQueuedMove removes the tracked queued moves the named

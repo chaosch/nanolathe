@@ -254,11 +254,6 @@ func seatCodecKind(sc seatCodec, k SeatCommandKind) string {
 			return "map ink annotations from command schema version 4"
 		}
 		return ""
-	case SeatTransportZone:
-		if sc.version < seatSchemaV5 {
-			return "shared transport zones from command schema version 5"
-		}
-		return ""
 	case SeatShootAll:
 		return fmt.Sprintf("a kind with a version-%d payload; this number is reserved for a later schema", sc.version)
 	}
@@ -386,26 +381,6 @@ func checkSeatWire(sc seatCodec, c *SeatCommand) error {
 	case SeatInkErase:
 		if c.InkErase.ID == 0 {
 			return fail("inkErase.id", "the stroke identity the owner assigned, 1 or more")
-		}
-	case SeatTransportZone:
-		p := &c.TransportZone
-		switch p.Op {
-		case TransportZoneAdd:
-			if p.ID != 0 || p.Owner != 0 {
-				return fail("transportZone.id", "zero on a publication: the layer assigns both")
-			}
-			if !zoneRectValid(p.Load) || !zoneRectValid(p.Drop) {
-				return fail("transportZone.rect", "two rectangles with positive extents in world units")
-			}
-		case TransportZoneRemove:
-			if p.ID == 0 {
-				return fail("transportZone.id", "the zone identity assigned by the layer, 1 or more")
-			}
-			if p.Load != ([4]numeric.Fixed{}) || p.Drop != ([4]numeric.Fixed{}) {
-				return fail("transportZone.rect", "zero rectangles on a deletion")
-			}
-		default:
-			return fail("transportZone.op", "an operation 0 add or 1 remove")
 		}
 	case SeatCancelProduction:
 		return checkWireRef(sc, "cancelProduction.unit", c.CancelProduction.Unit, false)
@@ -720,17 +695,6 @@ func writeSeatCommand(w *netproto.Writer, context CommandContext, c *SeatCommand
 	case SeatInkErase:
 		w.U8(c.InkErase.Owner)
 		w.U32(c.InkErase.ID)
-	case SeatTransportZone:
-		p := &c.TransportZone
-		w.U8(p.Op)
-		w.U8(p.Owner)
-		w.U32(p.ID)
-		for _, v := range p.Load {
-			w.S32(int32(v))
-		}
-		for _, v := range p.Drop {
-			w.S32(int32(v))
-		}
 	case SeatCancelProduction:
 		writeWireRef(w, c.CancelProduction.Unit)
 	case SeatStockpile:
@@ -936,17 +900,6 @@ func readSeatCommand(r *netproto.Reader, sc seatCodec) SeatCommand {
 	case SeatInkErase:
 		c.InkErase.Owner = r.U8()
 		c.InkErase.ID = r.U32()
-	case SeatTransportZone:
-		p := &c.TransportZone
-		p.Op = r.U8()
-		p.Owner = r.U8()
-		p.ID = r.U32()
-		for i := range p.Load {
-			p.Load[i] = numeric.Fixed(r.S32())
-		}
-		for i := range p.Drop {
-			p.Drop[i] = numeric.Fixed(r.S32())
-		}
 	case SeatCancelProduction:
 		c.CancelProduction.Unit = readWireRef(r)
 	case SeatStockpile:

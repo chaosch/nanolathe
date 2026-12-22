@@ -104,8 +104,5 @@ func Compose(h Header, c Content) (*session.Session, error) {
 		}
 		return nil, err
 	}
-	// The recording's transport handling, so the playback runs the legs the
-	// battle ran. A header without the field played the direct link.
-	s.SetTransportRetail(transportRetailFromHeader(h))
 	return s, nil
 }

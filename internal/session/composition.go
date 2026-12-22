@@ -1026,10 +1026,6 @@ func (s *Session) newOrderBinding() *orders.QueueBinding {
 		// transport that drives load and unload from its own state leaves those
 		// empty, so the loop falls back to the same commits the COB opcodes use.
 		Transport: sessionTransportCommit{s: s},
-		// The player's load/unload preference. A hull whose script has no
-		// pickup/drop callback is linked directly whatever this says; see
-		// orders.transportLoopRetail.
-		TransportPolicy: sessionTransportPolicy{s: s},
 		MappingWord: func(tileX, tileZ int32) (uint16, bool) {
 			if s.Vis == nil || tileX < 0 || tileZ < 0 {
 				return 0, false
@@ -3254,23 +3250,6 @@ func (s *Session) orderSlotVerb(u *units.Unit, idx int, verb func(*units.Unit, i
 		combat.DropAimRequest(slot)
 	}
 	return ok
-}
-
-// sessionTransportPolicy is orders.TransportPolicy over the session's transport
-// handling preference.
-type sessionTransportPolicy struct {
-	s *Session
-}
-
-// DirectTransport reports whether the transport loop should link and release
-// cargo itself. The zero value of the session's own field is the unset state and
-// reads as direct: every transport leg skips the hull's arm animation unless the
-// player asked for it.
-func (p sessionTransportPolicy) DirectTransport() bool {
-	if p.s == nil || !p.s.transportDirectSet {
-		return true
-	}
-	return p.s.transportDirect
 }
 
 // sessionTransportCommit is orders.TransportCommit over the session's movement

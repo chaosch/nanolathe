@@ -233,7 +233,6 @@ func settingsOf(base settings.Settings, d nlDraft) settings.Settings {
 	out.UnitLimit = d.unitLimit
 	out.SwitchAlt = onOff(d.switchAlt)
 	out.InterfaceType = d.interfaceType
-	out.Transport = d.transport
 	if d.keys != nil {
 		out.KeyBindings = keyBindingsSetting(d.keys)
 	}

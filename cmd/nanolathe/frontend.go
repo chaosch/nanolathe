@@ -194,9 +194,6 @@ type gameShell struct {
 	gameplay         gameplay.Mode
 	gameplayFeatures community.Overrides
 	builderOptions   settings.BuilderOptions
-	// transport is the player's transport handling preference, edited on the
-	// interface page and read once at battle entry.
-	transport settings.TransportOptions
 	// modSetting and mutatorSetting are the saved mod choice and mutator set.
 	// They are written back unchanged unless the Mods & Mutators screen
 	// applies new ones, so a --mod or --mutator flag never overwrites them

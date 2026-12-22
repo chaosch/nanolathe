@@ -89,8 +89,6 @@ func (g *gameShell) applySettings(s settings.Settings) {
 	// only what the key map can play (keymap.go).
 	g.keyMap = keyMapFromSettings(s.KeyBindings)
 	g.builderOptions = s.BuilderOptions
-	g.transport = s.Transport
-	g.transport.Normalize()
 	g.fullscreen = s.Fullscreen
 	g.monitor = s.Monitor
 	// The interface language is presentation only (language.go).
@@ -247,7 +245,6 @@ func (g *gameShell) liveSettings() settings.Settings {
 		Gameplay:         g.gameplay.Normalize(),
 		GameplayFeatures: g.gameplayFeatures,
 		BuilderOptions:   g.builderOptions,
-		Transport:        g.transport,
 		// A selected library mod may temporarily supersede this saved mount
 		// input; unrelated writes keep it for the next base-content start
 		// (DESIGN_MODS_MUTATORS §4.3).

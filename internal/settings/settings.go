@@ -510,9 +510,6 @@ type Settings struct {
 	Gameplay         gameplay.Mode       `json:"gameplay"`
 	GameplayFeatures community.Overrides `json:"gameplayFeatures,omitempty"`
 	BuilderOptions   BuilderOptions      `json:"builderOptions"`
-	// Transport is the local player's transport handling preference. It is a
-	// preference, not a rule set: the battle reads it once at entry.
-	Transport TransportOptions `json:"transport"`
 	// ContentProfile is the saved form of --mod-config: the path of a
 	// nanolathe-mod.json whose content section and rules apply when no mod is
 	// selected (a manual --root stack, or the base install), or empty for
@@ -1449,7 +1446,6 @@ func Defaults() Settings {
 		GameSpeed: DefaultGameSpeed, InterfaceType: DefaultInterfaceType, SwitchAlt: DefaultSwitchAlt, Clock: DefaultClock}
 	s.Gameplay = gameplay.Modern
 	s.BuilderOptions = DefaultBuilderOptions()
-	s.Transport = DefaultTransportOptions()
 	s.Display = DefaultDisplay()
 	s.Presentation = DefaultPresentation()
 	s.Audio = DefaultAudio()
@@ -1537,7 +1533,6 @@ func (s *Settings) Normalize() {
 	}
 	s.Gameplay = s.Gameplay.Normalize()
 	s.BuilderOptions.Normalize()
-	s.Transport.Normalize()
 	// A stored profile selector is kept verbatim apart from surrounding
 	// space: it may be a shipped name or a host path, and this package owns
 	// neither vocabulary. An unknown selector is rejected where it is

@@ -59,7 +59,6 @@ func (s *nlScreen) draftOf(st settings.Settings) nlDraft {
 		unitLimit: st.UnitLimit, switchAlt: st.SwitchAltEnabled(), interfaceType: st.InterfaceType,
 		keys:       keyMapFromSettings(st.KeyBindings),
 		resolution: retailDisplayMode{st.Display.Width, st.Display.Height},
-		transport:  st.Transport,
 	}
 	if d.glowStrength < 0 {
 		d.glowStrength = settings.DefaultGlowStrength

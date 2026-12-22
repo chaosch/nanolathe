@@ -29,14 +29,6 @@ func (s *nlScreen) cardUnavailable(c nlCard) string {
 			return "Content is fixed by the command-line asset stack."
 		}
 	}
-	if c.key == "transportfast" {
-		// The fast leg is the route layer's own handling: with the routes off
-		// there is no loop to lift or set a piece down, so the choice keeps its
-		// value and waits, greyed, for the parent switch.
-		if s.draft.transport.NoRoutes {
-			return "Enable Transport routes first."
-		}
-	}
 	if c.key == "unitlimit" {
 		if g := s.shell(); g != nil && g.opts.UnitLimit != 0 {
 			return "Unit limit is set by --unit-limit for this run."
@@ -51,13 +43,6 @@ func (s *nlScreen) partUnavailable(c nlCard, p nlPart) string {
 	}
 	d := &s.draft
 	switch p.key {
-	case "transportfast":
-		// The fast leg is the route layer's own handling: without routes there
-		// is no loop to lift or set down, so the choice keeps its value and
-		// waits, greyed, for the parent switch.
-		if d.transport.NoRoutes {
-			return "Enable Transport routes first."
-		}
 	case "groundLightStrength":
 		if d.pres.GroundLight == 0 {
 			return "Enable Ground light in Lighting."

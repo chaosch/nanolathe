@@ -94,17 +94,6 @@ type RetailLoadDeps struct {
 	// sight, which the restored skirmish keeps in every gameplay mode, Strict
 	// 3.1 included, and its SeatDifficulties are the room's.
 	ContinuedOnline bool
-	// TransportZones and TransportRoutes are the shared transport areas and
-	// the carriers working them, recorded by the save's sidecar because the
-	// retail bank carries neither rectangle pair. They rebuild the zone layer
-	// and put every restored carrier back on its route (transport_zone.go).
-	TransportZones  []save.SidecarTransportZone
-	TransportRoutes []save.SidecarTransportRoute
-	// TransportRetail is the transport handling the saved battle ran under,
-	// taken from its sidecar. The player's current setting is not consulted on
-	// a load: the mode is a simulation input, and switching it would make the
-	// restored battle diverge from the recording that produced it.
-	TransportRetail bool
 	// SeatDifficulties are the computer seats' own difficulty words a
 	// continued online replay's room gave them when they differed
 	// (SkirmishConfig.SeatDifficulty, docs/DESIGN_MULTIPLAYER.md §6.6). The
@@ -320,11 +309,6 @@ func StageRetailBattle(bank *save.Bank, deps RetailLoadDeps) (*RetailBattleStage
 		s.LocalOwner = uint8(image.HumanPlayer)
 		s.ViewingOwner = uint8(image.HumanPlayer)
 	}
-	// The saved transport areas and routes ride on the zone layer, so the
-	// session literal itself needs no extra fields.
-	s.zones.restoreZones = deps.TransportZones
-	s.zones.restoreRoutes = deps.TransportRoutes
-	s.transportDirect, s.transportDirectSet = !deps.TransportRetail, true
 	s.SeedSessionRNG(deps.SimSeed, deps.CRTSeed)
 	if err := s.Clock.LoadBoxChecked(image.Scheduler); err != nil {
 		return nil, fmt.Errorf("session: restore scheduler: %w", err)

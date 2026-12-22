@@ -115,18 +115,6 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 			return false
 		}
 	case input.LatchRepair, input.LatchReclaim, input.LatchMove:
-	case input.LatchPickup, input.LatchUnload:
-		// Load and Unload both arm the two-rectangle transport gesture; the key
-		// decides which rectangle is drawn first. The first release stores that
-		// box and keeps the latch armed, the second release submits the loop
-		// (see the commit branch in updateCommandDrag).
-		//
-		// Re-arming Load starts a new pair. The stored pickup box belongs to the
-		// gesture that was already submitted or abandoned, and leaving it on
-		// screen makes a fresh first box look like the old one came back.
-		if state.Latch == input.LatchPickup {
-			b.transportPickup = nil
-		}
 	case input.LatchNormal:
 		if modifiers.Ctrl {
 			return false
@@ -279,12 +267,6 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				b.disarmPlacement()
 				return true
 			}
-		} else if (d.latch == input.LatchPickup || d.latch == input.LatchUnload) && b.joinTransportZoneAt(cl, mx, my, modifiers.Shift) {
-			// A click inside a standing zone joins the traffic already running
-			// there: picking empty ground in the load area, picking a unit
-			// standing in it, clicking the drop area, or ordering an unload
-			// there are all the same act.
-			issued = true
 		} else {
 			code := hud.LatchToCode(d.latch)
 			if d.latch == input.LatchNormal && d.button == input.MouseButtonLeft {
@@ -339,24 +321,6 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				}
 				return true
 			}
-			// Two drags make the loop: the first stores one rectangle and
-			// keeps the latch armed, the second submits both. Load draws the
-			// pickup box first, Unload draws the drop box first.
-			if b.transportPickup == nil {
-				b.transportPickup = &transportPickupRect{start: d.start, end: d.end, drop: d.latch == input.LatchUnload}
-				b.playUICue(cl, "oktobuild")
-				return true
-			}
-			if len(b.selectedHandlesInSlotOrder()) == 0 {
-				// The gesture outlived its selection; disarm instead of leaving
-				// the player with a latch that keeps drawing boxes.
-				b.resetOrderLatch()
-				return true
-			}
-			b.dispatchTransportLoop(cl, d, modifiers.Shift)
-			// One loop per gesture: disarm, or every later drag would draw a
-			// command box instead of selecting units.
-			b.resetOrderLatch()
 			return true
 		default:
 			actors := b.dragMoveActors(f)
@@ -734,82 +698,6 @@ func dragGroundPosition(cl *client.Client, p dragPoint) orders.ResolvePos {
 	return orders.ResolvePos{X: x, Y: cl.GroundHeightAt(x, z), Z: z}
 }
 
-// transportPickupRect is the first box of the two-rectangle transport
-// gesture, held between the two releases. It is presentation state only: the
-// submitted command carries both rectangles, so nothing here survives a
-// reload or reaches the simulation.
-type transportPickupRect struct {
-	start, end dragPoint
-	// drop is set when this first box is the drop rectangle, which is what an
-	// Unload-armed gesture draws before the pickup box.
-	drop bool
-}
-
-// dispatchTransportLoop folds the stored pickup box and the current drop box
-// into one Transport_Loop command. The four targets are the rectangles'
-// opposite corners, in pickup-then-drop order; the session folds them into a
-// single record per carrier instead of one record per point.
-func (b *battleSession) dispatchTransportLoop(cl *client.Client, d *battleCommandDrag, queued bool) {
-	if b.transportPickup == nil || cl == nil {
-		return
-	}
-	// The route layer is this build's addition, so it has a switch of its own.
-	// With it off the gesture draws its boxes and produces nothing: the player
-	// keeps stock behaviour, hand-issued loads and unloads only.
-	if b.shell != nil && !b.shell.transport.Routes() {
-		if ring := b.messageRing(); ring != nil {
-			ring.PostSilent("Transport routes are off", 0, b.currentTick())
-		}
-		return
-	}
-	// The gesture may have drawn either rectangle first; the command always
-	// carries pickup then drop, so the stored box is swapped into place.
-	pickup, drop := *b.transportPickup, transportPickupRect{start: d.start, end: d.end}
-	if pickup.drop {
-		pickup, drop = drop, pickup
-	}
-	handles := b.selectedHandlesInSlotOrder()
-	if len(handles) == 0 {
-		return
-	}
-	code := int(orders.Lookup("Transport_Loop"))
-	if code == 0 {
-		return
-	}
-	// The zone is published first and from the same two rectangles the order
-	// carries: deleting the zone later matches the order records by these eight
-	// words, so a zone drawn a cell away from its records would strand them.
-	loadRect := zoneRectFromDrag(pickup.start, pickup.end)
-	dropRect := zoneRectFromDrag(drop.start, drop.end)
-	b.publishTransportZone(cl, loadRect, dropRect)
-	at := func(r [4]numeric.Fixed) orders.ResolvePos {
-		return dragGroundPosition(cl, dragPoint{int32(r[0].Floor()), int32(r[1].Floor())})
-	}
-	far := func(r [4]numeric.Fixed) orders.ResolvePos {
-		return dragGroundPosition(cl, dragPoint{int32((r[0] + r[2]).Floor()), int32((r[1] + r[3]).Floor())})
-	}
-	targets := []session.HumanOrderTarget{
-		{Position: at(loadRect)},
-		{Position: far(loadRect)},
-		{Position: at(dropRect)},
-		{Position: far(dropRect)},
-	}
-	if err := b.DispatchOrderCommand(session.HumanOrderCommand{Handles: handles, Code: code, Targets: targets, Queued: queued}); err != nil {
-		// A rejected dispatch used to vanish here, which reads as "nothing
-		// happened" at the pointer. Surface it where the player is looking.
-		if ring := b.messageRing(); ring != nil {
-			ring.PostSilent(err.Error(), 0, b.currentTick())
-		}
-		return
-	}
-	// Confirm the dispatch on screen. Without it the only difference between
-	// "the gesture never submitted" and "the order was dropped server-side" is
-	// silence, which reads the same to the player.
-	if ring := b.messageRing(); ring != nil {
-		ring.PostSilent("Transport loop dispatched", 0, b.currentTick())
-	}
-}
-
 // All markers use the same world overlay transform as queued orders. Keeping
 // pointer coordinates out of this bracket preserves detail and strategic zoom.
 func (b *battleSession) drawCommandDrag(cl *client.Client) {
@@ -848,24 +736,7 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 	project := func(pos orders.ResolvePos) hud.QueuePoint { return b.dragProject(cl, pos) }
 	mark := func(pos orders.ResolvePos) { p := project(pos); cl.UIFrameRect(int(p.X)-3, int(p.Y)-3, 7, 7, green) }
 	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
-		// The two boxes are different areas, so they carry different colours:
-		// the pickup rectangle is legal green, the drop rectangle is the amber
-		// clearance tone. The stored first box keeps its own meaning while the
-		// second one is drawn.
-		loadColor := cl.GUIColor(hud.GhostColorLegal)
-		dropColor := cl.GUIColor(hud.GhostColorClearance)
-		if b.transportPickup != nil {
-			c := loadColor
-			if b.transportPickup.drop {
-				c = dropColor
-			}
-			b.dragBox(cl, b.transportPickup.start, b.transportPickup.end, c)
-		}
-		cur := loadColor
-		if d.latch == input.LatchUnload {
-			cur = dropColor
-		}
-		b.dragBox(cl, d.start, d.end, cur)
+		b.dragBox(cl, d.start, d.end, green)
 	} else if d.latch == input.LatchRepair || d.latch == input.LatchReclaim {
 		a, z := d.start, d.end
 		b.dragBox(cl, a, z, green)
