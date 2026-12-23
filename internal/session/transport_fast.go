@@ -492,11 +492,16 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 		// two hulls stand a hull-length apart, so they neither touch nor drift
 		// far enough apart to read as two separate routes.
 		span := numeric.Fixed(routeCarrierSpan(u, side) * int64(cell))
-		off := int64(rank) - int64(count-1)/2
+		// Half-spans off the middle of the edge, so the group is centred on it:
+		// a whole-span offset with an integer median put two hulls on one side
+		// of the middle, one at the middle and one a span below it, which read
+		// as two hulls crowding each other's quarter of the coast.
+		off := int64(rank)*2 - int64(count-1)
+		half := numeric.Fixed(int64(span) / 2)
 		tx, tz := sideTangent(side)
 		x, z := pointOnSide(box, side, 1, 2)
-		x += numeric.Fixed(int64(tx) * off * int64(span))
-		z += numeric.Fixed(int64(tz) * off * int64(span))
+		x += numeric.Fixed(int64(tx) * off * int64(half))
+		z += numeric.Fixed(int64(tz) * off * int64(half))
 		nx, nz := sideNormal(side)
 		x += numeric.Fixed(int64(nx) * int64(stand))
 		z += numeric.Fixed(int64(nz) * int64(stand))
@@ -531,26 +536,40 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 	if n < 1 {
 		n = 1
 	}
-	own := routeSideZMin
-	if index%2 == 1 {
-		own = routeSideZMax
+	// Every hover hull of the group waits on the same vertical edge, the one
+	// away from the water: spreading them over both edges put the lower one on
+	// the keel hulls' waterline and its line across theirs.
+	own := s.routeDrySide(box)
+	other := routeSideZMax
+	if own == routeSideZMax {
+		other = routeSideZMin
 	}
-	rank, same := 0, 0
-	for i := 0; i < n; i++ {
-		if i%2 != index%2 {
-			continue
-		}
-		if i < index {
-			rank++
-		}
-		same++
-	}
-	for _, side := range []int{own, routeSideZMin, routeSideXMin, routeSideXMax} {
-		if x, z, ok := place(side, rank, same); ok {
+	for _, side := range []int{own, other, routeSideXMin, routeSideXMax} {
+		if x, z, ok := place(side, index, n); ok {
 			return x, z, true
 		}
 	}
 	return 0, 0, false
+}
+
+// routeDrySide is the vertical edge of a box whose outside is dry ground: the
+// side a hover hull waits on so its line keeps clear of the waterline the keel
+// hulls work.
+func (s *Session) routeDrySide(box orders.RouteRect) int {
+	if s == nil {
+		return routeSideZMax
+	}
+	probe := func(side int) bool {
+		x, z := pointOnSide(box, side, 1, 2)
+		nx, nz := sideNormal(side)
+		x += numeric.Fixed(int64(nx) * int64(routeBerthStand))
+		z += numeric.Fixed(int64(nz) * int64(routeBerthStand))
+		return s.routeDry(x, z)
+	}
+	if probe(routeSideZMin) && !probe(routeSideZMax) {
+		return routeSideZMin
+	}
+	return routeSideZMax
 }
 
 // routeCarrierSpan is how much room one hull of this class takes along an edge,
@@ -941,11 +960,21 @@ func (s *Session) routeFleeGoal(c *units.Unit, box orders.RouteRect, from *units
 	// box. That function counts in eighths of a cell, so twenty-four widths is
 	// three cell-widths per width of the box here.
 	cx, cz := box.Center()
-	width := int64(box.W) / cell
-	if width < 1 {
-		width = 1
+	// The yard here is the carrier, not the rectangle: a delivery is cleared the
+	// way a factory clears a finished product, three of the carrier's own widths
+	// out [construction findKickoutDestination]. Measured off the drop box it
+	// walked three box-widths, which on a wide yard is off the screen.
+	width := int64(4)
+	if from != nil && from.Def != nil {
+		width = int64(from.Def.FootprintX)
+		if w := int64(from.Def.FootprintZ); w > width {
+			width = w
+		}
 	}
 	nominal := 3 * width
+	if nominal > 20 {
+		nominal = 20
+	}
 	if nominal < 8 {
 		nominal = 8
 	}
@@ -1161,7 +1190,10 @@ func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick
 	}
 	commit := sessionTransportCommit{s: s}
 	attached := 0
-	for len(u.Attachment.Cargo) < int(u.Def.TransportCapacity) {
+	// The loop asks the same gate admission asks instead of counting cargo
+	// entries against transportcapacity: the hold is a volume budget and gate 3
+	// weighs every piece by footprint area times model height.
+	for routeHoldOpen(s.Units, u) {
 		candidate := s.routeNextLoad(r, u)
 		if candidate == nil {
 			break
