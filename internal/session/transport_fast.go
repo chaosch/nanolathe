@@ -50,6 +50,15 @@ const (
 	// and two hulls on one route never fight for the same spot.
 	routeBerthGap = numeric.Fixed(8 * 16 << 16)
 
+	// routeFleeClear is how far outside its drop box a delivered piece walks
+	// before it stands: a factory yard clears its product, and a drop box that
+	// keeps its own deliveries beside the hull has to be cleared again.
+	//
+	// The walk-out distance itself is computed from the box width now
+	// [routeFleeGoal]; this number is only the rim a placed piece is pushed
+	// past when the yard is tidied.
+	routeFleeClear = numeric.Fixed(8 * 16 << 16)
+
 	// routeGatherBatch is how many pieces one pass waves at the hull. Each is
 	// one short move order; the whole box walking at once would flood the queue.
 	routeGatherBatch = 24
@@ -98,6 +107,7 @@ func routeHoldOpen(w *units.World, u *units.Unit) bool {
 // the box has had its time, nobody is walking in, and the hull is carrying
 // something. An empty hull never goes to the drop.
 func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uint32, slot routeSlot) bool {
+	loaded := len(u.Attachment.Cargo)
 	if routeHoldOpen(s.Units, u) && !s.routeReadyToDrop(u, r, tick) {
 		// Anything under the arm is taken where the hull stands, berth or not.
 		// Insisting on the berth first made a hull sail past a bank full of idle
@@ -107,26 +117,48 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 		if s.routeAttachBatch(u, r, tick) {
 			return true
 		}
-		if !s.routeAtBerth(u, r.Load) {
-			// Nothing beside it: close on the berth. A gather issued from across
-			// the map sends pieces chasing a mark that travels with the hull.
-			s.routeHullTo(r, u, r.Load, tick, slot)
+		// A piece this hold can still take keeps the hull on the load side. The
+		// question is asked with the same test the lift uses, so a hull that can
+		// take nothing more is empty of reasons to stay.
+		if s.routeNextLoad(r, u) != nil {
+			if !s.routeAtBerth(u, r.Load) {
+				// Nothing beside it: close on the berth. A gather issued from
+				// across the map sends pieces chasing a mark that travels with
+				// the hull.
+				s.routeHullTo(r, u, r.Load, tick, slot)
+				return false
+			}
+			// Alongside with nothing in the arm: wave in what stands near, take
+			// again: the second pass is what lifts a gathered piece on the tick
+			// it arrives rather than a tick later.
+			s.routeGather(u, r, tick)
+			if s.routeAttachBatch(u, r, tick) {
+				return true
+			}
+			if loaded == 0 {
+				s.noteRouteState(r.ID, frame.TransportRouteNoCargo)
+			}
 			return false
 		}
-		// Alongside with nothing in the arm: wave in what stands near, take
-		// again: the second pass is what lifts a gathered piece on the tick it
-		// arrives rather than a tick later.
-		s.routeGather(u, r, tick)
-		if s.routeAttachBatch(u, r, tick) {
-			return true
-		}
-		if len(u.Attachment.Cargo) == 0 {
-			// An empty carrier holds its berth and waits for the next piece.
+		if loaded == 0 {
+			// An empty carrier always closes on its berth, whatever the arm
+			// reaches: the box may still hold pieces further out than the test
+			// above can see, and a hull that waits where it stands is a route
+			// that never starts.
+			if !s.routeAtBerth(u, r.Load) {
+				s.routeHullTo(r, u, r.Load, tick, slot)
+				return false
+			}
+			// Alongside with an empty box: wave in what stands near, so the next
+			// pass lifts it rather than a tick later.
+			s.routeGather(u, r, tick)
+			if s.routeAttachBatch(u, r, tick) {
+				return true
+			}
 			s.noteRouteState(r.ID, frame.TransportRouteNoCargo)
+			return false
 		}
-		return false
 	}
-	loaded := len(u.Attachment.Cargo)
 	if loaded > 0 {
 		if !s.routeInReach(r.Drop, u) {
 			s.routeHullTo(r, u, r.Drop, tick, slot)
@@ -262,7 +294,70 @@ func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box order
 			gx = clampTo(box.X+box.W/2+offset, box.X, box.X+box.W)
 		}
 	}
+	// A beach hull that shares its route with a keel hull never takes the berth
+	// the ship is waiting at. The berth is shared out between the two classes,
+	// not read off the ground: the hovercraft slides one lane along its own edge
+	// until it stands clear of every other carrier of the route.
+	if _, beach := routeCarrierClass(u); beach && s.routeHasKeelHull(r) && s.routeBerthTaken(r, u, gx, gz) {
+		alongZ := gz >= box.Z && gz <= box.Z+box.H
+		for step := 1; step <= 4; step++ {
+			nx, nz := gx, gz
+			if alongZ {
+				nz += numeric.Fixed(int64(routeBerthGap) * int64(step))
+			} else {
+				nx += numeric.Fixed(int64(routeBerthGap) * int64(step))
+			}
+			if !s.routeBerthTaken(r, u, nx, nz) {
+				return s.routeMoveTo(u, nx, nz, s.routeGroundY(nx, nz), tick)
+			}
+		}
+		return false
+	}
 	return s.routeMoveTo(u, gx, gz, s.routeGroundY(gx, gz), tick)
+}
+
+// routeBerthTaken reports whether another carrier of this route already stands
+// at (x, z), give or take a berth. It is the berth-sharing rule between classes:
+// a beach hull asks before it parks, and the water berth of a shared route is
+// the ship's.
+func (s *Session) routeBerthTaken(r *orders.TransportRoute, u *units.Unit, x, z numeric.Fixed) bool {
+	if s.Units == nil || r == nil {
+		return false
+	}
+	pad := numeric.Fixed(int64(routeBerthStand) * 2)
+	for _, m := range r.Members {
+		o := s.Units.Unit(m.Handle)
+		if o == nil || o == u || o.Dying || o.Def == nil {
+			continue
+		}
+		if !o.Def.CanLoad || o.Def.TransportCapacity <= 0 {
+			continue
+		}
+		if routeWithin(x, z, o.X, o.Z, pad) {
+			return true
+		}
+	}
+	return false
+}
+
+// routeHasKeelHull reports whether any carrier on the route needs water. It is
+// the one thing a beach hull looks at before taking a berth: the water side of a
+// shared route belongs to the ship, and a hovercraft parked there is a ship with
+// nowhere to wait.
+func (s *Session) routeHasKeelHull(r *orders.TransportRoute) bool {
+	if s.Units == nil || r == nil {
+		return false
+	}
+	for _, m := range r.Members {
+		u := s.Units.Unit(m.Handle)
+		if u == nil || u.Def == nil {
+			continue
+		}
+		if needsWater, _ := routeCarrierClass(u); needsWater {
+			return true
+		}
+	}
+	return false
 }
 
 // routeCarrierClass says how a hull waits for its turn at a box. A ship needs
@@ -319,6 +414,58 @@ func boxCorner(box orders.RouteRect, i int) (numeric.Fixed, numeric.Fixed) {
 	return box.X, box.Z + box.H
 }
 
+// routeBerthKey names one carrier's berth on one end of a route.
+type routeBerthKey struct {
+	handle pool.Handle
+	drop   bool
+}
+
+// routeEdgeBerth is the spot this carrier works one box from. It is written
+// down when the route is drawn or a hull joins it [routeLockAllBerths] and read
+// back from there; only a carrier the table has no entry for is measured here.
+func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
+	if s != nil && r != nil && u != nil && s.routeBerths != nil {
+		drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
+		if p, ok := s.routeBerths[routeBerthKey{handle: u.Handle, drop: drop}]; ok {
+			return p[0], p[1], true
+		}
+	}
+	return s.routeEdgeBerthRaw(r, u, box, slot)
+}
+
+// routeLockAllBerths fixes where every carrier of every route stands, on both
+// ends. It runs when a route is drawn, when a hull joins or leaves one, and
+// when its boxes move, so the berth is a property of the route and not a search
+// repeated every tick: searching on the fly let the spot follow the hull and the
+// waterline, and what looked like a berth placed in the wrong place was the same
+// berth being recomputed into a different one.
+func (s *Session) routeLockAllBerths() {
+	if s == nil || s.Units == nil {
+		return
+	}
+	if s.routeBerths == nil {
+		s.routeBerths = make(map[routeBerthKey][2]numeric.Fixed, 8)
+	}
+	for i := 0; i < s.routes.Len(); i++ {
+		r := s.routes.RouteAt(i)
+		if r == nil {
+			continue
+		}
+		for _, m := range r.Members {
+			u := s.Units.Unit(m.Handle)
+			if u == nil || u.Dying || u.Owner != r.Owner || u.AllocationSerial != m.AllocSeq {
+				continue
+			}
+			if x, z, ok := s.routeEdgeBerthRaw(r, u, r.Load, routeSlot{}); ok {
+				s.routeBerths[routeBerthKey{handle: u.Handle, drop: false}] = [2]numeric.Fixed{x, z}
+			}
+			if x, z, ok := s.routeEdgeBerthRaw(r, u, r.Drop, routeSlot{}); ok {
+				s.routeBerths[routeBerthKey{handle: u.Handle, drop: true}] = [2]numeric.Fixed{x, z}
+			}
+		}
+	}
+}
+
 // routeEdgeBerth hands one carrier its own point on a side of the box.
 //
 // The owner's rule: a keel hull waits on the water side (or sides) of the box,
@@ -327,47 +474,103 @@ func boxCorner(box orders.RouteRect, i int) (numeric.Fixed, numeric.Fixed) {
 // and aims at the middle, which routeHullTo answers before this is reached.
 // Carriers of one class line up on the same side and each takes an even fraction
 // of it, which is what keeps two hulls out of one cell and their lanes apart.
-func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
+func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
 	if s == nil || u == nil || u.Def == nil {
 		return 0, 0, false
 	}
 	_ = slot
 	needsWater, _ := routeCarrierClass(u)
-	sides := s.routeMatchingSides(r, box, needsWater, u)
-	if len(sides) == 0 {
-		return 0, 0, false
-	}
-	n, index := s.routeClassSlot(r, u, needsWater)
-	if n <= 0 {
-		n = 1
-	}
-	// One side is filled before the next one is opened: a hull takes the water
-	// side nearest to it, and only the hulls past that side's share move round
-	// to the second side. Spreading by index%len sent the second hull round the
-	// corner to the far side of the box while the near side still had room,
-	// which is the "it sailed all the way round the bottom" report.
-	perSide := (n + len(sides) - 1) / len(sides)
-	if perSide < 1 {
-		perSide = 1
-	}
-	side := sides[(index/perSide)%len(sides)]
-	rank := index % perSide
-	// Even split: the k-th of m hulls on one side stands at (k+1)/(m+1), so a
-	// single hull takes the middle and two take the thirds.
-	x, z := pointOnSide(box, side, int64(rank+1), int64(perSide+1))
-	nx, nz := sideNormal(side)
-	x += numeric.Fixed(int64(nx) * int64(routeBerthStand))
-	z += numeric.Fixed(int64(nz) * int64(routeBerthStand))
-	if needsWater {
-		if gx, gz, ok := s.routeWaterNear(u, x, z, routeFetchRange(u)); ok {
+	const cell = numeric.Fixed(1 << 20)
+	stand := numeric.Fixed(int64(routeBerthStand))
+	near := routeFetchRange(u)
+	// A station the box cannot reach is not a berth: the answer has to sit by
+	// the rim, so a hull is never sent off down the coast to the water it could
+	// find there.
+	close := func(x, z numeric.Fixed) bool { return box.Near(x, z, routeBerthStand+near) }
+	place := func(side int, rank, count int) (numeric.Fixed, numeric.Fixed, bool) {
+		// Berths of one side are spaced by the hull's own span along that edge:
+		// two hulls stand a hull-length apart, so they neither touch nor drift
+		// far enough apart to read as two separate routes.
+		span := numeric.Fixed(routeCarrierSpan(u, side) * int64(cell))
+		off := int64(rank) - int64(count-1)/2
+		tx, tz := sideTangent(side)
+		x, z := pointOnSide(box, side, 1, 2)
+		x += numeric.Fixed(int64(tx) * off * int64(span))
+		z += numeric.Fixed(int64(tz) * off * int64(span))
+		nx, nz := sideNormal(side)
+		x += numeric.Fixed(int64(nx) * int64(stand))
+		z += numeric.Fixed(int64(nz) * int64(stand))
+		if needsWater {
+			if gx, gz, ok := s.routeWaterNear(u, x, z, near); ok && close(gx, gz) {
+				return gx, gz, true
+			}
+			return 0, 0, false
+		}
+		if gx, gz, ok := s.routeGroundNear(x, z, near); ok && close(gx, gz) {
 			return gx, gz, true
 		}
 		return 0, 0, false
 	}
-	if gx, gz, ok := s.routeGroundNear(x, z, routeFetchRange(u)); ok {
-		return gx, gz, true
+	if needsWater {
+		// A keel hull works the water side of the box, and the hulls of that
+		// class share that one coast between them in order.
+		sides := s.routeMatchingSides(r, box, true, u)
+		if len(sides) == 0 {
+			return 0, 0, false
+		}
+		n, index := s.routeClassSlot(r, u, true)
+		if n < 1 {
+			n = 1
+		}
+		return place(sides[0], index, n)
+	}
+	// A hover hull does not work the waterline: it takes the vertical edges,
+	// top first and bottom second, so two of them wait above and below the yard
+	// instead of both crowding one shore.
+	n, index := s.routeClassSlot(r, u, false)
+	if n < 1 {
+		n = 1
+	}
+	own := routeSideZMin
+	if index%2 == 1 {
+		own = routeSideZMax
+	}
+	rank, same := 0, 0
+	for i := 0; i < n; i++ {
+		if i%2 != index%2 {
+			continue
+		}
+		if i < index {
+			rank++
+		}
+		same++
+	}
+	for _, side := range []int{own, routeSideZMin, routeSideXMin, routeSideXMax} {
+		if x, z, ok := place(side, rank, same); ok {
+			return x, z, true
+		}
 	}
 	return 0, 0, false
+}
+
+// routeCarrierSpan is how much room one hull of this class takes along an edge,
+// in cells.
+func routeCarrierSpan(u *units.Unit, side int) int64 {
+	if u == nil || u.Def == nil {
+		return 8
+	}
+	alongX := true
+	if tx, _ := sideTangent(side); tx == 0 {
+		alongX = false
+	}
+	span := int64(u.Def.FootprintX)
+	if !alongX {
+		span = int64(u.Def.FootprintZ)
+	}
+	if span < 1 {
+		span = 1
+	}
+	return span
 }
 
 // Side indices: 0 is the Z-min edge, 1 the X-max, 2 the Z-max, 3 the X-min, so
@@ -393,6 +596,18 @@ func pointOnSide(box orders.RouteRect, side int, num, den int64) (numeric.Fixed,
 		return box.X, box.Z + numeric.Fixed(int64(box.H)*num/den)
 	}
 	return box.X + numeric.Fixed(int64(box.W)*num/den), box.Z
+}
+
+// sideTangent is the direction a side is walked in for lane offsets. Both Z
+// sides run along +X and both X sides along +Z, so two boxes that share an axis
+// hand out their lanes in the same order and lanes do not mirror across the
+// route.
+func sideTangent(side int) (int64, int64) {
+	switch side & 3 {
+	case routeSideXMax, routeSideXMin:
+		return 0, 1
+	}
+	return 1, 0
 }
 
 // sideNormal is the outward direction of a side.
@@ -464,23 +679,92 @@ func (s *Session) routeClassSlot(r *orders.TransportRoute, u *units.Unit, needsW
 	if r == nil || s.Units == nil || u == nil {
 		return 1, 0
 	}
-	for _, m := range r.Members {
-		other := s.Units.Unit(m.Handle)
-		if other == nil || other.Dying {
+	// The berth belongs to the ground the player drew, not to the table entry.
+	// One carrier per route means three hulls sent on one pair of boxes are
+	// three routes over the same cells: they still take three berths along its
+	// edge, so their lines run side by side instead of on top of one another.
+	groups := []*orders.TransportRoute{r}
+	for i := 0; i < s.routes.Len(); i++ {
+		o := s.routes.RouteAt(i)
+		if o == nil || o == r || o.Owner != r.Owner {
 			continue
 		}
-		if w, _ := routeCarrierClass(other); w != needsWater {
-			continue
+		if routeSameBoxes(o.Load, r.Load) && routeSameBoxes(o.Drop, r.Drop) {
+			groups = append(groups, o)
 		}
-		if other.Handle == u.Handle {
-			index = n
+	}
+	// Each medium is numbered on its own, because each works a different edge: a
+	// keel hull lines up along the water side of the box and a hover hull takes
+	// the top and the bottom of it, so counting them together would put a hover
+	// hull in a lane the water side does not have.
+	for _, g := range groups {
+		for _, m := range g.Members {
+			other := s.Units.Unit(m.Handle)
+			if other == nil || other.Dying {
+				continue
+			}
+			if w, _ := routeCarrierClass(other); w != needsWater {
+				continue
+			}
+			if other.Handle == u.Handle {
+				index = n
+			}
+			n++
 		}
-		n++
 	}
 	if n == 0 {
 		return 1, 0
 	}
 	return n, index
+}
+
+// routeLaneHolds reports whether a point lies in the strip of the box the hull's
+// own lane covers. The lane is the berth offset it parks on, so the pieces it
+// lifts are the ones lying along its own line rather than a neighbour's.
+func (s *Session) routeLaneHolds(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, x, z numeric.Fixed) bool {
+	if s == nil || r == nil || u == nil {
+		return true
+	}
+	if s.routeBerths == nil {
+		return true
+	}
+	drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
+	p, ok := s.routeBerths[routeBerthKey{handle: u.Handle, drop: drop}]
+	if !ok {
+		return true
+	}
+	// The lane is measured across the edge the hull waits on: a berth standing
+	// off the left or right of the box divides the box in Z, one above or below
+	// divides it in X. Lifting only from that strip is what keeps two lines from
+	// reaching for the same pile from the same side.
+	alongZ := p[0] < box.X || p[0] > box.X+box.W
+	pos, centre := z, p[1]
+	if !alongZ {
+		pos, centre = x, p[0]
+	}
+	span := numeric.Fixed(routeCarrierSpan(u, routeSideZMin) * int64(1<<20))
+	if !alongZ {
+		span = numeric.Fixed(routeCarrierSpan(u, routeSideXMin) * int64(1<<20))
+	}
+	d := pos - centre
+	if d < 0 {
+		d = -d
+	}
+	return d <= span/2+numeric.Fixed(1<<20)
+}
+
+// routeSameBoxes reports whether two rectangles are the same patch of ground,
+// within the table's one-map-pixel tolerance.
+func routeSameBoxes(a, b orders.RouteRect) bool {
+	const tol = numeric.Fixed(1 << 16)
+	near := func(x, y numeric.Fixed) bool {
+		d := x - y
+		if d < 0 {
+			d = -d
+		}
+		return d <= tol
+	}
+	return near(a.X, b.X) && near(a.Z, b.Z) && near(a.W, b.W) && near(a.H, b.H)
 }
 
 // routeDraft is how deep the water must be to float a hull. MinWaterDepth is
@@ -649,51 +933,80 @@ func (s *Session) routeFleeGoal(c *units.Unit, box orders.RouteRect, from *units
 	if c == nil {
 		return 0, 0, false
 	}
+	const cell = int64(1 << 20)
+	// The drop box is a yard, and a piece leaving it clears it the way a factory
+	// pushes a finished product off its own: the walk starts at twenty-four of
+	// the yard's widths and keeps going out to twice that
+	// [construction findKickoutDestination], measured from the middle of the
+	// box. That function counts in eighths of a cell, so twenty-four widths is
+	// three cell-widths per width of the box here.
+	cx, cz := box.Center()
+	width := int64(box.W) / cell
+	if width < 1 {
+		width = 1
+	}
+	nominal := 3 * width
+	if nominal < 8 {
+		nominal = 8
+	}
+	// Away from the hull first, then round the circle either way: the piece
+	// leaves the side it was set down on instead of walking back through the
+	// box to the far rim.
 	dx, dz := int64(0), int64(0)
 	if from != nil {
 		dx, dz = int64(c.X)-int64(from.X), int64(c.Z)-int64(from.Z)
 	}
 	if dx == 0 && dz == 0 {
-		// A piece standing on the hull has no bearing of its own; the box centre
-		// is on the far side of it, which is the direction "away" means here.
-		cx, cz := box.Center()
-		dx, dz = int64(cx), int64(cz)
-		if from != nil {
-			dx -= int64(from.X)
-			dz -= int64(from.Z)
+		dx, dz = int64(c.X)-int64(cx), int64(c.Z)-int64(cz)
+	}
+	base := numeric.Atan2Radians(float64(dz), float64(dx))
+	// A box too hemmed in for the factory distance steps down rather than
+	// parking on the rim: half, a quarter, then the plain outside-the-box walk.
+	radii := []int64{nominal, nominal / 2, nominal / 4, 12, 6}
+	for _, r0 := range radii {
+		if r0 < 4 {
+			continue
 		}
-	}
-	ux, uz := bearing8(dx, dz)
-	dirs := [][2]int64{
-		{ux, uz}, // straight away from the hull first
-		{uz, -ux}, {-uz, ux}, {-ux, -uz},
-		{ux, 0}, {0, uz}, {-ux, 0}, {0, -uz},
-	}
-	const step = numeric.Fixed(4 << 16)
-	for _, d := range dirs {
-		// A drop box can be wide, and the piece has to clear it: walk far enough
-		// out that a whole box width is covered before giving up on a bearing.
-		for k := 1; k <= 24; k++ {
-			gx := c.X + numeric.Fixed(int64(d[0])*int64(step)*int64(k))
-			gz := c.Z + numeric.Fixed(int64(d[1])*int64(step)*int64(k))
-			if box.Contains(gx, gz) || !s.routeDry(gx, gz) {
-				continue
+		clear := numeric.Fixed(r0 * cell)
+		for r := r0; r <= 2*r0; r++ {
+			rf := float64(r)
+			step := 1.0 / rf
+			if step < 0.02 {
+				step = 0.02
 			}
-			if s.routeStandingAtFor(int(c.Owner), gx, gz) {
-				continue
+			for off := 0.0; off <= routeFleePi; off += step {
+				for _, sign := range [...]float64{-1, 1} {
+					ang := base + sign*off
+					ox := numeric.TruncateFloat64ToInt64(rf * float64(numeric.CosRadians(ang)))
+					oz := numeric.TruncateFloat64ToInt64(rf * float64(numeric.SinRadians(ang)))
+					gx := cx + numeric.Fixed(ox*cell)
+					gz := cz + numeric.Fixed(oz*cell)
+					if box.Near(gx, gz, clear) {
+						continue
+					}
+					if !s.routeDry(gx, gz) {
+						continue
+					}
+					if s.routeStandingAtFor(int(c.Owner), gx, gz) {
+						continue
+					}
+					key := [2]int64{int64(gx), int64(gz)}
+					if taken != nil && taken[key] {
+						continue
+					}
+					if taken != nil {
+						taken[key] = true
+					}
+					return gx, gz, true
+				}
 			}
-			key := [2]int64{int64(gx), int64(gz)}
-			if taken != nil && taken[key] {
-				continue
-			}
-			if taken != nil {
-				taken[key] = true
-			}
-			return gx, gz, true
 		}
 	}
 	return 0, 0, false
 }
+
+// routeFleePi is a half turn: the walk-out searches one side of a ray at a time.
+const routeFleePi = 3.14159265358979323846
 
 // bearing8 quantises a world offset to one of eight unit bearings, keeping the
 // dominant axis and the sign of the other, so a direction taken straight from
@@ -780,39 +1093,6 @@ func (s *Session) routeNearestCarrier(r *orders.TransportRoute, c *units.Unit) *
 	return best
 }
 
-// routeSweepDropBox walks every own piece standing in the drop box out of it.
-// It runs once per route per tick rather than only on the tick a drop ran,
-// because a piece that could not be moved the moment it landed -- its
-// neighbours were still there -- would otherwise never be moved at all.
-func (s *Session) routeSweepDropBox(r *orders.TransportRoute, tick uint32) {
-	if s.Units == nil || r == nil {
-		return
-	}
-	s.Units.ForEachPlayerSliceLive(int(r.Owner), func(c *units.Unit) {
-		if c == nil || c.Dying || c.Def == nil || !c.Def.CanMove || c.Owner != r.Owner {
-			return
-		}
-		// A carrier of this route is never swept. It stands in its own drop box
-		// while it unloads, and a sweep that walked it out would fight the job
-		// that is trying to put it on its berth -- the hull would hold a move
-		// away from the box and a move into it on the same queue and go nowhere.
-		if s.routeHasMember(r, c.Handle) {
-			return
-		}
-		if c.Attachment.Carrier != 0 || !r.Drop.Contains(c.X, c.Z) {
-			return
-		}
-		// A piece that the load box also covers and that some carrier of this
-		// route can still take is the next lift, not litter: it stays.
-		if r.Load.Contains(c.X, c.Z) && !sameRouteBox(r) {
-			return
-		}
-		if gx, gz, ok := s.routeFleeGoal(c, r.Drop, s.routeNearestCarrier(r, c), nil); ok {
-			s.routeMoveTo(c, gx, gz, s.routeGroundY(gx, gz), tick)
-		}
-	})
-}
-
 // routeHasMember reports whether a handle is one of this route's carriers.
 func (s *Session) routeHasMember(r *orders.TransportRoute, h pool.Handle) bool {
 	if r == nil {
@@ -872,42 +1152,6 @@ func (s *Session) routeSendAway(handles []pool.Handle, u *units.Unit, r *orders.
 	}
 }
 
-// routeClearDropBox walks the pieces a drop just set down out of the box, the
-// way a factory pushes its product out of the yard [04 R-AIR-01 §10]. A piece
-// that is still cargo for this hull — it stands in the load box too and the
-// hull has room for it — stays where it is: that is the next lift.
-func (s *Session) routeClearDropBox(u *units.Unit, r *orders.TransportRoute, tick uint32) int {
-	if s.Units == nil || r == nil || u == nil {
-		return 0
-	}
-	room := 0
-	if routeHoldOpen(s.Units, u) {
-		room = 1
-	}
-	moved := 0
-	// One cell per piece in this pass: two pieces set down together have to walk
-	// to different cells, or they stand on one another and both block the next
-	// drop.
-	fled := make(map[[2]int64]bool, 4)
-	s.Units.ForEachPlayerSliceLive(int(r.Owner), func(c *units.Unit) {
-		if c == nil || c == u || c.Dying || c.Def == nil || !c.Def.CanMove || c.Owner != r.Owner {
-			return
-		}
-		if c.Attachment.Carrier != 0 || !r.Drop.Contains(c.X, c.Z) {
-			return
-		}
-		if room > 0 && r.Load.Contains(c.X, c.Z) && orders.TransportCandidateFits(s.Units, u, c) {
-			return
-		}
-		if gx, gz, ok := s.routeFleeGoal(c, r.Drop, u, fled); ok {
-			if s.routeMoveTo(c, gx, gz, s.routeGroundY(gx, gz), tick) {
-				moved++
-			}
-		}
-	})
-	return moved
-}
-
 // routeAttachBatch links everything the hold can still take, in one pass. The
 // loop re-reads the hold after each link, so the capacity rule stays the
 // engine's own count and not a number kept here.
@@ -960,10 +1204,6 @@ func (s *Session) routeDropBatch(u *units.Unit, r *orders.TransportRoute, tick u
 		return false
 	}
 	commit := sessionTransportCommit{s: s}
-	// Clear the box before setting anything down: a drop box drawn over a yard
-	// is already full of units, and a piece with nowhere to stand blocks the
-	// whole hold. The pieces this hull can still lift stay where they are.
-	s.routeClearDropBox(u, r, tick)
 	dropped := 0
 	var landed []pool.Handle
 	for len(u.Attachment.Cargo) > 0 {
@@ -990,7 +1230,6 @@ func (s *Session) routeDropBatch(u *units.Unit, r *orders.TransportRoute, tick u
 	// land: the drop box never fills with its own deliveries, and no piece is
 	// left standing where the next hold has to go.
 	s.routeSendAway(landed, u, r, tick)
-	s.routeClearDropBox(u, r, tick)
 	s.noteRouteState(r.ID, frame.TransportRouteUnloading)
 	return true
 }

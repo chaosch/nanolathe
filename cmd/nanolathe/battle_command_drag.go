@@ -115,6 +115,9 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 			return false
 		}
 	case input.LatchRepair, input.LatchReclaim, input.LatchMove:
+	case input.LatchPickup, input.LatchUnload:
+		// The two-box gesture is the only shape drawn without a target: the
+		// press opens the capture and the release records the box.
 	case input.LatchNormal:
 		if modifiers.Ctrl {
 			return false

@@ -8,7 +8,6 @@
 package session
 
 import (
-
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
@@ -105,6 +104,9 @@ func routeRectOf(w [4]numeric.Fixed) orders.RouteRect {
 // the same stream.
 func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8, tick uint32) {
 	_ = tick
+	// The berth of every hull on the route is settled here, once, when the route
+	// or its roster changes -- never searched for again while it runs.
+	defer s.routeLockAllBerths()
 	switch c.Op {
 	case TransportRouteAdd:
 		if c.Route != 0 {
@@ -114,12 +116,13 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		// hands its carriers to the route already standing on those cells
 		// instead of stacking a second one over it, so two identical boxes can
 		// never compete for the same cargo.
-		if id, ok := s.sameRouteBoxes(issuer, c.Load, c.Drop); ok {
-			if c.Member.AllocSeq != 0 && s.Units != nil {
-				if u := s.Units.Unit(c.Member.Handle); u != nil && !u.Dying && u.Owner == issuer && u.AllocationSerial == c.Member.AllocSeq {
-					_ = s.routes.Assign(id, c.Member)
-				}
-			}
+		// One carrier, one route. The same pair of boxes drawn with three hulls
+		// selected is three routes: they share the ground the player drew, and
+		// each hull works its own entries on it.
+		if id, ok := s.sameRouteBoxes(issuer, c.Load, c.Drop); ok && c.Member.AllocSeq == 0 {
+			// A pair of boxes drawn twice with no carrier named is the same
+			// route drawn again; with a carrier named it is that hull's own.
+			_ = id
 			return
 		}
 		r, err := s.routes.Create(issuer, c.Load, c.Drop)
@@ -148,7 +151,8 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		}
 		_ = s.routes.SetRectangles(c.Route, c.Load, c.Drop)
 	case TransportRouteAssign:
-		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
+		r := s.routes.Route(c.Route)
+		if r == nil || r.Owner != issuer {
 			return
 		}
 		if s.Units == nil {
@@ -156,6 +160,11 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		}
 		u := s.Units.Unit(c.Member.Handle)
 		if u == nil || u.Dying || u.Owner != issuer || u.AllocationSerial != c.Member.AllocSeq {
+			return
+		}
+		if len(r.Members) > 0 {
+			// One carrier, one route: the hull that already works these boxes
+			// keeps them, and the newcomer is not stacked onto the same entry.
 			return
 		}
 		_ = s.routes.Assign(c.Route, c.Member)

@@ -82,27 +82,39 @@ func (b *battleSession) submitTransportRoute(f *frame.Frame) {
 	b.routeHasBox[routeBoxLoad] = false
 	b.routeHasBox[routeBoxDrop] = false
 
+	// One carrier, one route. Three hulls drawn on one pair of boxes get three
+	// routes over the same ground: each of them works its own entries, and the
+	// berth table spreads the three of them along the edge so the lines they
+	// sail do not overlap.
 	roster := b.routeRosterFromSelection(f)
-	first := orders.RouteMember{}
-	if len(roster) > 0 {
-		first, roster = roster[0], roster[1:]
+	b.routeRoster = b.routeRoster[:0]
+	if len(roster) == 0 {
+		roster = []orders.RouteMember{{}}
 	}
-	err := b.enqueueHumanCommand(session.HumanCommand{
-		Kind: session.HumanTransportRoute,
-		TransportRoute: session.HumanTransportRouteCommand{
-			Op:     session.TransportRouteAdd,
-			Load:   orders.RouteRect{X: load[0], Z: load[1], W: load[2], H: load[3]},
-			Drop:   orders.RouteRect{X: drop[0], Z: drop[1], W: drop[2], H: drop[3]},
-			Member: first,
-		},
-	})
-	if err != nil {
+	issued := 0
+	var failure error
+	for _, m := range roster {
+		err := b.enqueueHumanCommand(session.HumanCommand{
+			Kind: session.HumanTransportRoute,
+			TransportRoute: session.HumanTransportRouteCommand{
+				Op:     session.TransportRouteAdd,
+				Load:   orders.RouteRect{X: load[0], Z: load[1], W: load[2], H: load[3]},
+				Drop:   orders.RouteRect{X: drop[0], Z: drop[1], W: drop[2], H: drop[3]},
+				Member: m,
+			},
+		})
+		if err != nil {
+			failure = err
+			continue
+		}
+		issued++
+	}
+	if issued == 0 && failure != nil {
 		if ring := b.messageRing(); ring != nil {
-			ring.PostSilent(err.Error(), 0, b.currentTick())
+			ring.PostSilent(failure.Error(), 0, b.currentTick())
 		}
 		return
 	}
-	b.routeRoster = append(b.routeRoster[:0], roster...)
 	if ring := b.messageRing(); ring != nil {
 		ring.PostSilent("Transport route created", 0, b.currentTick())
 	}

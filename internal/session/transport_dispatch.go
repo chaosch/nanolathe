@@ -18,7 +18,6 @@
 package session
 
 import (
-
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -71,10 +70,6 @@ func (s *Session) dispatchRoute(r *orders.TransportRoute, tick uint32) {
 			return
 		}
 	}
-	// Sweep the drop box whether or not a job ran this tick: a piece the last
-	// drop set down has to keep walking until the box is clear, and a hull whose
-	// turn came and went would otherwise leave it parked there for good.
-	s.routeSweepDropBox(r, tick)
 	// Nothing took a job: say why, so the route is readable instead of silent.
 	s.noteRouteState(r.ID, s.routeBlockedState(r))
 }
@@ -295,6 +290,19 @@ func routeIsCargoHere(r *orders.TransportRoute, x, z numeric.Fixed) bool {
 // in world units squared; ties keep the earlier slot, which is the pool's own
 // ascending order and the same tie-break every other settlement walk uses.
 func (s *Session) routeNextLoad(r *orders.TransportRoute, carrier *units.Unit) *units.Unit {
+	// Own lane first: a group of three hulls on one pair of boxes runs three
+	// lines, and a hull that reached across a neighbouring lane would cut the
+	// line of the hull working there. The whole box is the fallback, so a lane
+	// with nothing left in it does not stall the route.
+	if got := s.routeLoadScan(r, carrier, true); got != nil {
+		return got
+	}
+	return s.routeLoadScan(r, carrier, false)
+}
+
+// routeLoadScan is one pass of the load search. With lane set, only pieces in
+// the hull's own strip of the box are candidates.
+func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, lane bool) *units.Unit {
 	var best *units.Unit
 	var bestDist int64
 	bestCrowded := true
@@ -331,6 +339,9 @@ func (s *Session) routeNextLoad(r *orders.TransportRoute, carrier *units.Unit) *
 			return
 		}
 		if !routeIsCargoHere(r, c.X, c.Z) {
+			return
+		}
+		if lane && !s.routeLaneHolds(r, carrier, r.Load, c.X, c.Z) {
 			return
 		}
 		// Only a piece with nothing to do is lifted, or one already walking into

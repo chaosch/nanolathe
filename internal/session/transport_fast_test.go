@@ -161,27 +161,6 @@ func TestFastLegTakesPiecesStandingOnAStandby(t *testing.T) {
 	}
 }
 
-// The sweep clears the drop box of cargo, never of the hull working it. A hull
-// standing in its own drop box that the sweep keeps walking out would hold two
-// opposite move orders and never move at all.
-func TestSweepLeavesTheRouteCarrierAlone(t *testing.T) {
-	s, truck := fastFixture(t)
-	u := s.Units.Unit(truck.handle)
-	r := s.routes.Route(1)
-	if r == nil {
-		t.Fatal("route missing")
-	}
-	// Stand the hull in the drop box and sweep.
-	cx, cz := r.Drop.Center()
-	u.X, u.Z = cx, cz
-	q := orders.QueueForUnit(u)
-	before := q.LenPrimary()
-	s.routeSweepDropBox(r, 1)
-	if got := q.LenPrimary(); got != before {
-		t.Fatalf("sweep pushed %d orders at the carrier, want none", got-before)
-	}
-}
-
 // A hold that is not full keeps working the box: the owner's rule is that a
 // partly loaded carrier waits for more rather than leaving at once, and only
 // takes what it has once the box has been given its time.
@@ -252,7 +231,7 @@ func TestDropWalksPiecesAwayFromTheHull(t *testing.T) {
 	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
 	s.World.Plot = make([]world.PlotCell, 64*64)
 	for i := range s.World.Plot {
-		s.World.Plot[i].SetHeight(10)             // dry ground above the sea line
+		s.World.Plot[i].SetHeight(10)                       // dry ground above the sea line
 		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF // no feature
 	}
 	_ = s.World.ApplySchema(nil, 0)

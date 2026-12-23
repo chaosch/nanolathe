@@ -250,6 +250,12 @@ type Session struct {
 	// map is small (one entry per working carrier) and rebuilt from the world on
 	// load.
 	routeHoldAt map[pool.Handle]uint32
+	// routeBerths is where each carrier of a route stands, fixed when the route
+	// is drawn and when a hull joins it: the berth is a property of the route,
+	// not something searched for again every tick. Searching on the fly let the
+	// spot drift with the hull, the tide line and whichever water the arm could
+	// reach, which is a carrier parked somewhere other than its own drop box.
+	routeBerths map[routeBerthKey][2]numeric.Fixed
 	// routeLogTick is the tick the dispatcher is running on, read by the state
 	// diagnostics line. Presentation only, like routeStates.
 	routeLogTick uint32
@@ -262,9 +268,9 @@ type Session struct {
 	// host's current preference cannot overwrite what the battle was saved
 	// under at entry (DESIGN_TRANSPORT_ROUTES §11).
 	transportLegFromSave bool
-	Vis    *visibility.Service
-	Path   *path.Scheduler
-	Econ   *economy.Service
+	Vis                  *visibility.Service
+	Path                 *path.Scheduler
+	Econ                 *economy.Service
 	// Activity holds are authoritative; report scratch is presentation only.
 	economyUpkeepRestore   []economyUpkeepRestore
 	economyActivityScratch []economy.ActivityContribution

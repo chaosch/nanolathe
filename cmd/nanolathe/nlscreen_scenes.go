@@ -910,36 +910,38 @@ func nlStageTransport(st *nlStage) {
 	// what it has.
 	kinds := []string{"cormist"}
 	heavy := []string{"corgol"}
-	// Four cells apart: a three-by-three hull tank plus one cell of air, so a
-	// column of them does not occupy each other's cells and every piece
-	// actually stands on the map instead of being refused at placement.
-	const spacing, infantry, mechs, columns = 4, 50, 50, 8
-	// Placement walks the box first and then a ring around it. Overflow is
-	// not a failure: a unit standing two to six cells outside the rectangle is
-	// still cargo -- the load's wide scan reaches eight cells out -- and
-	// watching it walk in is the gather the route relies on, on screen.
+	// Three cells apart: the pieces are three-by-three, so a column touches its
+	// neighbours and the whole detachment stays a block instead of a scattering.
+	// Everything stands inside or just beside the load box -- the owner's rule is
+	// that the deployed cormist and corgol all sit at the load area, and a set
+	// that trails off across the bank reads as cargo nobody can reach.
+	const spacing, infantry, mechs = 3, 50, 50
+	// The block is the box plus a margin of ten cells on every side, filled row
+	// by row. Positions past the block are refused rather than walked outwards:
+	// a piece that cannot stand near the box is simply not deployed.
+	const reach = int32(10 * cell)
+	gridCols := int32((boxW + 2*reach) / (spacing * cell))
+	gridRows := int32((boxH + 2*reach) / (spacing * cell))
+	if gridCols < 1 {
+		gridCols = 1
+	}
+	if gridRows < 1 {
+		gridRows = 1
+	}
 	slot := int32(0)
-	next := func() (int32, int32) {
+	next := func() (int32, int32, bool) {
 		i := slot
 		slot++
-		if i < columns*12 {
-			col, row := i%columns, i/columns
-			return loadX + (1+col*spacing)*cell, zc - boxH/2 + cell + row*spacing*cell
+		if i >= gridCols*gridRows {
+			return 0, 0, false
 		}
-		// Ring walk: down the left side, up the right, then along the top and
-		// the bottom, two cells at a time.
-		j := i - columns*12
-		k := j / 4
-		switch j % 4 {
-		case 0:
-			return loadX - (2+k*spacing)*cell, zc - boxH/2 + cell + k*spacing*cell
-		case 1:
-			return loadX + boxW + (1+k*spacing)*cell, zc - boxH/2 + cell + k*spacing*cell
-		case 2:
-			return loadX + (1+k*spacing)*cell, zc + boxH/2 + cell
-		default:
-			return loadX + (1+k*spacing)*cell, zc - boxH/2 - cell
+		col, row := i%gridCols, i/gridCols
+		bx := loadX - reach + (1+col*spacing)*cell
+		bz := zc - boxH/2 - reach + (1+row*spacing)*cell
+		if bx < cell || bx > w.PlayRight-cell || bz < cell || bz > w.PlayBottom-cell {
+			return 0, 0, false
 		}
+		return bx, bz, true
 	}
 	put := func(name string) {
 		// Cargo is the infantry the crossing is about. A hovercraft or an
@@ -955,9 +957,12 @@ func nlStageTransport(st *nlStage) {
 		// A busy cell is not a full box: step to the next slot before giving
 		// up on the piece, so trees and the hull's own footprint cost a cell
 		// rather than a unit.
-		for tries := 0; tries < 10; tries++ {
-			bx, bz := next()
-			if placeExact(name, bx, bz, 6) != nil {
+		for tries := 0; tries < 6; tries++ {
+			bx, bz, ok := next()
+			if !ok {
+				return
+			}
+			if placeExact(name, bx, bz, 2) != nil {
 				cargo++
 				return
 			}
