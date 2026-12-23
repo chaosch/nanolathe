@@ -36,6 +36,49 @@ func (s *Session) UnitStateChecksum() [32]byte {
 			})
 		}
 	}
+	// The transport route table is simulation state: its identities, rectangles,
+	// members, cursors and branch setting decide which carrier moves next, so a
+	// disagreement about any of them is a desync worth catching here rather
+	// than three ticks later when two hulls take different pieces
+	// [DESIGN_TRANSPORT_ROUTES §10][§11].
+	if s != nil && s.routes.Touched() {
+		// Walked by index rather than through a slice or a callback: the
+		// play-test check has an allocation budget of zero and runs between
+		// ticks, so it may not build a temporary word list.
+		next, count := s.routes.Header()
+		binary.LittleEndian.PutUint32(row[:4], next)
+		h.Write(row[:4])
+		binary.LittleEndian.PutUint32(row[:4], count)
+		h.Write(row[:4])
+		for i := 0; i < int(count); i++ {
+			r := s.routes.RouteAt(i)
+			if r == nil {
+				break
+			}
+			for _, w := range [...]uint32{
+				r.ID, uint32(r.Owner), r.Cursor, uint32(len(r.Members)),
+				uint32(int32(r.Load.X)), uint32(int32(r.Load.Z)), uint32(int32(r.Load.W)), uint32(int32(r.Load.H)),
+				uint32(int32(r.Drop.X)), uint32(int32(r.Drop.Z)), uint32(int32(r.Drop.W)), uint32(int32(r.Drop.H)),
+			} {
+				binary.LittleEndian.PutUint32(row[:4], w)
+				h.Write(row[:4])
+			}
+			for _, m := range r.Members {
+				for _, w := range [...]uint32{uint32(m.Handle), uint32(m.AllocSeq), uint32(m.AllocSeq >> 32)} {
+					binary.LittleEndian.PutUint32(row[:4], w)
+					h.Write(row[:4])
+				}
+			}
+		}
+	}
+	// The load/unload branch changes what a tick does, so it belongs here too.
+	// Written only when it is not the default: a battle on the retail leg keeps
+	// the digest it had before this field existed, which is what every recorded
+	// fixture and every replay already on disk carries [DESIGN_TRANSPORT_ROUTES §10].
+	if s != nil && s.transportLeg == TransportLegFast {
+		row[0] = 1
+		h.Write(row[:1])
+	}
 	var out [32]byte
 	h.Sum(out[:0])
 	// Inert (a bool test, no call) unless NANOLATHE_CHECKSUM_STREAM is set.

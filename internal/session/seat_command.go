@@ -84,7 +84,16 @@ const (
 	SeatInk                SeatCommandKind = 48 // D, online, schema 4
 	SeatInkErase           SeatCommandKind = 49 // D, online, schema 4
 	SeatInkText            SeatCommandKind = 50 // D, online, schema 4
-	SeatGameplay           SeatCommandKind = 255
+	// SeatTransportRoute is the transport route command: one operation on the
+	// load/drop rectangle pair a seat's carriers shuttle between. 51 is the
+	// transport number this build reserved for it.
+	SeatTransportRoute SeatCommandKind = 51 // D, online
+	// SeatTransportOptions is the live transport leg switch: one seat changes
+	// whether load and unload run the retail retail leg or the fast one. It
+	// rides the command stream because it changes what a tick does, so every
+	// seat applies the same value on the same tick [DESIGN_TRANSPORT_ROUTES §3].
+	SeatTransportOptions SeatCommandKind = 52 // D, online
+	SeatGameplay         SeatCommandKind = 255
 )
 
 // CommandPosition is a captured world click: the point, the Interface Type
@@ -394,6 +403,58 @@ type InkTextPayload struct {
 	Text  string
 }
 
+// The operations of kind 51. They are wire numbers and never reused: a later
+// operation takes the next number, so an old recording cannot be read as a new
+// operation.
+const (
+	// TransportRouteAdd creates a route and answers with the identity the
+	// session assigned. Load and Drop are the two rectangles; RouteID, Handle
+	// and AllocSeq are zero.
+	TransportRouteAdd uint8 = 0
+	// TransportRouteRemove deletes the route named by RouteID. Nothing else is
+	// read: deleting a route stops its dispatch and touches no cargo.
+	TransportRouteRemove uint8 = 1
+	// TransportRouteMove replaces both rectangles of the route named by
+	// RouteID. Load and Drop are both required: a single-rectangle edit would
+	// be a second operation with its own meaning.
+	TransportRouteMove uint8 = 2
+	// TransportRouteAssign puts one carrier on the route. Handle and AllocSeq
+	// name the unit; the allocation sequence is what tells a recycled pool slot
+	// apart from the unit that used to hold it.
+	TransportRouteAssign uint8 = 3
+	// TransportRouteUnassign removes one carrier, matched by Handle and
+	// AllocSeq exactly.
+	TransportRouteUnassign uint8 = 4
+)
+
+// TransportRoutePayload is kind 51: one transport route operation. The four
+// rectangle slots are x, z, width, height in world units, the same four numbers
+// the route table stores. Fields an operation does not read must be zero, so no
+// value can be silently discarded.
+type TransportRoutePayload struct {
+	Op       uint8
+	Owner    uint8
+	RouteID  uint32
+	Load     [4]numeric.Fixed
+	Drop     [4]numeric.Fixed
+	Handle   uint16
+	AllocSeq uint64
+}
+
+// TransportOptionsPayload is kind 52: the transport leg branch. Mode is 0 for
+// the retail leg and 1 for the fast one; nothing else is carried, because the
+// rest of the route layer is already in the table.
+type TransportOptionsPayload struct {
+	Mode uint8
+}
+
+// The two leg branches of kind 52. They are wire numbers, not the settings
+// file's strings, so a recording does not depend on a preference file.
+const (
+	TransportLegRetail uint8 = 0
+	TransportLegFast   uint8 = 1
+)
+
 // The ink modes of kind 48. They are wire numbers.
 const (
 	InkStroke uint8 = 1 // freehand polyline
@@ -461,6 +522,8 @@ type SeatCommand struct {
 	Ink                InkPayload
 	InkErase           InkErasePayload
 	InkText            InkTextPayload
+	TransportRoute     TransportRoutePayload
+	TransportOptions   TransportOptionsPayload
 }
 
 // clone deep-copies the variable payload storage, so a caller may reuse its

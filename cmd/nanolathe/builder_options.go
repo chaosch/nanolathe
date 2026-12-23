@@ -139,6 +139,8 @@ func (g *gameShell) syncBuilderOptions() {
 	optionsPanel.SetStageAt(optionsPanel.Index("NHUNDRED"), g.presentation.FactoryHundredBatch)
 	optionsPanel.SetStageAt(optionsPanel.Index("NSWITCHALT"), boolInt(g.switchAlt))
 	optionsPanel.SetStageAt(optionsPanel.Index("NOVERVIEW"), boolInt(g.presentation.Overview == settings.OverviewMegamap))
+	optionsPanel.SetStageAt(optionsPanel.Index("NROUTES"), boolInt(g.transport.Routes()))
+	optionsPanel.SetStageAt(optionsPanel.Index("NTRANSPORT"), boolInt(g.transport.Direct()))
 	for group, names := range builderOptionNames {
 		values := g.builderOptions.Guard
 		if group == 1 {
@@ -154,6 +156,12 @@ func (g *gameShell) syncBuilderOptions() {
 func (g *gameShell) builderOptionUnavailable(name string) string {
 	if name == "NOVERVIEW" {
 		return configurationUnavailable("tab", g.configurationMode(), g.presentation)
+	}
+	// The direct leg only exists on a route, so it is disabled while the route
+	// switch is off. Kept visible and greyed rather than hidden: the hierarchy
+	// is the point.
+	if name == "NTRANSPORT" && g != nil && !g.transport.Routes() {
+		return "Enable Transport routes first."
 	}
 	for group, names := range builderOptionNames {
 		for _, candidate := range names {
@@ -188,6 +196,25 @@ func (g *gameShell) syncBuilderAvailability() {
 
 func (g *gameShell) activateBuilderOption(name string) bool {
 	if g.builderOptionUnavailable(name) != "" {
+		g.syncBuilderOptions()
+		return true
+	}
+	if name == "NROUTES" {
+		options := g.transport
+		// A command-side feature: the switch acts at once and has no
+		// battle-entry gate.
+		options.NoRoutes = g.retailOptionsStage(name, 2, boolInt(g.transport.Routes())) == 0
+		g.setTransportOptions(options)
+		g.syncBuilderOptions()
+		return true
+	}
+	if name == "NTRANSPORT" {
+		options := g.transport
+		options.Mode = settings.TransportDirect
+		if g.retailOptionsStage(name, 2, boolInt(g.transport.Direct())) == 0 {
+			options.Mode = settings.TransportRetail
+		}
+		g.setTransportOptions(options)
 		g.syncBuilderOptions()
 		return true
 	}

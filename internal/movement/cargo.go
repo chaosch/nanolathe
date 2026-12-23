@@ -15,6 +15,7 @@
 package movement
 
 import (
+	"errors"
 	"github.com/nanolathe-gg/nanolathe/internal/combat"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
@@ -537,28 +538,35 @@ func (s *System) unloadFootprint(cargoHandle pool.Handle, cargo *units.Unit) (fx
 // word [04 R-COLL-01 §4], so the two readings cannot disagree on live content;
 // the traced value is used because it is the traced value.
 func (s *System) ValidateUnloadSite(w *units.World, cargoHandle pool.Handle, dropX, dropZ numeric.Fixed, terrain *world.Terrain) bool {
+	return s.ExplainUnloadSite(w, cargoHandle, dropX, dropZ, terrain) == nil
+}
+
+// ExplainUnloadSite is ValidateUnloadSite with the refusal kept. The route's
+// diagnostics line has to say why a drop box has no cell, and a bare false
+// cannot: the placement rule is the only thing that knows.
+func (s *System) ExplainUnloadSite(w *units.World, cargoHandle pool.Handle, dropX, dropZ numeric.Fixed, terrain *world.Terrain) error {
 	if s == nil || w == nil || cargoHandle == 0 {
-		return false
+		return errUnloadSiteUnavailable
 	}
 	cargo := w.Unit(cargoHandle)
 	if cargo == nil || cargo.Def == nil {
-		return false
+		return errUnloadSiteUnavailable
 	}
 	if terrain == nil {
 		terrain = s.Terrain
 	}
 	if terrain == nil {
-		return false
+		return errUnloadSiteUnavailable
 	}
 	fx, fz := s.unloadFootprint(cargoHandle, cargo)
 	extent, err := world.NewFootprintExtent(fx, fz)
 	if err != nil {
-		return false
+		return err
 	}
 	cellX, cellZ := world.PlacementAnchor(dropX, dropZ, fx, fz)
 	rect, err := world.NewFootprintRect(world.NewFootprintAnchor(cellX, cellZ), extent)
 	if err != nil {
-		return false
+		return err
 	}
 	// The compiled movement profile is this package's resolved copy of the same
 	// class record the catalog-facing rule resolver reads, and it is the one the
@@ -584,11 +592,19 @@ func (s *System) ValidateUnloadSite(w *units.World, cargoHandle pool.Handle, dro
 	_, err = terrain.CheckPlacement(world.PlacementQuery{
 		Rect:   rect,
 		Rules:  rules,
-		Self:   0, // [04 R-AIR-01 §10] item 1
+		// The cargo is still aboard, so its own slot in the occupancy plane
+		// reads as a blocker standing exactly where the piece is about to be
+		// set down. Excluding it is [04 R-AIR-01 §10] item 1; passing zero did
+		// not exclude it and refused every cell the piece's own column covered.
+		Self:   uint16(cargoHandle),
 		Mobile: true,
 	})
-	return err == nil
+	return err
 }
+
+// errUnloadSiteUnavailable is the refusal a caller gets when the question
+// itself cannot be asked: no movement system, no world, no cargo.
+var errUnloadSiteUnavailable = errors.New("unload site: question cannot be asked")
 
 // TryUnload is the unload executor's phase-2 release [04 §10.2]:
 //

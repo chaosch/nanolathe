@@ -325,6 +325,9 @@ func (g *gameShell) loadRetailSavePath(path string) error {
 		deps.EntryCommunity = &selection.entry.Entry
 		deps.UnitLimit = sidecar.UnitLimit
 		deps.AlliedSight = sidecar.AlliedSight
+		if sidecar.TransportLeg == "fast" {
+			deps.TransportLeg = session.TransportLegFast
+		}
 		// The Modern AI controllers resume their generators (DESIGN_SESSIONS_AI_SAVE
 		// "Modern AI computer player").
 		if deps.AIControllers, err = session.SidecarAIControllers(sidecar.AI); err != nil {

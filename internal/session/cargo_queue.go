@@ -117,6 +117,12 @@ func (s *Session) flushCargoQueue() {
 	for _, op := range items {
 		switch op.kind {
 		case cargoAttach:
+			// A piece standing in this hull's drop box is delivered freight. The
+			// script asks for it by handle, but the rectangle wins: taking it
+			// back is the load/drop loop, at one script opcode per tick.
+			if s.routeDropOwnsCargo(op.handle, pool.Handle(op.cargo)) {
+				continue
+			}
 			s.Movement.ScriptAttachCargo(s.Units, op.handle, pool.Handle(op.cargo), int(op.piece), int(op.mode))
 		case cargoDrop:
 			s.Movement.ScriptDropCargo(s.Units, op.handle, pool.Handle(op.cargo))

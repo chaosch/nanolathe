@@ -163,6 +163,17 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 	b.updateResourceQueueFeedback(cl)
+	// The roster a creation could not name is assigned as soon as the frame
+	// publishes the identity the table handed out.
+	if f, ok := b.currentSnapshot(); ok && f != nil {
+		b.serviceTransportRouteRoster(f)
+	}
+	// The route delete owns the right button only while it is held over a
+	// published route; an ordinary right press never reaches it.
+	routeFrame, _ := b.currentSnapshot()
+	if b.serviceTransportRouteHold(cl, mouse, pointerModifiers, routeFrame) {
+		return
+	}
 	if b.serviceCommandDrag(in, cl, mouse, pointerModifiers) {
 		// The modern gesture already applies Escape's cancellation; applying
 		// it twice would deselect after clearing the latch.

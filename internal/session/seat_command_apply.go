@@ -256,7 +256,7 @@ func onlineKindAdmission(k SeatCommandKind) string {
 	case SeatOrder, SeatStop, SeatActivation, SeatFactoryBuild, SeatCancelProduction, SeatStockpile,
 		SeatGroupAssign, SeatStance, SeatCloak, SeatSelfDestruct, SeatATM, SeatSetResource, SeatGive,
 		SeatMakeSelectable, SeatMeteor, SeatCancelQueuedMove, SeatSpawn, SeatBuilderOptions, SeatCommunityKickout, SeatEconomyActivity,
-		SeatInk, SeatInkErase, SeatInkText:
+		SeatInk, SeatInkErase, SeatInkText, SeatTransportRoute, SeatTransportOptions:
 		return ""
 	case SeatMobileBuild, SeatCommunityOrderDrag:
 		return m5Gate + ": known-site admission reads the issuing seat's map knowledge"
@@ -292,7 +292,8 @@ func replayKindAdmission(k SeatCommandKind) string {
 		SeatStockpile, SeatGroupAssign, SeatStance, SeatCloak, SeatSelfDestruct, SeatNoShake, SeatATM,
 		SeatSetResource, SeatSetLogo, SeatView, SeatGive, SeatMakeSelectable, SeatVisibility, SeatDoubleShot,
 		SeatHalfShot, SeatMeteor, SeatCancelQueuedMove, SeatSpawn, SeatBuilderOptions, SeatCommunityOrderDrag,
-		SeatCommunityKickout, SeatDeveloperSpawn, SeatEconomyActivity, SeatGameplay, SeatInk, SeatInkErase, SeatInkText:
+		SeatCommunityKickout, SeatDeveloperSpawn, SeatEconomyActivity, SeatGameplay, SeatInk, SeatInkErase, SeatInkText,
+		SeatTransportRoute, SeatTransportOptions:
 		return ""
 	case SeatSelectionReplace, SeatSelectionToggle, SeatSelectionClear, SeatBuildPage, SeatGroupRecall, SeatBigBrother, SeatShiftState:
 		return "a recorded kind; local interface state has no replay payload"
@@ -831,6 +832,10 @@ func (c *SeatCommand) unselectedZero() bool {
 		d.InkErase = InkErasePayload{}
 	case SeatInkText:
 		d.InkText = InkTextPayload{}
+	case SeatTransportRoute:
+		d.TransportRoute = TransportRoutePayload{}
+	case SeatTransportOptions:
+		d.TransportOptions = TransportOptionsPayload{}
 	}
 	o := &d.Order
 	return len(o.Actors) == 0 && o.Code == 0 && o.Target == (pool.UnitRef{}) && o.Position == (CommandPosition{}) &&
@@ -860,7 +865,9 @@ func (c *SeatCommand) unselectedZero() bool {
 		d.Gameplay == (GameplayPayload{}) &&
 		d.EconomyActivity == (EconomyActivityPayload{}) &&
 		d.Ink.Mode == 0 && len(d.Ink.Points) == 0 &&
-		d.InkErase == (InkErasePayload{})
+		d.InkErase == (InkErasePayload{}) &&
+		d.TransportRoute == (TransportRoutePayload{}) &&
+		d.TransportOptions == (TransportOptionsPayload{})
 }
 
 // bindSeatCommand widens an admitted seat command into the shared payload
@@ -925,6 +932,15 @@ func (s *Session) bindSeatCommand(q *seatQueued, issuer uint8) boundCommand {
 	case SeatInkText:
 		h.Kind = HumanInkText
 		h.InkText = HumanInkTextCommand{Point: c.InkText.Point, Text: c.InkText.Text}
+	case SeatTransportOptions:
+		h.Kind = HumanTransportOptions
+		h.TransportMode = c.TransportOptions.Mode
+	case SeatTransportRoute:
+		p := &c.TransportRoute
+		h.Kind = HumanTransportRoute
+		h.TransportRoute = HumanTransportRouteCommand{Op: p.Op, Route: p.RouteID,
+			Load: routeRectOf(p.Load), Drop: routeRectOf(p.Drop),
+			Member: orders.RouteMember{Handle: pool.Handle(p.Handle), AllocSeq: p.AllocSeq}}
 	case SeatNoShake:
 		h.Kind = HumanNoShake
 	case SeatATM:

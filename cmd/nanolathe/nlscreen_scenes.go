@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
+	"sync/atomic"
 
 	"github.com/nanolathe-gg/nanolathe/internal/construction"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
@@ -13,6 +15,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
@@ -73,6 +76,22 @@ var nlPresets = map[string]nlPreset{
 		camera: still(0, 0, 1.5),
 		loop:   40,
 		stage:  nlStageNaval,
+	},
+	// transport is the route layer's own preview: a load box on the near bank
+	// of Canal Crossing's canal, a drop box on the far one, and two hulls
+	// working the water between them. The scene stages no battle of its own and
+	// carries no anchor: the framing comes from the canal nlStageTransport
+	// measures, so the scene never asks the film layer to accept a coordinate
+	// guessed from a map's listed size.
+	"transport": {
+		scene:  film.Scene{Kind: "battle", Map: "Canal Crossing", Seed: 7, PreTicks: 90},
+		camera: still(0, 0, 0.9),
+		// A crossing is a slow demonstration by nature: load on the west bank,
+		// sail, unload piece by piece, come back. The column is fifty pieces and
+		// a hull lifts eight, so the loop has to be long enough to show several
+		// crossings rather than one and a half.
+		loop:  240,
+		stage: nlStageTransport,
 	},
 	// glow is laser towers and lightning holding off waves of attackers
 	// while constructors build behind them: beams, bolts, flame and the nano
@@ -400,7 +419,6 @@ func (st *nlStage) unit(name string, owner uint8, x, z, rings int32) *units.Unit
 	}
 	px, pz, y, ok := st.spot(def, x, z, rings)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "nanolathe: preview: no ground for %s near %d,%d%s\n", name, x, z, nlRefusal(s, def, x, z))
 		return nil
 	}
 	h, err := s.Units.Create(def, owner, nlFixed(px), y, nlFixed(pz))
@@ -587,6 +605,36 @@ func (st *nlStage) sentinels() {
 
 // storage places metal and energy storage out of frame, so a topped-up
 // economy holds enough for a plasma cannon's shot or a builder's rate.
+
+// nlTransportPreview is the transport preference the route preview stages
+// with: the card's draft, not the saved file, so flipping either switch
+// restages the scene instead of leaving the last staged one on screen.
+var nlTransportPreview atomic.Value
+
+func nlSetTransportPreview(o settings.TransportOptions) {
+	o.Normalize()
+	nlTransportPreview.Store(o)
+}
+
+func nlTransportOption() settings.TransportOptions {
+	if v, ok := nlTransportPreview.Load().(settings.TransportOptions); ok {
+		return v
+	}
+	return settings.DefaultTransportOptions()
+}
+
+// nlTransportFingerprint names those two switches in the scene key, so a
+// changed preference stages a different scene.
+func nlTransportFingerprint(o settings.TransportOptions) string {
+	if !o.Routes() {
+		return "routes-off"
+	}
+	if o.Direct() {
+		return "routes-fast"
+	}
+	return "routes-retail"
+}
+
 func (st *nlStage) storage() {
 	for i, name := range []string{"armmstor", "armestor", "armestor"} {
 		st.unit(name, st.s.LocalOwner, st.cx-700-int32(i)*90, st.cz+420, 24)
@@ -600,6 +648,359 @@ func (st *nlStage) storage() {
 // structures stand about it, submarines and ships of both sides patrol
 // across it with aircraft overhead, and a few ships are sunk at the start so
 // their wrecks settle on the bottom.
+// nlStageTransport stages the route the card is about: a load box on one bank,
+// a drop box on the other, and two hulls working the water between them. The
+// water is found where the map's own start box sits, which is what the map
+// select screen shows for Canal Crossing, and the framing is solved from the
+// distance between the two boxes so the panel always holds the whole crossing.
+func nlStageTransport(st *nlStage) {
+	s := st.s
+	if s == nil || s.World == nil || st.roster == nil || st.roster.cat == nil {
+		return
+	}
+	w := s.World
+	sea := w.SeaLevelWorld()
+	water := func(x, z int32) bool { return w.HeightAt(nlFixed(x), nlFixed(z)) < sea }
+	const cell = int32(16)
+	// Fifty-four pieces sit in the box at once, so the box is wide enough to
+	// hold them without piling them on each other: ten columns, seven rows of
+	// two cells apiece, plus a row of tanks at the back.
+	const boxW, boxH = int32(22 * cell), int32(14 * cell)
+	rows := func(z int32) [][2]int32 {
+		var out [][2]int32
+		start := int32(-1)
+		for x := int32(0); x <= w.PlayRight; x += cell {
+			if x < w.PlayRight && water(x, z) {
+				if start < 0 {
+					start = x
+				}
+				continue
+			}
+			if start >= 0 {
+				// Both ends inside the playable area: a band that is water edge to
+				// edge is open sea with no far bank to drop on.
+				if start > 0 && x < w.PlayRight {
+					out = append(out, [2]int32{start, x})
+				}
+				start = -1
+			}
+		}
+		return out
+	}
+	// nearest picks the run a point falls in, or the closest run to it, so a
+	// start box that straddles a bank still lands on the water beside it.
+	nearest := func(runs [][2]int32, x int32) ([2]int32, bool) {
+		var best [2]int32
+		bestD := int32(1 << 30)
+		for _, r := range runs {
+			d := int32(0)
+			switch {
+			case x < r[0]:
+				d = r[0] - x
+			case x > r[1]:
+				d = x - r[1]
+			}
+			if d < bestD {
+				bestD, best = d, r
+			}
+		}
+		return best, bestD < int32(1<<30)
+	}
+	// The start box on the map select screen sits about 48% across and 33% down,
+	// on the canal's north arm. That is where the scene looks first; rows are
+	// walked outwards from it so the shot is of the water the player was shown.
+	seedX := int32(float64(w.PlayRight) * 0.48)
+	seedZ := int32(float64(w.PlayBottom) * 0.33)
+	var x0, x1, zc int32
+	found := false
+	for step := int32(0); step <= 24 && !found; step++ {
+		for _, dir := range []int32{1, -1} {
+			z := seedZ + dir*step*cell
+			if z < 64 || z >= w.PlayBottom-64 {
+				continue
+			}
+			if r, ok := nearest(rows(z), seedX); ok && r[1]-r[0] >= 3*cell {
+				x0, x1, zc, found = r[0], r[1], z, true
+				break
+			}
+		}
+	}
+	if !found {
+		// No water near the start box: the widest bounded crossing is the scene.
+		for band := int32(1); band <= 15 && !found; band++ {
+			z := w.PlayBottom/16*band/cell*cell + 8
+			for _, r := range rows(z) {
+				if r[1]-r[0] > x1-x0 {
+					x0, x1, zc, found = r[0], r[1], z, true
+				}
+			}
+		}
+	}
+	if !found {
+		st.limit("This map has no water for the route preview.")
+		return
+	}
+	// The camera belongs on the water whatever happens below.
+	mid := (x0 + x1) / 2
+	st.cx, st.cz = mid, zc
+	box := func(bx int32) [4]numeric.Fixed {
+		return [4]numeric.Fixed{
+			nlFixed(bx), nlFixed(zc - boxH/2),
+			numeric.Fixed(int64(boxW) << 16), numeric.Fixed(int64(boxH) << 16),
+		}
+	}
+	// A box is only good where all of it stands on the bank.
+	held := func(r [4]numeric.Fixed) bool {
+		bx, bz := int32(r[0].Floor()), int32(r[1].Floor())
+		for i := int32(0); i <= boxW; i += 2 * cell {
+			for j := int32(0); j <= boxH; j += 2 * cell {
+				if water(bx+i, bz+j) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	// One cell of gap: the box may not touch the water, and every cell it keeps
+	// between itself and the bank is a cell the pieces have to cross before the
+	// hull can reach them.
+	loadX, dropX := x0-cell-boxW, x1+cell
+	for i := 0; i < 10 && loadX > cell && !held(box(loadX)); i++ {
+		loadX -= 2 * cell
+	}
+	for i := 0; i < 10 && dropX+boxW < w.PlayRight && !held(box(dropX)); i++ {
+		dropX += 2 * cell
+	}
+	load, drop := box(loadX), box(dropX)
+	// Both boxes have to stand on their own bank for the shot to mean anything.
+	// Until the route object lands there is nothing to publish them to, so the
+	// scene is a still of the crossing and the pair only frames the camera.
+	published := loadX > cell && dropX+boxW < w.PlayRight && held(load) && held(drop)
+	// The route layer's own switch: turned off, the pieces stand where they are
+	// and the hulls are worked by hand, so no route object is published here at
+	// all and nothing on screen moves off a box the player did not draw.
+	routed := nlTransportOption().Routes()
+	// The panel is 64 cells wide at zoom 1 and the hero text covers its left
+	// side, so the zoom comes from the width the two boxes actually span.
+	if span := float64((dropX+boxW)-loadX) / float64(cell); span > 12 {
+		st.fitZoom = clamp(56/span, 0.28, 0.9)
+	}
+	// placeExact creates one unit by its catalog key, without the roster's
+	// faction substitution: the card is about a transport route, and a
+	// substituted "compatible" unit is not the transport it describes.
+	placeExact := func(name string, x, z, rings int32) *units.Unit {
+		def, ok := s.Catalog.Unit(name)
+		if !ok || def == nil {
+			return nil
+		}
+		// Preview model textures are prepared only for the units a stage names,
+		// so a unit created without this call sits in the session and still
+		// draws nothing at all.
+		st.requireUnit(name)
+		px, pz, y, ok := st.spot(def, x, z, rings)
+		if !ok {
+			return nil
+		}
+		h, err := s.Units.Create(def, s.LocalOwner, nlFixed(px), y, nlFixed(pz))
+		if err != nil {
+			return nil
+		}
+		u := s.Units.Unit(h)
+		if s.Movement != nil {
+			s.Movement.EnsureUnit(u)
+		}
+		s.BindStagedOrderQueue(u)
+		return u
+	}
+	placed, cargo := 0, 0
+	var roster []orders.RouteMember
+	// Every unit in this content that can carry freight, two of each, and only
+	// the side the scene is staged for: a route carries one side's hulls, so an
+	// enemy carrier would only fight it for the same water.
+	wantSide := ""
+	if def, ok := s.Catalog.Unit("armtship"); ok && def != nil {
+		wantSide = strings.ToUpper(strings.TrimSpace(def.Side))
+	}
+	var carriers []string
+	for _, name := range st.roster.cat.SortedUnitKeys() {
+		def, ok := st.roster.cat.Unit(name)
+		if !ok || def == nil || !def.CanLoad || def.TransportCapacity <= 0 || def.BMCode == 0 {
+			continue
+		}
+		if wantSide != "" && strings.ToUpper(strings.TrimSpace(def.Side)) != wantSide {
+			continue
+		}
+		carriers = append(carriers, name)
+	}
+	// Each carrier starts on a mark that suits how it moves, well clear of the
+	// load box and of its neighbours: the crossing opens with them taking their
+	// own marks, not with the whole group piled on one cell. A ship starts on
+	// water it can float on, a hovercraft or a walker on the bank behind the box,
+	// an aircraft in the air over the water. Fourteen cells above and below the
+	// box line: close enough to reach its mark in a few seconds, far enough that
+	// the opening frame is not a scrum.
+	landX := func(x, z int32) int32 {
+		for xx := x; xx > cell; xx -= cell {
+			if !water(xx, z) {
+				return xx
+			}
+		}
+		return 0
+	}
+	for _, name := range carriers {
+		def, _ := s.Catalog.Unit(name)
+		for k := 0; k < 2; k++ {
+			var u *units.Unit
+			// The three classes start far apart on the compass, as asked: the
+			// ships out on the middle of the canal, the aircraft away to the
+			// north, the hulls that can beach away to the south. Each class
+			// also splits its two hulls, so nothing opens in one clump.
+			clear := func(z int32) int32 {
+				if z < 64 {
+					return 64
+				}
+				if z > w.PlayBottom-64 {
+					return w.PlayBottom - 64
+				}
+				return z
+			}
+			switch {
+			case def != nil && def.CanFly:
+				z := clear(zc - 34*cell + int32(k)*12*cell)
+				u = st.airOrUnit(name, s.LocalOwner, loadX+boxW/2, z, 0)
+			case def != nil && def.MinWaterDepth > 0:
+				// Middle of the canal, not the near bank: the run in is the
+				// crossing the scene is about.
+				z := clear(zc - 22*cell + int32(k)*44*cell)
+				midX := (x0 + x1) / 2
+				for _, dx := range []int32{0, 2 * cell, -2 * cell, 4 * cell, -4 * cell, 8 * cell, -8 * cell} {
+					if u = placeExact(name, midX+dx, z, 4); u != nil {
+						break
+					}
+				}
+			default:
+				// A hull's breadth is three cells and the pair must not share a
+				// berth: eighteen cells between two beaching carriers is more
+				// than a hull body apart on either axis.
+				z := clear(zc + 26*cell + int32(k)*18*cell)
+				if x := landX(loadX-2*cell, z); x != 0 {
+					u = placeExact(name, x, z, 3)
+				}
+			}
+			if u == nil {
+				continue
+			}
+			placed++
+			if u.AllocationSerial != 0 {
+				roster = append(roster, orders.RouteMember{Handle: u.Handle, AllocSeq: u.AllocationSerial})
+			}
+		}
+	}
+	if len(carriers) == 0 {
+		st.limit("This content has no unit that can carry freight, so the route preview has nothing to run.")
+	}
+	// Cargo in the load box: the Arm first- and second-tier units a player
+	// would be ferrying, on the same side as the hull, two to a row so the
+	// first lift happens on screen instead of after a queue of pickups.
+	// Fifty pieces, ten to a row: one hull carries eight, so the loaded route
+	// runs six or seven crossings before the column is empty, which is what
+	// the demonstration is for.
+	// The column the owner asked to see moved: Core missile infantry and Core
+	// heavy mechs, fifty of each. A data set that renames either simply puts
+	// what it has.
+	kinds := []string{"cormist"}
+	heavy := []string{"corgol"}
+	// Four cells apart: a three-by-three hull tank plus one cell of air, so a
+	// column of them does not occupy each other's cells and every piece
+	// actually stands on the map instead of being refused at placement.
+	const spacing, infantry, mechs, columns = 4, 50, 50, 8
+	// Placement walks the box first and then a ring around it. Overflow is
+	// not a failure: a unit standing two to six cells outside the rectangle is
+	// still cargo -- the load's wide scan reaches eight cells out -- and
+	// watching it walk in is the gather the route relies on, on screen.
+	slot := int32(0)
+	next := func() (int32, int32) {
+		i := slot
+		slot++
+		if i < columns*12 {
+			col, row := i%columns, i/columns
+			return loadX + (1+col*spacing)*cell, zc - boxH/2 + cell + row*spacing*cell
+		}
+		// Ring walk: down the left side, up the right, then along the top and
+		// the bottom, two cells at a time.
+		j := i - columns*12
+		k := j / 4
+		switch j % 4 {
+		case 0:
+			return loadX - (2+k*spacing)*cell, zc - boxH/2 + cell + k*spacing*cell
+		case 1:
+			return loadX + boxW + (1+k*spacing)*cell, zc - boxH/2 + cell + k*spacing*cell
+		case 2:
+			return loadX + (1+k*spacing)*cell, zc + boxH/2 + cell
+		default:
+			return loadX + (1+k*spacing)*cell, zc - boxH/2 - cell
+		}
+	}
+	put := func(name string) {
+		// Cargo is the infantry the crossing is about. A hovercraft or an
+		// amphibious piece is excluded on purpose: it can cross the water by
+		// itself, so putting it in the load box shows a ferry carrying things
+		// that never needed one, and it also competes for the beach a landing
+		// carrier is meant to use.
+		if def, ok := s.Catalog.Unit(name); ok && def != nil {
+			if def.CanHover || def.Amphibious {
+				return
+			}
+		}
+		// A busy cell is not a full box: step to the next slot before giving
+		// up on the piece, so trees and the hull's own footprint cost a cell
+		// rather than a unit.
+		for tries := 0; tries < 10; tries++ {
+			bx, bz := next()
+			if placeExact(name, bx, bz, 6) != nil {
+				cargo++
+				return
+			}
+		}
+	}
+	for i := 0; i < infantry; i++ {
+		put(kinds[i%len(kinds)])
+	}
+	for i := 0; i < mechs; i++ {
+		put(heavy[i%len(heavy)])
+	}
+	// The route object itself. The preview runs the real table and the real
+	// dispatcher, so the two boxes on screen are the route the card describes
+	// and the hulls work it exactly as they would in a battle -- including the
+	// leg branch, which is what the card underneath this preview switches.
+	if routed && published && len(roster) > 0 {
+		// A scratch battle: drop whatever this stage published last time, so
+		// switching cards back and forth does not stack routes on one map.
+		var stale []uint32
+		s.TransportRoutes().Each(func(r *orders.TransportRoute) bool {
+			if r != nil && r.Owner == s.LocalOwner {
+				stale = append(stale, r.ID)
+			}
+			return true
+		})
+		for _, id := range stale {
+			s.TransportRoutes().Remove(id)
+		}
+		if nlTransportOption().Direct() {
+			s.SetTransportLeg(session.TransportLegFast)
+		} else {
+			s.SetTransportLeg(session.TransportLegRetail)
+		}
+		id, err := s.TransportRoutes().Create(s.LocalOwner,
+			orders.RouteRect{X: load[0], Z: load[1], W: load[2], H: load[3]},
+			orders.RouteRect{X: drop[0], Z: drop[1], W: drop[2], H: drop[3]})
+		if err == nil {
+			for _, m := range roster {
+				_ = s.TransportRoutes().Assign(id, m)
+			}
+		}
+	}
+}
 
 func nlStageNaval(st *nlStage) {
 	s := st.s

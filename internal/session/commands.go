@@ -45,6 +45,18 @@ const HumanInkErase HumanCommandKind = 49
 // allies read, filtered by the same alliance rule as a drawn stroke.
 const HumanInkText HumanCommandKind = 50
 
+// HumanTransportRoute is one operation on the authoritative transport route
+// table: create, delete, move the rectangle pair, or staff it. It is the only
+// way a route changes, so every client applies the same operation on the same
+// tick and the dispatcher sees the same table [DESIGN_TRANSPORT_ROUTES §9].
+const HumanTransportRoute HumanCommandKind = 51
+
+// HumanTransportOptions switches the transport leg branch: 0 retail, 1 fast.
+// It is battle-wide state, not a per-seat preference, because it changes what
+// a tick does; a save and a recording carry it and a restored battle keeps the
+// leg it ran under [DESIGN_TRANSPORT_ROUTES §3, §11].
+const HumanTransportOptions HumanCommandKind = 52
+
 // HumanEconomyActivityCommand pauses until an explicit resume.
 // The selected activity controls both resources.
 type HumanEconomyActivityCommand struct {
@@ -69,6 +81,19 @@ type HumanInkEraseCommand struct {
 type HumanInkTextCommand struct {
 	Point CommandPoint
 	Text  string
+}
+
+// HumanTransportRouteCommand is one route operation. Op selects the branch;
+// Route is the identity on everything but a creation, where it is zero and the
+// table assigns one. Load and Drop are the rectangle pair on a creation or a
+// move and zero otherwise. Member names the carrier on a membership change and
+// is zero otherwise.
+type HumanTransportRouteCommand struct {
+	Op     uint8
+	Route  uint32
+	Load   orders.RouteRect
+	Drop   orders.RouteRect
+	Member orders.RouteMember
 }
 
 const (
@@ -417,6 +442,8 @@ type HumanCommand struct {
 	CancelQueuedMove   HumanCancelQueuedMoveCommand
 	CommunityOrderDrag HumanCommunityOrderDragCommand
 	CommunityKickout   HumanCommunityKickoutCommand
+	TransportRoute     HumanTransportRouteCommand
+	TransportMode      uint8
 	Activation         HumanActivationCommand
 	MobileBuild        HumanMobileBuildCommand
 	FactoryBuild       HumanFactoryBuildCommand
@@ -1586,6 +1613,10 @@ func (s *Session) applyBoundPlayerCommand(b *boundCommand, tick uint32) bool {
 		s.eraseInk(c.InkErase, b.issuer, tick)
 	case HumanInkText:
 		s.applyInkText(c.InkText, b.issuer, tick)
+	case HumanTransportRoute:
+		s.applyTransportRoute(c.TransportRoute, b.issuer, tick)
+	case HumanTransportOptions:
+		s.setTransportLeg(c.TransportMode)
 	case HumanSpawn:
 		s.applySpawnCommand(c.Spawn, b.issuer, tick)
 	case HumanDeveloperSpawn:

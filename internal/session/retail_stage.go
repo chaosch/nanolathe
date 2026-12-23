@@ -89,6 +89,11 @@ type RetailLoadDeps struct {
 	// alliance table before any unit publishes coverage. A campaign bank
 	// takes none.
 	AlliedSight bool
+	// TransportLeg is the load/unload branch the saved battle ran under:
+	// TransportLegFast when the sidecar recorded "fast", Retail otherwise
+	// (docs/DESIGN_TRANSPORT_ROUTES.md §3). A restored battle keeps the branch
+	// it was saved under rather than the host's current preference.
+	TransportLeg uint8
 	// ContinuedOnline marks the offline save of a continued online replay
 	// (docs/DESIGN_MULTIPLAYER.md §10.1). Its AlliedSight is the room's team
 	// sight, which the restored skirmish keeps in every gameplay mode, Strict
@@ -346,6 +351,7 @@ func StageRetailBattle(bank *save.Bank, deps RetailLoadDeps) (*RetailBattleStage
 		s.Skirmish.AlliedSight = true
 		s.setAlliedVisionTeams()
 	}
+	s.RestoreTransportLeg(deps.TransportLeg)
 	if err := s.initializeBuilderOptions(deps.BuilderOptions); err != nil {
 		return nil, err
 	}

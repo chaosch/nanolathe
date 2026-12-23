@@ -267,6 +267,12 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				b.disarmPlacement()
 				return true
 			}
+		} else if (d.latch == input.LatchPickup || d.latch == input.LatchUnload) && !b.transportClickTargetsUnit(mx, my) && b.joinTransportRouteAt(cl, mx, my, modifiers.Shift) {
+			// A click inside a standing route joins the carriers already working
+			// it: picking empty ground in the load box, picking a unit standing in
+			// it, clicking the drop box, or ordering an unload there are all the
+			// same act.
+			issued = true
 		} else {
 			code := hud.LatchToCode(d.latch)
 			if d.latch == input.LatchNormal && d.button == input.MouseButtonLeft {
@@ -321,6 +327,7 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				}
 				return true
 			}
+			b.serviceTransportRouteBox(f, d.latch, d.start, d.end)
 			return true
 		default:
 			actors := b.dragMoveActors(f)

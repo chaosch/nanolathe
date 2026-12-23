@@ -377,6 +377,17 @@ func (q *Queue) hasLeadingAutoOp() bool {
 	return len(q.secondary) > 0 && q.secondary[0].Flags&FlagAutoOp != 0
 }
 
+// HeadIsAuto reports whether the head of the primary queue is an auto/default
+// order -- a guard or standby node a new primary order drops on its way in
+// [05 "Queue insertion"]. A caller that must not interrupt real work reads this
+// to tell "busy" from "only standing there".
+func (q *Queue) HeadIsAuto() bool {
+	if q == nil || len(q.primary) == 0 {
+		return false
+	}
+	return q.primary[0].Flags&FlagAutoOp != 0
+}
+
 // DropLeadingAutoOps is the leading-auto drop of [05 "Queue insertion"]:
 // "issuing any primary order also drops leading auto/default-op nodes wherever
 // they currently live". It is a step inside the producer insertion, which is

@@ -721,6 +721,11 @@ func (s *Session) bindUnitCOBWith(fs vfs.FSOps, models unitModelResolver, u *uni
 				// Attach/drop rewrite the occupancy tables the sweep reads, and
 				// they arrive on the drain workers, so the move service takes
 				// them one at a time.
+				// The drop box is delivery space: a piece standing in it is not
+				// this hull's to lift, whatever the arm reaches.
+				if s.routeDropOwnsCargo(u.Handle, pool.Handle(uint16(cargo))) {
+					return
+				}
 				s.scriptMovMu.Lock()
 				defer s.scriptMovMu.Unlock()
 				s.Movement.ScriptAttachCargo(s.Units, u.Handle, pool.Handle(uint16(cargo)), int(piece), int(mode))

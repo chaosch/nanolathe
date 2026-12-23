@@ -133,6 +133,7 @@ var (
 // one is found, copying them here would be two dead fields.
 type retailOptionsSnapshot struct {
 	builderOptions      settings.BuilderOptions
+	transport           settings.TransportOptions
 	display             settings.Display
 	presentation        settings.Presentation
 	communityHealthBars bool
@@ -615,6 +616,7 @@ func hideRetailBattleOptionsGadgets(window *gui.Window) {
 func (g *gameShell) retailOptionsSnapshot() retailOptionsSnapshot {
 	s := retailOptionsSnapshot{
 		builderOptions:      g.builderOptions,
+		transport:           g.transport,
 		display:             g.display,
 		presentation:        g.presentation,
 		communityHealthBars: client.DamageBars(),
@@ -645,6 +647,7 @@ func (g *gameShell) restoreRetailOptionsSnapshot(s retailOptionsSnapshot) {
 	g.setCommunityHealthBars(s.communityHealthBars)
 	g.setGameplay(s.gameplay)
 	g.setBuilderOptions(s.builderOptions)
+	g.transport = s.transport
 	oldMusicVolume, oldMusicMode, oldCDMode := g.audioPrefs.MusicVol, g.audioPrefs.MusicMode, g.audioPrefs.CDMode
 	g.audioPrefs = s.audio
 	g.audioPrefs.MusicVol, g.audioPrefs.MusicMode, g.audioPrefs.CDMode = oldMusicVolume, oldMusicMode, oldCDMode

@@ -227,9 +227,44 @@ type Session struct {
 	Catalog *content.Catalog
 	World   *world.Terrain
 	Units   *units.World
-	Vis     *visibility.Service
-	Path    *path.Scheduler
-	Econ    *economy.Service
+	// routes is the authoritative transport route table: the load/drop
+	// rectangle pairs a player's carriers shuttle between, with their member
+	// lists and round-robin cursors. Simulation state, so the checksum covers
+	// it and the save writes it [DESIGN_TRANSPORT_ROUTES §1][§10][§11].
+	routes orders.RouteTable
+	// routeViews is the publication scratch for the routes this seat's alliance
+	// may see. Presentation only, never read by a phase.
+	routeViews []frame.TransportRouteView
+	// routeCargo is every reservation the dispatcher holds: one candidate unit
+	// to one route. Simulation state — it decides who walks where — so it is
+	// rebuilt from the world on load rather than saved
+	// [DESIGN_TRANSPORT_ROUTES §10].
+	routeCargo map[pool.Handle]uint32
+	// routeStates is what the dispatcher did with each route this tick, for the
+	// HUD. Rebuilt every tick: presentation only, never saved, never hashed.
+	routeStates map[uint32]uint8
+	// routeHoldAt is when a carrier first took cargo on its current visit to the
+	// load box. A carrier with a partial hold keeps working the box until this
+	// stamp is routeHoldTimeout old, and only then carries what it has to the
+	// drop. Simulation state by tick, so the decision replays identically; the
+	// map is small (one entry per working carrier) and rebuilt from the world on
+	// load.
+	routeHoldAt map[pool.Handle]uint32
+	// routeLogTick is the tick the dispatcher is running on, read by the state
+	// diagnostics line. Presentation only, like routeStates.
+	routeLogTick uint32
+	// transportLeg is the load/unload branch the battle runs under: 0 retail,
+	// 1 fast. Simulation state — the dispatcher reads it every tick — so it is
+	// saved, restored and covered by the checksum
+	// [DESIGN_TRANSPORT_ROUTES §3, §11].
+	transportLeg uint8
+	// transportLegFromSave marks the branch as a save's recorded one, so the
+	// host's current preference cannot overwrite what the battle was saved
+	// under at entry (DESIGN_TRANSPORT_ROUTES §11).
+	transportLegFromSave bool
+	Vis    *visibility.Service
+	Path   *path.Scheduler
+	Econ   *economy.Service
 	// Activity holds are authoritative; report scratch is presentation only.
 	economyUpkeepRestore   []economyUpkeepRestore
 	economyActivityScratch []economy.ActivityContribution

@@ -52,18 +52,21 @@ because the distance is measured from the carrier's origin.
 
 ## 3. The two transfer branches
 
-One session setting selects the branch. It is presentation-visible, saved with
-the battle, and may be switched between jobs but never inside a job:
+One session setting selects the branch: **Retail is the default**, because the
+route layer defers to the hull's own script. The setting is the `Transport` card
+on the Gameplay page and the `NROUTES` / `NTRANSPORT` pair in the retail options
+menu; both write the same `settings.TransportOptions`. It may be switched
+between jobs but never inside a job.
 
 | Branch | Load | Unload |
 |---|---|---|
-| Retail (default) | one piece at a time through `VTOL_Pickup` / `Ground_Pickup` | one piece at a time through `VTOL_Unload` / `Ground_Unload` |
-| Fast | every admitted candidate inside the boarding radius attaches in the same tick | every carried piece detaches in the same tick |
+| Retail (default) | one piece at a time through `VTOL_Pickup` / `Ground_Pickup` | one piece at a time through `VTOL_Unload` / `Ground_Unload`, one landing decision per piece |
+| Fast | every admitted candidate inside the boarding radius attaches in the same tick | every carried piece detaches in the same tick, one landing decision for the whole batch |
 
 Retail is the path the carriers already have. Fast does not bypass placement:
-the drop anchor of every piece is validated exactly once, by the same anchored
-placement check the retail phase-1 uses, and a piece with no legal anchor stays
-aboard and the route reports the blockage.
+the drop anchor of every piece is validated by the same anchored placement check
+the retail phase 1 uses, and a piece with no legal anchor stays aboard and the
+route reports the blockage.
 
 Fast plays the attach/drop animation once per batch as an acknowledgement. A
 batch that is still playing never delays the next batch: the animation is
@@ -89,13 +92,23 @@ nothing else it can take right now, it goes.
 
 ## 5. Unload: disperse
 
-Every piece that leaves a carrier is dispersed, in both branches. Disperse means
-the route issues exactly one `Move_Ground` (or the matching water order) per
-piece, to a free cell inside the drop rectangle:
+Every piece that leaves a carrier is dispersed, in both branches, but the two
+branches decide landing cells on different rhythms:
 
-1. The route builds one candidate cell set for the batch: every cell of the drop
-   rectangle that the anchored placement check accepts for a footprint of this
-   size, ordered by distance from the drop anchor, then by cell index.
+- **Retail**: one piece at a time. The piece is detached, its landing cell is
+  chosen from the drop rectangle at that moment, and the next piece is only
+  considered after this one has landed. A piece with no cell stays aboard and
+  the route reports `No landing cell`.
+- **Fast**: the whole hold comes down as one batch. The candidate cell set is
+  built once for the batch, every piece takes a cell from it, and the set is
+  never refreshed mid-batch. A piece left without a cell stays aboard.
+
+Disperse means the route issues exactly one `Move_Ground` (or the matching
+water order) per piece, to a free cell inside the drop rectangle:
+
+1. The cell set is every cell of the drop rectangle that the anchored placement
+   check accepts for a footprint of this size, ordered by distance from the drop
+   anchor, then by cell index.
 2. Each piece takes the first cell in that order that is still free, and the
    route marks it taken for the rest of the batch.
 3. The move carries a normal arrival radius. The route does not track the piece
@@ -149,27 +162,76 @@ A player order given to a member directly removes it from the route; cargo
 already aboard stays aboard. Automatic combat orders do not: the member is
 skipped until it is idle again.
 
-## 9. Lifecycle, persistence, multiplayer
+## 9. Multiplayer and alliance visibility
 
-Routes are simulation state. The checkpoint and the save carry the route table,
-the member list with allocation sequences, the round-robin cursor and the branch
-setting. In-flight jobs and reservations are not saved: a load rebuilds them
-from the actual cargo, the queues and the ground.
+Creating, deleting a route, moving its rectangles and assigning members are
+commands in the command stream. Every client computes the same dispatch from the
+same tick and the same rules, so the same carrier takes the same piece.
 
-Creating, deleting a route and assigning members are commands in the command
-stream. Every client computes the same dispatch from the same tick and the same
-rules, so the same carrier takes the same piece.
+Routes are **visible to the owner's alliance**: the published frame carries a
+read-only view of every route an ally can see, derived from the route table. The
+view is presentation state: no checksum addresses it and no phase reads it back.
+
+Routes are **not shared for use** in the first version. Only the owner assigns
+members, and only the owner moves or deletes a route; an ally sees the boxes and
+the state of the traffic but cannot put its own carrier on them. Handing a route
+to an ally is a later rule, not a flag to be guessed at now.
 
 Deleting a route stops dispatch only. It does not drop cargo and does not issue
 orders to unrelated units.
 
-## 10. Open decisions
+## 10. Determinism
+
+The four properties below are a hard requirement, not a tuning target.
+
+**Simulation state.** The route table lives in the session, beside the unit
+pool. A client holds a copy only as the published read-only view. Every mutation
+enters through a command bound to a tick, applied before the dispatch pass.
+
+**Order.** Routes are visited by ascending ID, members by ascending slot. No
+`map` iteration decides who is dispatched, no allocation order leaks into a
+comparison, and no tie is broken by a pointer or an address. Ties are broken by
+`AllocSeq` or by cell index.
+
+**Arithmetic.** Positions, extents and distance comparisons are 16.16 fixed
+point and integers. Nearest-candidate and nearest-cell comparisons use squared
+fixed-point distance, never `float64` and never a fused multiply-add: the
+authoritative-arithmetic guard of `internal/architecture` covers this path.
+
+**Time and entropy.** Ticks only. No wall clock, no frame delta, no random draw:
+the scheduler is deterministic by construction, and a probe interval is counted
+in ticks, never in milliseconds.
+
+## 11. Persistence and recordings
+
+A route table is simulation state and `RouteTable.Words` already serialises
+everything the dispatcher reads: the ID counter, each route's ID, owner, both
+rectangles, the member list with allocation sequences and the round-robin
+cursor. The branch setting is saved and restored through the existing
+`transportLeg` field.
+
+`TODO(save)`: the checkpoint writer and the authoritative checksum do not call
+`Words` yet, so a battle restored from a save loses its routes and the boxes
+have to be drawn again. The table is built only from the deterministic command
+stream, so two clients still agree on it and a replay still reaches the same
+assignment; what is missing is persistence, not consistency. Wiring it in needs
+a new checkpoint section and its version bit, which is why it is not part of
+this change.
+
+In-flight jobs and reservations are not saved. A load rebuilds them from the
+actual cargo, the queues and the ground, so a restored battle never resumes on a
+stale deadline.
+
+A recording stores the command stream and the seed, and the branch setting in
+its header. Playback re-runs the dispatch and reaches the same assignment; it
+never replays a recorded result. A restored or replayed battle reads the branch
+from its own save or recording, never from the device's current preference. A
+file written before the field existed reads as Retail, which is the default.
+
+## 12. Open decisions
 
 - `TODO(question)`: whether the Fast branch relaxes the aerial empty-hold gate
   so one aircraft can take its whole `transportcapacity` in a single batch. The
   accounting gate is a property of the retail load executor, not of admission;
   the Fast branch does not call that executor, so the relaxation is a policy
   choice rather than a rule violation. Retail keeps the gate.
-- `TODO(question)`: whether a disperse cell set is computed once per batch or
-  refreshed per piece. Per batch is cheaper and deterministic; per piece reacts
-  to a unit that drives into the rectangle mid-batch.

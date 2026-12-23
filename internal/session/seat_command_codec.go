@@ -254,14 +254,18 @@ func seatCodecKind(sc seatCodec, k SeatCommandKind) string {
 			return "map ink annotations from command schema version 4"
 		}
 		return ""
+	case SeatTransportRoute, SeatTransportOptions:
+		return ""
 	case SeatShootAll:
 		return fmt.Sprintf("a kind with a version-%d payload; this number is reserved for a later schema", sc.version)
 	}
 	return fmt.Sprintf("a kind number listed in command schema version %d", sc.version)
 }
 
-// zoneRectValid reports whether a transport zone rectangle is usable: a
+// zoneRectValid reports whether a transport route rectangle is usable: a
 // positive extent in both directions, inside the world's fixed-point domain.
+// It is the same four words the shared zone used, which is why it keeps the
+// name it had: the geometry check did not change when command 51 did.
 func zoneRectValid(r [4]numeric.Fixed) bool {
 	if r[2] <= 0 || r[3] <= 0 {
 		return false
@@ -381,6 +385,59 @@ func checkSeatWire(sc seatCodec, c *SeatCommand) error {
 	case SeatInkErase:
 		if c.InkErase.ID == 0 {
 			return fail("inkErase.id", "the stroke identity the owner assigned, 1 or more")
+		}
+	case SeatTransportOptions:
+		if c.TransportOptions.Mode != TransportLegRetail && c.TransportOptions.Mode != TransportLegFast {
+			return fail("transportOptions.mode", "0 (retail) or 1 (fast)")
+		}
+	case SeatTransportRoute:
+		p := &c.TransportRoute
+		switch p.Op {
+		case TransportRouteAdd:
+			if p.RouteID != 0 {
+				return fail("transportRoute.id", "zero on a creation: the table assigns the identity")
+			}
+			// The carrier pair is optional on a creation: zero means "no member
+			// yet", both non-zero means "create with this one carrier", and one
+			// without the other names nothing.
+			if (p.Handle == 0) != (p.AllocSeq == 0) {
+				return fail("transportRoute.member", "both handle and allocation serial, or neither")
+			}
+			if p.Owner != 0 {
+				return fail("transportRoute.owner", "zero on a creation: the session stamps the issuer")
+			}
+			if !zoneRectValid(p.Load) || !zoneRectValid(p.Drop) {
+				return fail("transportRoute.rect", "two rectangles with positive extents in world units")
+			}
+		case TransportRouteRemove:
+			if p.RouteID == 0 {
+				return fail("transportRoute.id", "the route identity, 1 or more")
+			}
+			if p.Load != ([4]numeric.Fixed{}) || p.Drop != ([4]numeric.Fixed{}) || p.Handle != 0 || p.AllocSeq != 0 {
+				return fail("transportRoute.rect", "nothing but the identity on a deletion")
+			}
+		case TransportRouteMove:
+			if p.RouteID == 0 {
+				return fail("transportRoute.id", "the route identity, 1 or more")
+			}
+			if !zoneRectValid(p.Load) || !zoneRectValid(p.Drop) {
+				return fail("transportRoute.rect", "two rectangles with positive extents in world units")
+			}
+			if p.Handle != 0 || p.AllocSeq != 0 {
+				return fail("transportRoute.handle", "zero on a rectangle move")
+			}
+		case TransportRouteAssign, TransportRouteUnassign:
+			if p.RouteID == 0 {
+				return fail("transportRoute.id", "the route identity, 1 or more")
+			}
+			if p.Handle == 0 || p.AllocSeq == 0 {
+				return fail("transportRoute.handle", "a unit handle and the allocation sequence it was created with")
+			}
+			if p.Load != ([4]numeric.Fixed{}) || p.Drop != ([4]numeric.Fixed{}) {
+				return fail("transportRoute.rect", "zero rectangles on a membership change")
+			}
+		default:
+			return fail("transportRoute.op", "an operation 0 add, 1 remove, 2 move, 3 assign or 4 unassign")
 		}
 	case SeatCancelProduction:
 		return checkWireRef(sc, "cancelProduction.unit", c.CancelProduction.Unit, false)
@@ -689,6 +746,21 @@ func writeSeatCommand(w *netproto.Writer, context CommandContext, c *SeatCommand
 		for _, p := range c.Ink.Points {
 			writeWirePoint(w, p)
 		}
+	case SeatTransportOptions:
+		w.U8(c.TransportOptions.Mode)
+	case SeatTransportRoute:
+		p := &c.TransportRoute
+		w.U8(p.Op)
+		w.U8(p.Owner)
+		w.U32(p.RouteID)
+		for _, v := range p.Load {
+			w.S32(int32(v))
+		}
+		for _, v := range p.Drop {
+			w.S32(int32(v))
+		}
+		w.U16(p.Handle)
+		w.U64(p.AllocSeq)
 	case SeatInkText:
 		writeWirePoint(w, c.InkText.Point)
 		w.Text(c.InkText.Text)
@@ -894,6 +966,21 @@ func readSeatCommand(r *netproto.Reader, sc seatCodec) SeatCommand {
 				p.Points[i] = readWirePoint(r)
 			}
 		}
+	case SeatTransportOptions:
+		c.TransportOptions.Mode = r.U8()
+	case SeatTransportRoute:
+		p := &c.TransportRoute
+		p.Op = r.U8()
+		p.Owner = r.U8()
+		p.RouteID = r.U32()
+		for i := range p.Load {
+			p.Load[i] = numeric.Fixed(r.S32())
+		}
+		for i := range p.Drop {
+			p.Drop[i] = numeric.Fixed(r.S32())
+		}
+		p.Handle = r.U16()
+		p.AllocSeq = r.U64()
 	case SeatInkText:
 		c.InkText.Point = readWirePoint(r)
 		c.InkText.Text = r.Text(seatMaxInkTextBytes)

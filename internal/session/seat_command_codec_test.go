@@ -105,6 +105,23 @@ func seatWireLayouts() []seatWireCase {
 		cat(4, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0))
 	both("tracked move", SeatCommand{Kind: SeatOrder, Order: OrderPayload{Actors: []pool.UnitRef{ref(1, 1)}, Code: 2, Queued: true, TrackQueuedMove: true}},
 		cat(4, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0))
+	both("transport route create", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteAdd, Load: [4]numeric.Fixed{0, 0, 64, 64}, Drop: [4]numeric.Fixed{128, 0, 64, 64}}},
+		cat(51, 0, 0, 0, 0, 0, 0x80, 0x01, 0x80, 0x01, 0x80, 0x02, 0, 0x80, 0x01, 0x80, 0x01, 0, 0))
+	both("transport route remove", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteRemove, RouteID: 2}},
+		cat(51, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+	both("transport route move", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteMove, RouteID: 3, Load: [4]numeric.Fixed{0, 0, 64, 64}, Drop: [4]numeric.Fixed{128, 0, 64, 64}}},
+		cat(51, 2, 0, 3, 0, 0, 0x80, 0x01, 0x80, 0x01, 0x80, 0x02, 0, 0x80, 0x01, 0x80, 0x01, 0, 0))
+	both("transport route assign", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteAssign, RouteID: 3, Handle: 9, AllocSeq: 5}},
+		cat(51, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 9, 5))
+	both("transport route unassign", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteUnassign, RouteID: 3, Handle: 9, AllocSeq: 5}},
+		cat(51, 4, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 9, 5))
+	both("transport options retail", SeatCommand{Kind: SeatTransportOptions}, cat(52, 0))
+	both("transport options fast", SeatCommand{Kind: SeatTransportOptions, TransportOptions: TransportOptionsPayload{Mode: TransportLegFast}}, cat(52, 1))
 	both("stop", SeatCommand{Kind: SeatStop, Stop: StopPayload{Actors: []pool.UnitRef{ref(1, 1)}}}, cat(5, 1, 1, 1))
 	both("empty stop", SeatCommand{Kind: SeatStop}, cat(5, 0))
 	both("activation", SeatCommand{Kind: SeatActivation, Activation: ActivationPayload{Unit: ref(3, 300), Activate: true}}, cat(6, 3, 0xac, 0x02, 1, 0))

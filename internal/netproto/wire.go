@@ -26,10 +26,10 @@ import (
 // seat reports it as its Identity's Protocol. Version 2 adds the sharing and
 // alliance payloads; every version-1 payload keeps its bytes and meaning
 // under it. Version 3 adds temporary economy activity controls. Version 4
-// adds the allied map ink annotation and its eraser. Version 5 adds the shared
-// transport zones: the load/drop rectangle pairs a seat publishes for its allies
-// and deletes with a long right-press. All versions are written in this
-// package's version-1 primitives.
+// adds the allied map ink annotation and its eraser. Version 5 adds the
+// transport route command: the load/drop rectangle pairs a seat's carriers
+// shuttle between, created, moved, deleted and staffed from one command. All
+// versions are written in this package's version-1 primitives.
 const CommandSchemaVersion uint16 = 5
 
 // Protocol limits of the version-1 primitives (§7.4.1), unchanged by command

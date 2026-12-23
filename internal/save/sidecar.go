@@ -226,6 +226,13 @@ type Sidecar struct {
 	// not know it loads the battle with sight kept separate, which is a
 	// presentation of the same simulation rather than a misread bank.
 	AlliedSight bool `json:"alliedSight,omitempty"`
+	// TransportLeg names the load/unload branch the battle ran under
+	// (docs/DESIGN_TRANSPORT_ROUTES.md §3): "fast" when the fast leg was on,
+	// absent when it ran the retail leg, which is the default. Like
+	// AlliedSight it leaves the file schema alone: a build that does not know
+	// it loads the retail leg, which is what a save from before the fast leg
+	// existed was doing anyway.
+	TransportLeg string `json:"transportLeg,omitempty"`
 	// GeneratedMap is the recipe of the generated map the battle was played
 	// on (docs/DESIGN_MAP_GENERATOR.md §10), raw like AI: the command owns
 	// its shape. Its presence makes the file schema 5.
