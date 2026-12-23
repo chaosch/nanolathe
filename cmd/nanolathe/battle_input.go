@@ -412,6 +412,31 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		b.battleState().Input.PlaceCaptured = true
 		return
 	}
+	// The command drag declined this press, so the armed Load/Unload is still
+	// the retail single-target order. Without this the two-box latch fell
+	// straight through to plain selection: a hand Load click selected the piece
+	// standing under the pointer instead of lifting it, and a hand Unload click
+	// selected the carrier instead of dropping its cargo.
+	if mouse.Pressed(input.MouseButtonLeft) && twoBoxLatch && !b.battleState().Input.DragActive {
+		code := hud.LatchToCode(pressLatch)
+		if code != 0 {
+			issued := false
+			if !b.transportClickTargetsUnit(mx, my) && b.joinTransportRouteAt(cl, mx, my, pointerModifiers.Shift) {
+				issued = true
+			} else {
+				issued = b.orderSelected(code, mx, my, pointerModifiers.Shift)
+			}
+			if issued {
+				if pointerModifiers.Shift {
+					b.battleState().Input.ShiftLatchSticky = true
+				} else {
+					b.resetOrderLatch()
+				}
+			}
+			b.battleState().Input.PlaceCaptured = true
+			return
+		}
+	}
 	leftHeld := mouse.Held(input.MouseButtonLeft)
 	additive := pointerModifiers.Shift
 	if mouse.Pressed(input.MouseButtonLeft) && !b.battleState().Input.DragActive {

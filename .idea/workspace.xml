@@ -4,7 +4,11 @@
     <option name="autoReloadType" value="ALL" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="1e011d69-b1d2-4d6f-b2e6-7bf883c8f715" name="更改" comment="transport orders" />
+    <list default="true" id="1e011d69-b1d2-4d6f-b2e6-7bf883c8f715" name="更改" comment="transport orders">
+      <change beforePath="$PROJECT_DIR$/.idea/shelf/_2026_12_16_18_19____.xml" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/shelf/在进行更新之前于_2026_12_16_18_19_取消提交了更改_[更改]/shelved.patch" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+    </list>
     <list id="95a7d776-43f9-40d3-95b8-691064cbe8ed" name="-transport-full" comment="transport: put cargo on its site, link directly, and let the&#10; player choose&#10;MIME-Version: 1.0&#10;Content-Type: text/plain; charset=UTF-8&#10;Content-Transfer-Encoding: 8bit&#10;&#10;Three faults, one route.&#10;&#10;The release never wrote a position. `[04 R-AIR-01 §10]` item 2 keeps a&#10;released cargo at its hang point on purpose -- correct for an aircraft setting&#10;cargo down where it already hovers, wrong for a hull, whose hang point is the&#10;deck and whose deck is wherever the ship is. A ship offshore therefore released&#10;every piece onto its own cell: the first looked placed because its own mover&#10;walked it, and the rest stacked on the same water cell and never moved again.&#10;TryUnload now commits the validated site through PlaceUnit, which also stamps&#10;the footprint -- the drop mark list reads each unit's committed X/Z to decide&#10;which cells are taken, so a piece that is only re-linked and never placed&#10;leaves its site looking free and the next piece lands on top of it.&#10;&#10;The placement validator cannot decide whether a piece belongs on water. A land&#10;profile's compiled water pair is the movement-class template's 10000 / -10000,&#10;which switches both depth gates off, so every cell passes them and the real&#10;work is slope and occupancy. The loop now asks the piece's own class: floaters&#10;and anything with a minimum water depth go on water, amphibious and flying&#10;classes go anywhere, everything else goes on dry ground. A drop box drawn over&#10;water with no dry mark in it therefore leaves the freight aboard instead of&#10;putting tanks on open sea.&#10;&#10;Loading went through the retail executor, so a piece came aboard the way the&#10;hull's TransportPickup script swings its arm over. That animation is the&#10;slowest part of a load leg and buys a route nothing. The loop now links the&#10;cargo itself and keeps the retail dispatch only as a fallback.&#10;&#10;Which of the two a player wants is a preference, not a rule: the interface&#10;page's &quot;Fast transport&quot; switch selects the direct leg (default) or the retail&#10;one. A carrier whose script declares no pickup/drop callback has no retail leg&#10;to run -- the MOD transports that drive loading and unloading from their own&#10;three-way state -- so it is linked directly whatever the switch says.&#10;&#10;That choice is a simulation input, not a device setting, so a battle carries&#10;it: the save sidecar records it and a reload restores it, and a recording&#10;stores it in an optional header field that playback reads. Without that, a&#10;restored or replayed battle would link cargo one way and the ticks it stored&#10;were made the other, and the checksums would part. A file written before the&#10;field existed means the direct link, which is what those battles ran.&#10;&#10;A loaded route could also stall for good. The unload arm waited on its own&#10;drop record and refreshed the wait clock every pass, so a record that never&#10;completes -- which is what the retail executor does when its script cannot&#10;reach the box, re-arming itself instead of finishing -- was waited on for the&#10;rest of the match: a carrier standing still with freight aboard and the route&#10;dead. The wait now measures from the tick the record was armed, gives the&#10;script five seconds, then cuts the record loose and releases the piece from&#10;the loop.&#10;&#10;A retail leg that cannot reach the box no longer holds the freight at all: a&#10;refused pickup links the reserved piece directly instead of stepping past it,&#10;a drop script gets a twelve-tick window to play its swing and is then answered&#10;by the loop, and the release search falls back from the eight-cell lattice to&#10;three, two and finally single cells inside the player's box -- never outside&#10;it -- so a small box, or one the route has already carpeted, still has&#10;somewhere to put a piece.&#10;&#10;A hand-issued order now takes a carrier off its route. The loop's record sits&#10;at the head and re-installs a goal every pass, so a move pushed behind it never&#10;ran and the hull drove back to its load box. The transport gestures never reach&#10;that arm, so drawing a route cannot cancel one.&#10;&#10;The route layer has a switch of its own, and the two transport rows moved from&#10;the HUD page to the orders page under their own caption: guarding and&#10;patrolling are a builder's working habits, carrying freight is not. &quot;Transport&#10;routes&quot; is the parent -- the route layer is this build's addition, so stock&#10;hand-issued transport is still available with it off -- and &quot;Fast load/unload&quot;&#10;is its sub-choice, greyed out while routes are off. The route switch is&#10;command-side and acts at once; the load/unload choice stays a simulation input&#10;and is read at battle entry, which is why only the latter rides saves and&#10;recordings.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
     </list>
@@ -18,18 +22,15 @@
     </list>
     <list id="d8a05160-5bb9-4f6d-8566-0f79988aa94f" name="nanolathe-transport-berth-spread.patch" comment="transport: spread the berths and stop losing the drop box&#10; after one piece">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/transport_loop.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/transport_loop.go" afterDir="false" />
     </list>
     <list id="87bc83bd-fc06-4098-8db6-2e05c4fb17c3" name="nanolathe-transport-cargo-backlink.patch" comment="transport: restore a lost cargo back-link before releasing,&#10; and log a refusal">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/composition.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/composition.go" afterDir="false" />
     </list>
     <list id="a7b5a9b6-0744-48c0-9f68-20148f2546d2" name="nanolathe-transport-cursor-panic-fix" comment="orders: keep the load cursor inside the candidate list&#10;&#10;With an empty load box the cursor was zero, the &quot;past the end of the&#10;list&quot; test rewound it to zero, and the very next line read cands[0] off&#10;an empty slice. An empty box is the normal state of a route between&#10;runs, so this crashed in play.&#10;&#10;An empty list now parks the cursor at &quot;all tried&quot; and no target is read.&#10;A non-empty list rewinds a cursor that is parked at &quot;all tried&quot; or that&#10;points past the end, because the list is rebuilt from the ground every&#10;pass and an index into an older one says nothing about this pass.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
     </list>
     <list id="711a67dc-f5aa-4d08-91bc-75a3c62e4fa5" name="nanolathe-transport-fast-transfer" comment="transport: fast load and unload sweep the whole hold, berths&#10; spread by route slot">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/transport_loop.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/transport_loop.go" afterDir="false" />
     </list>
     <list id="41bcf6ef-a00f-4898-9b28-eb045d86b715" name="nanolathe-transport-gather-head.patch" comment="transport: gather pushes to the head of the queue, not the&#10; tail">
       <changelist_data name="assistant" email="a@b" automatic="false" />
@@ -39,11 +40,9 @@
     </list>
     <list id="a5a4a888-79f3-462e-9866-eb91501baa0a" name="nanolathe-transport-idle-gather-atlas.patch" comment="transport: gather only idle pieces, size the hold from the&#10; data, two Atlases&#10;&#10;The gather step pushed a head order at every refresh, which meant a piece&#10;already walking to the hull was re-queued twenty ticks later and a piece&#10;guarding or building lost its job to the transport. The queue head is now the&#10;test: anything with an order is left alone, and a piece already inside reach&#10;of the hull is not gathered at all.&#10;&#10;The hold no longer stops at a hard eight. `TransportCapacity` is the hull's own&#10;number and `TransportSize` is what each piece spends against it, so the limit&#10;is read from the data whenever it is believable; only the byte-wrapped `-1`&#10;sentinel falls back to the plain cap.&#10;&#10;The preview route also gets two Atlas transports. Aircraft work the same two&#10;boxes and do not need the canal to be wide enough for them.">
       <changelist_data name="chaosch" email="chaosch@users.noreply.github.com" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/transport_loop.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/transport_loop.go" afterDir="false" />
     </list>
     <list id="39064876-9a32-4e9f-a27d-57055bd6000d" name="nanolathe-transport-loose-release.patch" comment="transport: a direct release refuses only open water">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/movement/cargo.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/movement/cargo.go" afterDir="false" />
     </list>
     <list id="c3169827-6029-4a3f-8031-6fb6efcbedcc" name="nanolathe-transport-more-cargo.patch" comment="preview: fifty units and four second-tier tanks in the west&#10; box, overflow ringed around it">
       <changelist_data name="assistant" email="a@b" automatic="false" />
@@ -53,17 +52,12 @@
     </list>
     <list id="6c1aa976-3d58-4081-abbe-1fefac12c6b0" name="nanolathe-transport-route-scene" comment="nlscreen: run the transport card's route on the map's own&#10; canal&#10;&#10;The card's preview borrowed the naval scene, so the panel showed a sea&#10;battle. A scene of its own now measures the map for its widest run of&#10;water, puts the load box on one bank and the drop box on the other, and&#10;sets two hulls working between them. The boxes are registered on the&#10;session and the loop is pushed on each hull directly, so the area and the&#10;traffic are there from the first frame instead of waiting on a command&#10;the staging path never drains.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_scenes.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_scenes.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/transport_zone.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/transport_zone.go" afterDir="false" />
     </list>
     <list id="ef6df4a2-c8ea-4b51-8701-38be85f3aef1" name="nanolathe-transport-scene-camera" comment="nlscreen: centre the transport scene on its water before&#10; anything else&#10;&#10;The panel showed empty ground: when no hull could be placed the staging&#10;returned before it set the camera, so the frame stayed on the centre the&#10;film layer picked for the map instead of the canal. The camera is set as&#10;soon as the water is measured now, a failed hull no longer unmakes the&#10;shot, and the framing is pulled back so both banks are in view.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
     </list>
     <list id="6d115321-91a8-4c97-8955-0c2757569646" name="nanolathe-transport-scene-startbox" comment="nlscreen: stage the route where the start box is and frame it&#10; by its span&#10;&#10;The panel landed on open water with neither box nor hull in shot: the run&#10;it picked could be far wider than the panel, so both banks fell outside&#10;the frame. The scene now starts from the map select screen's start box&#10;(48% across, 33% down) and walks rows outwards from it, keeps a bounded&#10;crossing as the fallback, and solves the zoom from the width the two boxes&#10;span, capped so the hero text keeps its side. One stderr line records the&#10;playable size, the run, the hull and the zoom, so a wrong picture explains&#10;itself from a single run.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_preview.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_preview.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_scenes.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_scenes.go" afterDir="false" />
     </list>
     <list id="24e19e1c-4245-4426-bdc5-55a04d59633c" name="nanolathe-transport-scriptless-link" comment="orders: link cargo when the pickup script never attaches&#10;&#10;A MOD transport that drives load and unload from its own engine state&#10;leaves `TransportPickup` and `TransportDrop` empty. The retail executors&#10;fire those callbacks and then wait for the linkage, so they re-arm without&#10;ever seeing an attachment: Ground_Pickup runs out its attempts, the leg&#10;walks one entry down the candidate list per pass, and a box that is full&#10;of freight reports &quot;nothing to load&quot; for ever.&#10;&#10;The loop now makes the linkage itself once the executor has given up. It&#10;reaches the engine commit through orders.TransportCommit, an interface the&#10;session binds over the same ScriptAttachCargo and TryUnload the COB attach&#10;and detach opcodes use -- the order layer cannot import the movement&#10;package, and the checkpoint callback inventory is the order layer's schema,&#10;so this is an interface field rather than another callback.&#10;&#10;The fallback sits where the executor's failure is already known: the&#10;pickup budget expiring with the cargo list untouched, and the drop record&#10;being gone while cargo is still aboard. Both try the engine commit once&#10;before stepping the list down, so a site the terrain validator refuses&#10;still falls through to the next mark instead of looping on it.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
@@ -73,11 +67,9 @@
     </list>
     <list id="4aef0e91-f962-4eba-a0cc-a7d8ed81da0a" name="nanolathe-transport-unload-commit.patch" comment="transport: ask the commit where a piece may stand, and never&#10; share a load lane">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/binding.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/binding.go" afterDir="false" />
     </list>
     <list id="aaff424e-4fec-4643-b601-3109d4cde4e5" name="nanolathe-transport-unload-lattice.patch" comment="transport: unload on the dense lattice and recognise a hull&#10; by the loop in its queue">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/transport_loop.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/transport_loop.go" afterDir="false" />
     </list>
     <list id="de328ce6-798c-4d27-950e-65b1e94b3116" name="nanolathe-transport-unload-tophandler.patch" comment="transport: unload from the top of the handler, so no phase&#10; can park a full hold">
       <changelist_data name="assistant" email="a@b" automatic="false" />
@@ -87,8 +79,6 @@
     </list>
     <list id="b0d53363-4229-4a34-9d30-73d0609d0242" name="nlscreen: give the transport card its own Gameplay page " comment="nlscreen: give the transport card its own Gameplay page&#10;&#10;The Controls page is a keyboard table, not a card deck, so the Transport&#10;card there had nowhere to show. The card moves to a new top-level Gameplay&#10;page, which is where this build's own switches belong and where later ones&#10;will follow it. The per-page card focus was a five-slot array and is now&#10;sized past the page list, so a sixth page cannot index past its end.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/i18n/locales/chinese.json" beforeDir="false" afterPath="$PROJECT_DIR$/internal/i18n/locales/chinese.json" afterDir="false" />
     </list>
     <list id="638b899a-0132-4819-acab-35eb47ee8d4a" name="orders: link cargo when the pickup script never attaches " comment="orders: link cargo when the pickup script never attaches&#10;&#10;A MOD transport that drives load and unload from its own engine state&#10;leaves `TransportPickup` and `TransportDrop` empty. The retail executors&#10;fire those callbacks and then wait for the linkage, so they re-arm without&#10;ever seeing an attachment: Ground_Pickup runs out its attempts, the leg&#10;walks one entry down the candidate list per pass, and a box that is full&#10;of freight reports &quot;nothing to load&quot; for ever.&#10;&#10;The loop now makes the linkage itself once the executor has given up. It&#10;reaches the engine commit through orders.TransportCommit, an interface the&#10;session binds over the same ScriptAttachCargo and TryUnload the COB attach&#10;and detach opcodes use -- the order layer cannot import the movement&#10;package, and the checkpoint callback inventory is the order layer's schema,&#10;so this is an interface field rather than another callback.&#10;&#10;The fallback sits where the executor's failure is already known: the&#10;pickup budget expiring with the cargo list untouched, and the drop record&#10;being gone while cargo is still aboard. Both try the engine commit once&#10;before stepping the list down, so a site the terrain validator refuses&#10;still falls through to the next mark instead of looping on it.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
@@ -108,51 +98,21 @@
     </list>
     <list id="eafaa87c-8c93-4a29-ab3c-8023d1bfc114" name="transport-sailout" comment="transport: sail the hull to its load box and back&#10;&#10;The load leg only ever moved the cargo. A hull that finished a delivery&#10;stayed where it dropped, and a box on the bank never came to the ship, so&#10;a route with no piece standing within six cells read as a transport that&#10;had stopped working. The load leg now installs the carrier's own point&#10;goal at the box's near edge, re-used until that edge moves, and the same&#10;goal carries the hull back across the water after a settle. A carrier the&#10;content does not mark canload now says so instead of dropping the order.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change afterPath="$PROJECT_DIR$/internal/orders/transport_loop_sailout_test.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/transport_loop.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/transport_loop.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/work.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/work.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/commands.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/commands.go" afterDir="false" />
     </list>
     <list id="d2a4bc3f-7276-4152-ae18-a0f6d0354b4b" name="transport-scene-models" comment="nlscreen: prepare the models the transport stage names&#10;&#10;The preview prepares model textures per named unit, and the stage created&#10;the hull and its cargo without naming them, so the session held eight&#10;units the picture never showed. Naming them at creation puts them in the&#10;prepared set, and the staging line now reports how many it covers.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
     </list>
+    <list id="553c469e-9177-4fee-86a7-f697f7bca4fd" name="transport: a hand Load/Unload click always reaches the order " comment="transport: a hand Load/Unload click always reaches the order&#10;&#10;An armed Load/Unload press that the command drag declined fell through to plain&#10;selection, so a hand Load click selected the piece instead of lifting it and a&#10;hand Unload click selected the carrier instead of dropping its cargo. The&#10;declined press now runs the same three-way dispatch as an accepted one: a piece&#10;under the pointer is the single-target order, bare ground inside a standing&#10;route joins it, and everything else is the ordinary order.&#10;&#10;A press that stays inside its own cell is that single target as well, even when&#10;the hand shakes past the drag threshold: only a box that leaves the press cell&#10;belongs to the route gesture.&#10;&#10;The gesture's stderr trace is gone.">
+      <changelist_data name="chaosch" email="chaosch@gmail.com" automatic="false" />
+      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/battle_command_drag.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/battle_command_drag.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/battle_input.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/battle_input.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/battle_transport_route.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/battle_transport_route.go" afterDir="false" />
+    </list>
+    <list id="ef59ee89-91ed-4357-9b1d-385ec254046f" name="transport: gate the hold on volume, not on carried count " comment="transport: gate the hold on volume, not on carried count&#10;&#10;A transport hold is a volume. Each piece occupies its footprint area times&#10;its model height, and the capacity word is a fixed multiple of that volume,&#10;so a stock Arm transport ship (capacity 20) takes seven cormist and five&#10;corgol while a stock Valkyrie (capacity 1) still lifts its single piece.&#10;&#10;The first piece is never weighed: retail lifts one piece into a carrier&#10;whose capacity word is smaller than the piece, and into the stock Atlas,&#10;which carries no capacity word at all.&#10;&#10;Gate 3 of admission, the dispatcher's own hold test and the route berth&#10;test all read the same two helpers (content.TransportCost and&#10;content.TransportHold), so a dispatcher that asks cannot admit something&#10;the load executor then refuses.">
+      <changelist_data name="nanolathe" email="dev@nanolathe.local" automatic="false" />
+    </list>
     <list id="e0b74780-e195-41d8-8dcc-1d44018b8adb" name="transport: link and release the cargo from the route itself " comment="transport: link and release the cargo from the route itself&#10;&#10;A transport route used to run every leg by dispatching the retail&#10;Ground_Pickup / Ground_Drop at the head and letting the hull's own script&#10;do the linkage. That is the retail look, and it cannot be the only way: a&#10;hull whose script carries no pickup or drop callback never links anything,&#10;a box drawn on the shore sits outside the arm's reach so the piece is&#10;refused for ever, and each leg costs the script's whole performance before&#10;the loop may admit it failed. On screen it was ships parked at a box that&#10;never loaded or never unloaded.&#10;&#10;The loop now links and releases the cargo itself in the pass that decides&#10;to do it: a piece at the hull goes aboard, one out of reach is drawn in&#10;with one short move, the hull drives at the drop box and each piece is&#10;placed on its own free cell inside it. The retail legs stay, chosen from&#10;the new Transport page: Transport routes is the parent switch and Fast&#10;load/unload selects the loop's own handling or the hull's own arms.">
       <changelist_data name="assistant" email="a@b" automatic="false" />
-      <change afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_transport_card_test.go" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/internal/orders/transport_loop_direct_test.go" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/internal/replay/transport_mode.go" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/internal/replay/transport_mode_test.go" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/internal/settings/transport_options.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/battle_command_drag.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/battle_command_drag.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/battle_composition.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/battle_composition.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/battle_transport_zone.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/battle_transport_zone.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/builder_options.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/builder_options.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/community_hud_options.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/community_hud_options.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/frontend.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/frontend.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/loading.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/loading.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_availability.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_availability.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_pages.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_pages.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_presets.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_presets.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_regressions_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_regressions_test.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_source.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/nlscreen_source.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/retail_menu_options.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/retail_menu_options.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/cmd/nanolathe/settings.go" beforeDir="false" afterPath="$PROJECT_DIR$/cmd/nanolathe/settings.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/headless/runner.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/headless/runner.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/i18n/locales/chinese.json" beforeDir="false" afterPath="$PROJECT_DIR$/internal/i18n/locales/chinese.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/movement/cargo.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/movement/cargo.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/binding.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/binding.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/binding_callbacks.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/binding_callbacks.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/orders/transport_loop.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/orders/transport_loop.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/replay/compose.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/replay/compose.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/replay/record.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/replay/record.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/save/sidecar.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/save/sidecar.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/commands.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/commands.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/composition.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/composition.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/retail_stage.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/retail_stage.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/session.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/session.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/session/skirmish.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/session/skirmish.go" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/internal/settings/settings.go" beforeDir="false" afterPath="$PROJECT_DIR$/internal/settings/settings.go" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -217,88 +177,6 @@
   <component name="HighlightingSettingsPerFile">
     <setting file="file://$USER_HOME$/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.1.windows-amd64/src/builtin/builtin.go" root0="SKIP_INSPECTION" />
   </component>
-  <component name="LineStatusTrackerManager">
-    <file path="$PROJECT_DIR$/internal/orders/binding.go">
-      <ranges>
-        <range start1="177" end1="177" start2="177" end2="186" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="282" end1="282" start2="291" end2="307" changelist="4aef0e91-f962-4eba-a0cc-a7d8ed81da0a" />
-        <range start1="297" end1="297" start2="322" end2="345" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/internal/session/composition.go">
-      <ranges>
-        <range start1="5" end1="5" start2="5" end2="6" changelist="87bc83bd-fc06-4098-8db6-2e05c4fb17c3" />
-        <range start1="1022" end1="1022" start2="1023" end2="1032" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="3248" end1="3248" start2="3258" end2="3347" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/cmd/nanolathe/nlscreen_scenes.go">
-      <ranges>
-        <range start1="6" end1="6" start2="6" end2="7" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="76" end1="76" start2="77" end2="93" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="246" end1="246" start2="263" end2="266" changelist="6d115321-91a8-4c97-8955-0c2757569646" />
-        <range start1="599" end1="599" start2="619" end2="904" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/internal/session/commands.go">
-      <ranges>
-        <range start1="1858" end1="1858" start2="1858" end2="1865" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1916" end1="1916" start2="1923" end2="1927" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1966" end1="1967" start2="1977" end2="1985" changelist="eafaa87c-8c93-4a29-ab3c-8023d1bfc114" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/internal/orders/transport_loop.go">
-      <ranges>
-        <range start1="328" end1="328" start2="328" end2="346" changelist="a5a4a888-79f3-462e-9866-eb91501baa0a" />
-        <range start1="422" end1="423" start2="440" end2="444" changelist="711a67dc-f5aa-4d08-91bc-75a3c62e4fa5" />
-        <range start1="1173" end1="1173" start2="1194" end2="1213" changelist="711a67dc-f5aa-4d08-91bc-75a3c62e4fa5" />
-        <range start1="1226" end1="1226" start2="1266" end2="1283" changelist="d8a05160-5bb9-4f6d-8566-0f79988aa94f" />
-        <range start1="1230" end1="1231" start2="1287" end2="1288" changelist="d8a05160-5bb9-4f6d-8566-0f79988aa94f" />
-        <range start1="1277" end1="1285" start2="1334" end2="1342" changelist="d8a05160-5bb9-4f6d-8566-0f79988aa94f" />
-        <range start1="1293" end1="1294" start2="1350" end2="1358" changelist="aaff424e-4fec-4643-b601-3109d4cde4e5" />
-        <range start1="1354" end1="1354" start2="1418" end2="1447" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1393" end1="1393" start2="1486" end2="2202" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1418" end1="1418" start2="2227" end2="2232" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1427" end1="1431" start2="2241" end2="2245" changelist="eafaa87c-8c93-4a29-ab3c-8023d1bfc114" />
-        <range start1="1570" end1="1576" start2="2384" end2="2384" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/cmd/nanolathe/nlscreen.go">
-      <ranges>
-        <range start1="39" end1="39" start2="39" end2="44" changelist="b0d53363-4229-4a34-9d30-73d0609d0242" />
-        <range start1="58" end1="60" start2="63" end2="68" changelist="b0d53363-4229-4a34-9d30-73d0609d0242" />
-        <range start1="181" end1="182" start2="189" end2="190" changelist="b0d53363-4229-4a34-9d30-73d0609d0242" />
-        <range start1="377" end1="377" start2="385" end2="386" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="614" end1="614" start2="623" end2="629" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1501" end1="1501" start2="1516" end2="1523" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1503" end1="1504" start2="1525" end2="1526" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1538" end1="1539" start2="1560" end2="1561" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="1746" end1="1747" start2="1768" end2="1769" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="1799" end1="1800" start2="1821" end2="1822" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="1892" end1="1893" start2="1914" end2="1915" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="1914" end1="1916" start2="1936" end2="1938" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="2146" end1="2147" start2="2168" end2="2170" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="2271" end1="2272" start2="2294" end2="2295" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="2280" end1="2281" start2="2303" end2="2304" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="2300" end1="2301" start2="2323" end2="2324" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="2325" end1="2326" start2="2348" end2="2349" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-        <range start1="2334" end1="2334" start2="2357" end2="2362" changelist="6c1aa976-3d58-4081-abbe-1fefac12c6b0" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/internal/movement/cargo.go">
-      <ranges>
-        <range start1="630" end1="630" start2="630" end2="640" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="631" end1="631" start2="641" end2="642" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-        <range start1="634" end1="634" start2="645" end2="737" changelist="39064876-9a32-4e9f-a27d-57055bd6000d" />
-      </ranges>
-    </file>
-    <file path="$PROJECT_DIR$/internal/i18n/locales/chinese.json">
-      <ranges>
-        <range start1="624" end1="625" start2="624" end2="625" changelist="b0d53363-4229-4a34-9d30-73d0609d0242" />
-        <range start1="689" end1="689" start2="689" end2="698" changelist="e0b74780-e195-41d8-8dcc-1d44018b8adb" />
-      </ranges>
-    </file>
-  </component>
   <component name="NamedScopeManager">
     <scope name="未命名" pattern="file[nanolathe]:*&amp;&amp;!ext:*&amp;&amp;!file[nanolathe]:*/" />
   </component>
@@ -355,7 +233,7 @@
     &quot;RunOnceActivity.go.migrated.go.modules.settings&quot;: &quot;true&quot;,
     &quot;RunOnceActivity.go.modules.go.list.on.any.changes.was.set&quot;: &quot;true&quot;,
     &quot;configurable..is.expanded&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;正在变基 main&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
     &quot;go.import.settings.migrated&quot;: &quot;true&quot;,
     &quot;go.sdk.automatically.set&quot;: &quot;true&quot;,
     &quot;last_opened_file_path&quot;: &quot;E:/IdeaProjects/nanolathe/internal/i18n/locales&quot;,
@@ -676,8 +554,7 @@
   <component name="VcsManagerConfiguration">
     <option name="CHECK_CODE_SMELLS_BEFORE_PROJECT_COMMIT" value="false" />
     <option name="CHECK_NEW_TODO" value="false" />
-    <MESSAGE value="transport: put cargo on its site, link directly, and let the&#10; player choose&#10;MIME-Version: 1.0&#10;Content-Type: text/plain; charset=UTF-8&#10;Content-Transfer-Encoding: 8bit&#10;&#10;Three faults, one route.&#10;&#10;The release never wrote a position. `[04 R-AIR-01 §10]` item 2 keeps a&#10;released cargo at its hang point on purpose -- correct for an aircraft setting&#10;cargo down where it already hovers, wrong for a hull, whose hang point is the&#10;deck and whose deck is wherever the ship is. A ship offshore therefore released&#10;every piece onto its own cell: the first looked placed because its own mover&#10;walked it, and the rest stacked on the same water cell and never moved again.&#10;TryUnload now commits the validated site through PlaceUnit, which also stamps&#10;the footprint -- the drop mark list reads each unit's committed X/Z to decide&#10;which cells are taken, so a piece that is only re-linked and never placed&#10;leaves its site looking free and the next piece lands on top of it.&#10;&#10;The placement validator cannot decide whether a piece belongs on water. A land&#10;profile's compiled water pair is the movement-class template's 10000 / -10000,&#10;which switches both depth gates off, so every cell passes them and the real&#10;work is slope and occupancy. The loop now asks the piece's own class: floaters&#10;and anything with a minimum water depth go on water, amphibious and flying&#10;classes go anywhere, everything else goes on dry ground. A drop box drawn over&#10;water with no dry mark in it therefore leaves the freight aboard instead of&#10;putting tanks on open sea.&#10;&#10;Loading went through the retail executor, so a piece came aboard the way the&#10;hull's TransportPickup script swings its arm over. That animation is the&#10;slowest part of a load leg and buys a route nothing. The loop now links the&#10;cargo itself and keeps the retail dispatch only as a fallback.&#10;&#10;Which of the two a player wants is a preference, not a rule: the interface&#10;page's &quot;Fast transport&quot; switch selects the direct leg (default) or the retail&#10;one. A carrier whose script declares no pickup/drop callback has no retail leg&#10;to run -- the MOD transports that drive loading and unloading from their own&#10;three-way state -- so it is linked directly whatever the switch says.&#10;&#10;That choice is a simulation input, not a device setting, so a battle carries&#10;it: the save sidecar records it and a reload restores it, and a recording&#10;stores it in an optional header field that playback reads. Without that, a&#10;restored or replayed battle would link cargo one way and the ticks it stored&#10;were made the other, and the checksums would part. A file written before the&#10;field existed means the direct link, which is what those battles ran.&#10;&#10;A loaded route could also stall for good. The unload arm waited on its own&#10;drop record and refreshed the wait clock every pass, so a record that never&#10;completes -- which is what the retail executor does when its script cannot&#10;reach the box, re-arming itself instead of finishing -- was waited on for the&#10;rest of the match: a carrier standing still with freight aboard and the route&#10;dead. The wait now measures from the tick the record was armed, gives the&#10;script five seconds, then cuts the record loose and releases the piece from&#10;the loop.&#10;&#10;A retail leg that cannot reach the box no longer holds the freight at all: a&#10;refused pickup links the reserved piece directly instead of stepping past it,&#10;a drop script gets a twelve-tick window to play its swing and is then answered&#10;by the loop, and the release search falls back from the eight-cell lattice to&#10;three, two and finally single cells inside the player's box -- never outside&#10;it -- so a small box, or one the route has already carpeted, still has&#10;somewhere to put a piece.&#10;&#10;A hand-issued order now takes a carrier off its route. The loop's record sits&#10;at the head and re-installs a goal every pass, so a move pushed behind it never&#10;ran and the hull drove back to its load box. The transport gestures never reach&#10;that arm, so drawing a route cannot cancel one.&#10;&#10;The route layer has a switch of its own, and the two transport rows moved from&#10;the HUD page to the orders page under their own caption: guarding and&#10;patrolling are a builder's working habits, carrying freight is not. &quot;Transport&#10;routes&quot; is the parent -- the route layer is this build's addition, so stock&#10;hand-issued transport is still available with it off -- and &quot;Fast load/unload&quot;&#10;is its sub-choice, greyed out while routes are off. The route switch is&#10;command-side and acts at once; the load/unload choice stays a simulation input&#10;and is read at battle entry, which is why only the latter rides saves and&#10;recordings." />
-    <MESSAGE value="transport: link and release the cargo from the route itself&#10;&#10;A transport route used to run every leg by dispatching the retail&#10;Ground_Pickup / Ground_Drop at the head and letting the hull's own script&#10;do the linkage. That is the retail look, and it cannot be the only way: a&#10;hull whose script carries no pickup or drop callback never links anything,&#10;a box drawn on the shore sits outside the arm's reach so the piece is&#10;refused for ever, and each leg costs the script's whole performance before&#10;the loop may admit it failed. On screen it was ships parked at a box that&#10;never loaded or never unloaded.&#10;&#10;The loop now links and releases the cargo itself in the pass that decides&#10;to do it: a piece at the hull goes aboard, one out of reach is drawn in&#10;with one short move, the hull drives at the drop box and each piece is&#10;placed on its own free cell inside it. The retail legs stay, chosen from&#10;the new Transport page: Transport routes is the parent switch and Fast&#10;load/unload selects the loop's own handling or the hull's own arms." />
+    <confirmRemoveEmptyChangelist value="2" />
     <MESSAGE value="nlscreen: give the transport card its own Gameplay page&#10;&#10;The Controls page is a keyboard table, not a card deck, so the Transport&#10;card there had nowhere to show. The card moves to a new top-level Gameplay&#10;page, which is where this build's own switches belong and where later ones&#10;will follow it. The per-page card focus was a five-slot array and is now&#10;sized past the page list, so a sixth page cannot index past its end." />
     <MESSAGE value="nlscreen: run the transport card's route on the map's own&#10; canal&#10;&#10;The card's preview borrowed the naval scene, so the panel showed a sea&#10;battle. A scene of its own now measures the map for its widest run of&#10;water, puts the load box on one bank and the drop box on the other, and&#10;sets two hulls working between them. The boxes are registered on the&#10;session and the loop is pushed on each hull directly, so the area and the&#10;traffic are there from the first frame instead of waiting on a command&#10;the staging path never drains." />
     <MESSAGE value="nlscreen: let the transport scene frame itself from the canal&#10;&#10;Canal Crossing's playable area is smaller than its listed size implies, so&#10;the authored anchor fell outside it and the film layer refused the scene&#10;outright. The scene has no anchor now: nlStageTransport measures the canal&#10;and sets the centre, so no coordinate is guessed from a map's size." />
@@ -699,9 +576,11 @@
     <MESSAGE value="transport: unload from the top of the handler, so no phase&#10; can park a full hold" />
     <MESSAGE value="preview: fifty units and four second-tier tanks in the west&#10; box, overflow ringed around it" />
     <MESSAGE value="transport: gather pushes to the head of the queue, not the&#10; tail" />
-    <MESSAGE value="transport orders" />
     <MESSAGE value="transport: gather only idle pieces, size the hold from the&#10; data, two Atlases&#10;&#10;The gather step pushed a head order at every refresh, which meant a piece&#10;already walking to the hull was re-queued twenty ticks later and a piece&#10;guarding or building lost its job to the transport. The queue head is now the&#10;test: anything with an order is left alone, and a piece already inside reach&#10;of the hull is not gathered at all.&#10;&#10;The hold no longer stops at a hard eight. `TransportCapacity` is the hull's own&#10;number and `TransportSize` is what each piece spends against it, so the limit&#10;is read from the data whenever it is believable; only the byte-wrapped `-1`&#10;sentinel falls back to the plain cap.&#10;&#10;The preview route also gets two Atlas transports. Aircraft work the same two&#10;boxes and do not need the canal to be wide enough for them." />
-    <option name="LAST_COMMIT_MESSAGE" value="transport: gather only idle pieces, size the hold from the&#10; data, two Atlases&#10;&#10;The gather step pushed a head order at every refresh, which meant a piece&#10;already walking to the hull was re-queued twenty ticks later and a piece&#10;guarding or building lost its job to the transport. The queue head is now the&#10;test: anything with an order is left alone, and a piece already inside reach&#10;of the hull is not gathered at all.&#10;&#10;The hold no longer stops at a hard eight. `TransportCapacity` is the hull's own&#10;number and `TransportSize` is what each piece spends against it, so the limit&#10;is read from the data whenever it is believable; only the byte-wrapped `-1`&#10;sentinel falls back to the plain cap.&#10;&#10;The preview route also gets two Atlas transports. Aircraft work the same two&#10;boxes and do not need the canal to be wide enough for them." />
+    <MESSAGE value="transport: gate the hold on volume, not on carried count&#10;&#10;A transport hold is a volume. Each piece occupies its footprint area times&#10;its model height, and the capacity word is a fixed multiple of that volume,&#10;so a stock Arm transport ship (capacity 20) takes seven cormist and five&#10;corgol while a stock Valkyrie (capacity 1) still lifts its single piece.&#10;&#10;The first piece is never weighed: retail lifts one piece into a carrier&#10;whose capacity word is smaller than the piece, and into the stock Atlas,&#10;which carries no capacity word at all.&#10;&#10;Gate 3 of admission, the dispatcher's own hold test and the route berth&#10;test all read the same two helpers (content.TransportCost and&#10;content.TransportHold), so a dispatcher that asks cannot admit something&#10;the load executor then refuses." />
+    <MESSAGE value="transport orders" />
+    <MESSAGE value="transport: a hand Load/Unload click always reaches the order&#10;&#10;An armed Load/Unload press that the command drag declined fell through to plain&#10;selection, so a hand Load click selected the piece instead of lifting it and a&#10;hand Unload click selected the carrier instead of dropping its cargo. The&#10;declined press now runs the same three-way dispatch as an accepted one: a piece&#10;under the pointer is the single-target order, bare ground inside a standing&#10;route joins it, and everything else is the ordinary order.&#10;&#10;A press that stays inside its own cell is that single target as well, even when&#10;the hand shakes past the drag threshold: only a box that leaves the press cell&#10;belongs to the route gesture.&#10;&#10;The gesture's stderr trace is gone." />
+    <option name="LAST_COMMIT_MESSAGE" value="transport: a hand Load/Unload click always reaches the order&#10;&#10;An armed Load/Unload press that the command drag declined fell through to plain&#10;selection, so a hand Load click selected the piece instead of lifting it and a&#10;hand Unload click selected the carrier instead of dropping its cargo. The&#10;declined press now runs the same three-way dispatch as an accepted one: a piece&#10;under the pointer is the single-target order, bare ground inside a standing&#10;route joins it, and everything else is the ordinary order.&#10;&#10;A press that stays inside its own cell is that single target as well, even when&#10;the hand shakes past the drag threshold: only a box that leaves the press cell&#10;belongs to the route gesture.&#10;&#10;The gesture's stderr trace is gone." />
     <option name="NON_MODAL_COMMIT_POSTPONE_SLOW_CHECKS" value="false" />
   </component>
   <component name="VgoProject">

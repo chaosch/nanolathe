@@ -14,9 +14,6 @@
 package main
 
 import (
-	"fmt"
-	"os"
-
 	"github.com/nanolathe-gg/nanolathe/internal/camera"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
@@ -105,7 +102,6 @@ func (b *battleSession) submitTransportRoute(f *frame.Frame) {
 		}
 		return
 	}
-	fmt.Fprintf(os.Stderr, "nanolathe: transport gesture load %v drop %v carriers %d\n", load, drop, 1+len(roster))
 	b.routeRoster = append(b.routeRoster[:0], roster...)
 	if ring := b.messageRing(); ring != nil {
 		ring.PostSilent("Transport route created", 0, b.currentTick())

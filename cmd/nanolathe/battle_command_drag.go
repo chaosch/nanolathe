@@ -313,10 +313,15 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 			}
 			b.dispatchAreaWork(f, hud.LatchToCode(d.latch), targets, modifiers.Shift)
 		case input.LatchPickup, input.LatchUnload:
-			// A click is not a box. It keeps the retail single-target meaning
-			// of the latch — pick the unit under the pointer — so an armed
-			// Load/Unload never swallows the click that would select a unit.
-			if !d.dragged {
+			// A press that lands on a piece is the retail single-target lift of
+			// the latch, and a hand that shakes a few pixels inside the press
+			// cell still means that piece: only a box that leaves the press
+			// cell belongs to the route gesture. Without the cell test an armed
+			// Load/Unload click on freight became a lone load box, published
+			// nothing and lifted nothing, which read as a manual carrier that
+			// could neither load nor unload.
+			pressCell := d.start.x/16 == d.end.x/16 && d.start.z/16 == d.end.z/16
+			if !d.dragged || (pressCell && b.transportClickTargetsUnit(d.pressX, d.pressY)) {
 				code := hud.LatchToCode(d.latch)
 				if code != 0 && b.orderSelected(code, d.pressX, d.pressY, modifiers.Shift) {
 					if modifiers.Shift {
