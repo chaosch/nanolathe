@@ -256,6 +256,22 @@ type battleSession struct {
 	// radialPointerOwned retains the menu's input verdict through its closing
 	// frame, so the later camera pass cannot reuse that frame's gesture (§3.18).
 	radialPointerOwned bool
+	// cheatPlace is the pending placement ghost a single-player +<unit> line
+	// raised (battle_cheat_place.go). It is nil unless that ghost is armed.
+	cheatPlace *cheatPlacement
+	// cheatPointer is the pointer this frame's input dispatched with, recorded
+	// before any panel can return early. The ghost re-resolves its site from it
+	// when it draws, after the camera has finished easing, instead of reading a
+	// pointer word a skipped frame left at yesterday's position.
+	cheatPointerX, cheatPointerY int32
+	cheatPointerKnown            bool
+	// lastPlaceUnit is the unit the last +<unit> line named, which Insert
+	// raises again without retyping the line.
+	lastPlaceUnit string
+	// cheatGhostOff is the +place switch in its off position: a cheat line
+	// creates its unit under the pointer at once instead of aiming it. The zero
+	// value is the ghost, which is the mode the cheat ships in.
+	cheatGhostOff bool
 	// iconRoots is where an empty strategicIconConfig preference looks for
 	// the running content's icon configuration (DESIGN_GPU_RENDERER §18.7).
 	iconRoots []string

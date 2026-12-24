@@ -3,8 +3,10 @@ package session
 import (
 	"testing"
 
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
 	"github.com/nanolathe-gg/nanolathe/internal/mission"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
 func TestSpawnCommandModernOwnershipResourcesAndRNG(t *testing.T) {
@@ -101,5 +103,50 @@ func TestSpawnCommandStructureSnapsAndStacks(t *testing.T) {
 		if u.X != 160<<16 || u.Z != 160<<16 || u.Y != 10<<16 {
 			t.Fatalf("structure point = %d,%d,%d", u.X, u.Y, u.Z)
 		}
+	}
+}
+
+// The spawn command carries the producer's turn. A ghost the player turned east
+// lands the structure east, so the placement arrow is not decoration.
+func TestSpawnCommandCarriesStructureFacing(t *testing.T) {
+	s := strictNewSessionWithUnits(t, 0, 7, 11)
+	s.LocalOwner, s.ViewingOwner = 1, 0
+	s.Catalog.Units["armcom"].Rotations = content.FacingSouth | content.FacingEast
+	s.Catalog.Units["armcom"].RotationsAuthored = true
+	c := HumanCommand{Kind: HumanSpawn, Spawn: HumanSpawnCommand{
+		Unit: "armcom", X: 160 << 16, Y: 10 << 16, Z: 160 << 16, Facing: uint8(units.FacingEast)}}
+	if err := s.EnqueueHumanCommand(c); err != nil {
+		t.Fatal(err)
+	}
+	s.applyHumanCommands(1)
+	us := s.Units.Iter()
+	if len(us) != 1 {
+		t.Fatalf("spawned units = %d", len(us))
+	}
+	if us[0].StructureFacing != units.FacingEast {
+		t.Fatalf("spawned facing = %d, want east", us[0].StructureFacing)
+	}
+}
+
+// A mobile unit takes the turn the ghost showed, not just a structure: the
+// allocator's heading is the only facing a ship carries, so dropping the unit
+// must reproduce the ghost's cardinal exactly rather than offset the
+// allocator's own seed.
+func TestSpawnCommandCarriesFacingOnAMobileUnit(t *testing.T) {
+	s := strictNewSessionWithUnits(t, 0, 7, 11)
+	s.LocalOwner, s.ViewingOwner = 1, 0
+	s.Catalog.Units["armcom"].Upright = false
+	c := HumanCommand{Kind: HumanSpawn, Spawn: HumanSpawnCommand{
+		Unit: "armcom", X: 160 << 16, Y: 10 << 16, Z: 160 << 16, Facing: uint8(units.FacingEast)}}
+	if err := s.EnqueueHumanCommand(c); err != nil {
+		t.Fatal(err)
+	}
+	s.applyHumanCommands(1)
+	us := s.Units.Iter()
+	if len(us) != 1 {
+		t.Fatalf("spawned units = %d", len(us))
+	}
+	if got := units.FacingFromHeading(us[0].Move.Heading); got != units.FacingEast {
+		t.Fatalf("mobile heading %d faces %d, want east", us[0].Move.Heading, got)
 	}
 }

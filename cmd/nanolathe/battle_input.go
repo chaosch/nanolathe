@@ -114,6 +114,17 @@ func (b *battleSession) syncSelectionDrag(cl *client.Client) {
 // Order buttons enqueue session-owned commands directly [R-P0-03]; build products are
 // data-driven from cat.BuildMenus; input-capture latch prevents HUD presses
 // from leaking into world drag [F-P0-003][F-P1-008].
+// shortcutPressed answers a shortcut key from either the sampled keyboard or a
+// residual token. A token-driven host frame delivers the press as an Edit token
+// and leaves the sampled keyboard empty, so reading only the keyboard drops
+// every such press.
+func shortcutPressed(in *input.State, kbd *input.KeyboardState, key input.Key) bool {
+	if kbd != nil && kbd.KeyDown(key) {
+		return true
+	}
+	return in != nil && in.ShortcutTokenMode && in.ShortcutToken.Kind == input.TokenEdit && in.ShortcutToken.Key == key
+}
+
 func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	// viewerStep owns the producer queue; this pass receives its one selected
 	// residual token alongside independent live input [07 §2].
@@ -128,6 +139,17 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	kbd := in.Kbd
 	mouse, pointerModifiers := publishedPointer(in)
 	mx, my := int32(mouse.X), int32(mouse.Y)
+	// The frame's own pointer, recorded before the panels below return: the
+	// ghost is painted after the camera eases and re-resolves from this, so a
+	// panel that takes the click cannot leave it at a stale position
+	// (battle_placement.go drawBuildGhost).
+	// The view coordinate, not the device's own sample: every world read below
+	// (overWorld, cursorWorld, the marker projection) measures the pointer in
+	// this one space, and the device sample stays in the framebuffer's. Using it
+	// here put the ghost outside the viewport, where the update refuses and the
+	// ghost keeps the site it was armed on.
+	b.cheatPointerX, b.cheatPointerY = mx, my
+	b.cheatPointerKnown = true
 	// An open build radial owns the pointer ahead of every other consumer,
 	// so no panel or world path can take a frame of its gesture; it opens
 	// only on a middle press no overlay covers. The keyboard keeps its
@@ -138,9 +160,27 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		b.handleBattleShortcuts(in, cl)
 		return
 	}
+	// Escape cancels the cheat ghost here, ahead of the pointer consumers
+	// below: each of them may return this frame, and the ghost owns the
+	// pointer, so its cancel must not wait on the residual dispatcher.
+	if b.cheatPlacementArmed() && shortcutPressed(in, kbd, input.KeyEscape) {
+		b.disarmCheatPlacement()
+		b.battleState().Input.HUDCaptured = false
+		b.battleState().Input.PlaceCaptured = false
+		shortcutsServiced = true
+		return
+	}
 	if b.serviceEconomyPanel(in, cl, mouse) {
 		shortcutsServiced = battleShortcutKeyboard(in).KeyDown(input.KeyEscape)
 		return
+	}
+	// The spawn ghost tracks the pointer on every frame, ahead of every panel
+	// and world consumer that may return this one: the site, the legality
+	// colour and the body the HUD paints all come from this update, so a frame
+	// that skipped it would draw a ghost that never appeared or never moved
+	// (battle_cheat_place.go).
+	if b.cheatPlacementArmed() {
+		b.updateCheatPlacement(b.cheatPointerX, b.cheatPointerY)
 	}
 	// The playback overlay's controls take their own presses
 	// (replay_overlay.go).
@@ -208,7 +248,7 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		// An armed order, including placement, always fires on left. Type 1
 		// therefore cannot let its idle left-button minimap camera latch steal
 		// an armed left click [07 R-CAM-01 §5].
-		if state.Latch != input.LatchNormal || state.BuildDef != "" {
+		if state.Latch != input.LatchNormal || state.BuildDef != "" || b.cheatPlacementArmed() {
 			if mouse.Pressed(input.MouseButtonLeft) {
 				b.minimapClickOrder(cl, mx, my, pointerModifiers.Shift)
 				return
@@ -258,6 +298,13 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 			if b.hasSelection() {
 				b.orderSelected(1, mx, my, pointerModifiers.Shift)
 			}
+			return
+		}
+		if b.cheatPlacementArmed() {
+			// Right click cancels the cheat ghost before affecting selection,
+			// the precedence the armed build placement below keeps [07 §9].
+			b.disarmCheatPlacement()
+			b.battleState().Input.HUDCaptured = false
 			return
 		}
 		if b.battleState().PlacementArmed() {
@@ -323,6 +370,35 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 
+	// A pending cheat placement owns the left button until its press lands or
+	// the player cancels it: the ghost follows the pointer, a refused site
+	// keeps it armed, and one accepted press spawns the unit and retires it
+	// (battle_cheat_place.go).
+	if b.cheatPlacementArmed() {
+		b.updateCheatPlacement(mx, my)
+		// The rotation key serves the spawn ghost exactly as it serves an armed
+		// build: one press turns the arrow and the body a quarter turn. It is
+		// handled here as well as in the shared placement service, because a
+		// cheat line may name a mobile unit whose authored facings collapse to
+		// one cardinal and are a no-op there (battle_cheat_place.go).
+		if communityRotationShortcut(in, b.hostPreferences().BuildRotateKey) && !kbd.KeyHeld(input.KeyCtrl) {
+			if b.rotateCheatPlacement(1, mx, my) {
+				b.playUICue(cl, "MORE")
+				return
+			}
+		}
+		if mouse.Pressed(input.MouseButtonLeft) {
+			b.battleState().Input.PlaceCaptured = true
+			if !b.commitCheatPlacement() {
+				b.playUICue(cl, "notoktobuild")
+				return
+			}
+			b.playUICue(cl, "oktobuild")
+			b.disarmCheatPlacement()
+		}
+		return
+	}
+
 	// A left press the placement path already consumed owns that button until
 	// it is released. Retail routes one press/release pair through exactly one
 	// world path [07 §9]; because placement commits on the press edge and then
@@ -335,6 +411,9 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		}
 		if b.battleState().PlacementArmed() {
 			b.updatePlacement(mx, my)
+		}
+		if b.cheatPlacementArmed() {
+			b.updateCheatPlacement(mx, my)
 		}
 		return
 	}
@@ -543,6 +622,12 @@ func (b *battleSession) handleBattleShortcuts(in *input.State, cl *client.Client
 		if kbd.KeyDown(input.KeyN) && !kbd.HasShift() {
 			b.cycleNextUnvisitedUnit()
 		}
+		// Insert raises the last +unit's placement ghost again at the current
+		// pointer (battle_cheat_place.go). It is a repeat of the aim, never a
+		// submission: the unit still lands on the next left click.
+		if shortcutPressed(in, kbd, input.KeyInsert) && !kbd.HasShift() {
+			b.repeatLastPlacement()
+		}
 	}
 	// The "label every unit" bit. Retail's dispatcher has a case for each of
 	// five character tokens — `!` `#` `*` `` ` `` `~` — and every one of them
@@ -722,10 +807,11 @@ func (b *battleSession) handleBattleShortcuts(in *input.State, cl *client.Client
 	// deselects everything [07 R-CAM-01 §2]. viewerStep intercepts the same
 	// edge ahead of this dispatcher, so both copies apply the one arm.
 	if kbd.KeyDown(input.KeyEscape) {
-		if b.battleState().Input.Latch == input.LatchNormal && !b.battleState().PlacementArmed() {
+		if b.battleState().Input.Latch == input.LatchNormal && !b.battleState().PlacementArmed() && !b.cheatPlacementArmed() {
 			_ = b.enqueueSelectionCommand(session.HumanCommand{Kind: session.HumanSelectionClear})
 		}
 		b.disarmPlacement()
+		b.disarmCheatPlacement()
 		b.resetOrderLatch()
 		b.battleState().Input.HUDCaptured = false
 		b.battleState().Input.DragActive = false

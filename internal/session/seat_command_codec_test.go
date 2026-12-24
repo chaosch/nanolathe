@@ -397,7 +397,7 @@ func TestSeatCommandNewVersionsKeepEarlierPayloads(t *testing.T) {
 			}
 		}
 	}
-	for _, v := range []uint16{0, netproto.CommandSchemaVersion + 1, math.MaxUint16} {
+	for _, v := range []uint16{0, netproto.ReplayCommandSchemaVersion + 1, math.MaxUint16} {
 		for _, context := range []CommandContext{OnlineCommand, SinglePlayerReplay} {
 			if _, err := EncodeSeatCommandVersion(v, context, SeatCommand{Kind: SeatATM}); err == nil || !strings.Contains(err.Error(), "logical path version") {
 				t.Errorf("version %d encoded: %v", v, err)
@@ -406,6 +406,17 @@ func TestSeatCommandNewVersionsKeepEarlierPayloads(t *testing.T) {
 				t.Errorf("version %d decoded: %v", v, err)
 			}
 		}
+	}
+}
+
+// The online context never reads past the negotiated schema: the replay form's
+// own version carries a field the wire must not have yet.
+func TestOnlineContextRefusesTheReplaySchema(t *testing.T) {
+	if _, err := EncodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, OnlineCommand, SeatCommand{Kind: SeatATM}); err == nil {
+		t.Fatal("the online context encoded the replay form's schema")
+	}
+	if _, err := DecodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, OnlineCommand, []byte{18}); err == nil {
+		t.Fatal("the online context decoded the replay form's schema")
 	}
 }
 
@@ -454,11 +465,22 @@ func TestSeatCommandTruncationsAndFlips(t *testing.T) {
 			}
 			for n := 0; n < len(c.wire); n++ {
 				if checkSeatDecode(t, v, c.context, c.wire[:n]) {
+					// Version 6's spawn payload ends with an optional facing byte:
+					// dropping exactly that byte leaves the older, valid form.
+					if v >= seatSchemaV6 && c.command.Kind == SeatSpawn && c.command.Spawn.FacingPresent && n+1 == len(c.wire) {
+						continue
+					}
 					t.Fatalf("%s: a %d-byte prefix of %d decoded in version %d", c.name, n, len(c.wire), v)
 				}
 			}
 			for _, tail := range [][]byte{{0}, {1}, {0xff}} {
 				if checkSeatDecode(t, v, c.context, append(append([]byte(nil), c.wire...), tail...)) {
+					// Version 6's spawn payload may end with a structure facing
+					// byte: on a payload that carried none, a legal turn after it
+					// is the version's own optional field, not a trailing byte.
+					if v >= seatSchemaV6 && c.command.Kind == SeatSpawn && !c.command.Spawn.FacingPresent && len(tail) == 1 && tail[0] <= 3 {
+						continue
+					}
 					t.Fatalf("%s: trailing %x decoded in version %d", c.name, tail, v)
 				}
 			}

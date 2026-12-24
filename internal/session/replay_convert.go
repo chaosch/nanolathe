@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/netproto"
 	"math"
 
 	"github.com/nanolathe-gg/nanolathe/internal/content"
@@ -57,7 +58,9 @@ func (s *Session) replayCommand(c HumanCommand) (SeatCommand, error) {
 	if why := s.seatAvailability(SinglePlayerReplay, &out); why != "" && !s.replayRefusalChangesNothing(out.Kind) {
 		return SeatCommand{}, errors.New(why)
 	}
-	if _, err := EncodeSeatCommand(SinglePlayerReplay, out); err != nil {
+	// The replay form's own schema, which may be ahead of the negotiated one:
+	// a command this recording can express is one the header's version carries.
+	if _, err := EncodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, SinglePlayerReplay, out); err != nil {
 		return SeatCommand{}, err
 	}
 	return out, nil
@@ -385,7 +388,8 @@ func (k *replayConversion) convert(c *HumanCommand) (SeatCommand, error) {
 		// The catalog lookup is by canonical key (Catalog.Unit).
 		p := &c.Spawn
 		out.Kind = SeatSpawn
-		out.Spawn = SpawnPayload{Unit: content.CanonicalKey(p.Unit), Position: CommandPoint{X: p.X, Y: p.Y, Z: p.Z}}
+		out.Spawn = SpawnPayload{Unit: content.CanonicalKey(p.Unit), Position: CommandPoint{X: p.X, Y: p.Y, Z: p.Z},
+			Facing: p.Facing, FacingPresent: true}
 	case HumanDeveloperSpawn:
 		// The pattern matcher folds ASCII case (developerUnitPattern) but
 		// does not trim, so only a pattern the canonical form merely folds

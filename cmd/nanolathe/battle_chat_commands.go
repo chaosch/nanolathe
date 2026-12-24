@@ -216,6 +216,9 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 		}
 	case "spawn":
 		b.spawnChatCommand(words)
+	case "place":
+		// The cheat placement ghost switch: on aims, off creates at once.
+		b.placeGhostChatCommand(words)
 	case "atm":
 		if b.sess != nil && battleSessionKind(b) == 2 {
 			_ = b.enqueueLocalBattleCommand(session.HumanCommand{Kind: session.HumanATM})

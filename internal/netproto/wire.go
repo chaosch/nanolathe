@@ -32,6 +32,14 @@ import (
 // package's version-1 primitives.
 const CommandSchemaVersion uint16 = 5
 
+// ReplayCommandSchemaVersion is the command schema a single-player replay is
+// recorded and played at. It runs ahead of CommandSchemaVersion whenever the
+// replay form can carry a field online play must not yet: version 6 adds the
+// spawn facing, the cardinal the placement ghost showed when the player
+// committed. Only the replay header names it, so the negotiated wire schema is
+// untouched and no online peer ever sees the extra byte.
+const ReplayCommandSchemaVersion uint16 = 6
+
 // Protocol limits of the version-1 primitives (§7.4.1), unchanged by command
 // schema version 2. They are Nanolathe protocol limits, not retail constants.
 const (
@@ -180,6 +188,10 @@ func (r *Reader) Err() error { return r.err }
 
 // Offset is the next byte to read.
 func (r *Reader) Offset() int { return r.off }
+
+// Remaining is how many bytes are left, for a payload whose last field a
+// version made optional.
+func (r *Reader) Remaining() int { return len(r.b) - r.off }
 
 // Fail records a refusal at the current offset, unless one is recorded.
 func (r *Reader) Fail(expected string) { r.FailAt(r.off, expected) }

@@ -231,6 +231,11 @@ type HumanSharedVictoryCommand struct{ On bool }
 type HumanSpawnCommand struct {
 	Unit    string
 	X, Y, Z numeric.Fixed
+	// Facing is the cardinal the placement ghost showed when the player
+	// committed, south when the producer had no ghost turn. It reaches the
+	// creator as the structure facing so the unit lands turned the way the
+	// player aimed, not always south.
+	Facing uint8
 }
 
 // HumanDeveloperSpawnCommand captures an authorized developer submission.

@@ -45,6 +45,9 @@ func SinglePlayerHeader(s *session.Session, config session.EffectiveMatchConfig)
 	// refusals are the content and map fields it cannot establish, filled
 	// (content) or left zero (map) below.
 	h.Identity, _ = session.MatchJoin{Config: config, Mod: r.Mod}.Identity()
+	// The replay form's own schema, not the negotiated one: see
+	// netproto.ReplayCommandSchemaVersion.
+	h.Identity.Protocol = netproto.ReplayCommandSchemaVersion
 	h.Identity.Build = advisoryBuild()
 	if digest, ok := s.SimulationContentDigest(); ok {
 		h.Identity.Content = digest
@@ -147,7 +150,10 @@ func NewSessionRecorder(w *Writer, s *session.Session) (*SessionRecorder, error)
 
 // Command implements session.ReplayRecorder.
 func (r *SessionRecorder) Command(stamp session.CommandStamp, c session.SeatCommand) {
-	payload, err := session.EncodeSeatCommand(session.SinglePlayerReplay, c)
+	// A recording speaks the replay form's schema, which may be ahead of the
+	// negotiated wire schema: the spawn facing is a replay-only field, so the
+	// header below names that version and the player decodes with it.
+	payload, err := session.EncodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, session.SinglePlayerReplay, c)
 	if err != nil {
 		r.w.Stop(err)
 		return

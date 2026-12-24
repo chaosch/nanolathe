@@ -253,7 +253,12 @@ func (b *battleSession) worldOverlayArmed(cur *frame.Frame) bool {
 	if state == nil {
 		return false
 	}
-	return b.modernDrag != nil || state.PlacementArmed() || b.communityReclaimSnapOverlayArmed() || (cur != nil && state.Input.ShiftHeld)
+	// The spawn ghost is a world marker exactly as an armed build is: it stands
+	// on map cells and is projected by the record camera, so it must be recorded
+	// inside the world region the executor scales. Left outside, its projected
+	// rectangle would be laid down in presented pixels and drift from the cell
+	// by the live zoom factor.
+	return b.modernDrag != nil || state.PlacementArmed() || b.cheatPlacementArmed() || b.communityReclaimSnapOverlayArmed() || (cur != nil && state.Input.ShiftHeld)
 }
 
 // drawBuildGhost draws the armed build site the way retail does [07 §9].
@@ -273,30 +278,70 @@ func (b *battleSession) worldOverlayArmed(cur *frame.Frame) bool {
 // Retail suppresses the ghost whenever the pointer leaves the world viewport,
 // so it never appears over the side panel or the minimap.
 func (b *battleSession) drawBuildGhost(c *client.Client) {
-	if b.modernDrag != nil || !b.battleState().PlacementArmed() || b.cam == nil {
+	// The single-player spawn ghost rides this marker rather than a projection
+	// of its own: the armed build is the shape the player already knows, and the
+	// record camera is what projects it, so both stay pinned under zoom.
+	cheat := b.cheatPlacementArmed()
+	if b.modernDrag != nil || (!b.battleState().PlacementArmed() && !cheat) || b.cam == nil {
 		return
 	}
-	if !b.overWorld(b.battleState().Input.PointerX, b.battleState().Input.PointerY) {
+	if cheat {
+		if b.cheatPlace == nil {
+			return
+		}
+		// The wheel is a smooth zoom: the camera keeps moving after input
+		// dispatch, so a site resolved there would be projected by the next
+		// frame's camera and the ghost would trail the pointer for the whole
+		// ease. The site is therefore re-resolved here, where the camera the
+		// frame draws with is already final, from the pointer this frame's
+		// input dispatched with rather than from a word a panel that returned
+		// early never wrote.
+		if b.cheatPointerKnown {
+			b.updateCheatPlacement(b.cheatPointerX, b.cheatPointerY)
+		}
+		if !b.cheatPlace.visible {
+			return
+		}
+	} else if !b.overWorld(b.battleState().Input.PointerX, b.battleState().Input.PointerY) {
 		return
 	}
 	// The ghost was snapped from the host-step pointer, so the cursor drawn with
 	// it stays there too: Modern late positioning would otherwise carry the
 	// cursor ahead of the ghost while the mouse sweeps (DESIGN_INTERFACE_HUD_INPUT,
 	// placement feedback).
-	c.PinCursorToRecord()
+	if !cheat {
+		// A build site is snapped from the record pointer, so the drawn cursor
+		// stays with it. The spawn ghost tracks the live pointer instead and
+		// must not have the cursor pinned behind it.
+		c.PinCursorToRecord()
+	}
 	l, t, r, btm := b.placementRect()
 	col := c.GUIColor(hud.GhostColorIllegal)
 	if b.battleState().Input.BuildOK {
 		col = c.GUIColor(hud.GhostColorLegal)
 	}
-	if b.sess != nil && b.sess.Community.ConstructionKickout {
+	if cheat {
+		// One colour for the whole ghost: the arrow is part of the body and
+		// takes the same player slot the outline is drawn with, so the mark
+		// cannot read as a separate red stamp inside a green hull.
+		col = b.cheatGhostArrowColor(c)
+	}
+	if !cheat && b.sess != nil && b.sess.Community.ConstructionKickout {
 		col = communityGhostColor(c, b.battleState().Input.BuildOK, b.battleState().Input.BuildNeedsClear, b.battleState().Input.BuildSnapPreview)
 	}
 	var def *content.UnitDef
 	if b.cat != nil {
-		def, _ = b.cat.Unit(b.battleState().Input.BuildDef)
+		key := b.battleState().Input.BuildDef
+		if cheat {
+			key = b.cheatPlace.key
+		}
+		def, _ = b.cat.Unit(key)
 	}
-	b.drawFacingArrow(c, l, t, r, btm, b.communityPlacementFacing(def), col)
+	facing := b.communityPlacementFacing(def)
+	if cheat {
+		facing = b.cheatPlacementFacing()
+	}
+	b.drawFacingArrow(c, l, t, r, btm, facing, col)
 }
 
 // drawFacingArrow marks the site's turn: a short thick arrow laid flat inside
@@ -335,7 +380,9 @@ func placementArrowBlocks(l, t, r, btm int32, facing units.StructureFacing) []ar
 	if short < 6 {
 		return nil
 	}
-	length := short * 30 / 100
+	// A short shaft: the turn mark is read at a glance, not measured, and a
+	// long one competes with the outline it sits in.
+	length := short * 15 / 100
 	thick := short * 13 / 100
 	var dx, dy int32
 	switch facing {

@@ -28,6 +28,11 @@ import (
 // context is the admitted session's or replay header's, never a payload
 // field.
 //
+// Later versions add kinds, not fields, with one exception: from version 6 the
+// spawn payload may end with one structure facing byte. A payload without that
+// byte — every version-1 to version-5 record — still decodes, re-encodes to
+// the same bytes, and means south, so no stored replay changes meaning.
+//
 // Version 2 adds the payloads of the sharing and alliance kinds 35..44, in
 // the online context only. Every version-1 payload is the same bytes, with
 // the same meaning, under version 2; kinds 35..44 decode only under version 2,
@@ -98,6 +103,7 @@ const (
 	seatSchemaV3 uint16 = 3
 	seatSchemaV4 uint16 = 4
 	seatSchemaV5 uint16 = 5
+	seatSchemaV6 uint16 = 6
 )
 
 // seatAreaEntryMinBytes and seatActorMinBytes are the smallest encodings of
@@ -144,7 +150,7 @@ func EncodeSeatCommandVersion(version uint16, context CommandContext, c SeatComm
 		return nil, err
 	}
 	var w netproto.Writer
-	writeSeatCommand(&w, context, &c)
+	writeSeatCommand(&w, sc, &c)
 	return w.Bytes(), nil
 }
 
@@ -168,7 +174,7 @@ func DecodeSeatCommandVersion(version uint16, context CommandContext, payload []
 		return SeatCommand{}, err
 	}
 	var w netproto.Writer
-	writeSeatCommand(&w, context, &c)
+	writeSeatCommand(&w, sc, &c)
 	if !bytes.Equal(w.Bytes(), payload) {
 		return SeatCommand{}, seatCodecError(sc, "payload", "the canonical encoding of the command it decodes to")
 	}
@@ -185,8 +191,15 @@ type seatCodec struct {
 
 func newSeatCodec(version uint16, context CommandContext) (seatCodec, error) {
 	sc := seatCodec{version: version, context: context}
-	if version < seatSchemaV1 || version > netproto.CommandSchemaVersion {
-		return sc, seatCodecError(sc, "version", fmt.Sprintf("a command schema version %d..%d, negotiated outside the payload", seatSchemaV1, netproto.CommandSchemaVersion))
+	// The online context never runs ahead of the negotiated schema; a
+	// single-player replay may, because its header carries the replay form's
+	// own version (netproto.ReplayCommandSchemaVersion).
+	ceiling := netproto.CommandSchemaVersion
+	if context == SinglePlayerReplay {
+		ceiling = netproto.ReplayCommandSchemaVersion
+	}
+	if version < seatSchemaV1 || version > ceiling {
+		return sc, seatCodecError(sc, "version", fmt.Sprintf("a command schema version %d..%d, negotiated outside the payload", seatSchemaV1, ceiling))
 	}
 	if context != OnlineCommand && context != SinglePlayerReplay {
 		return sc, seatCodecError(sc, "context", "OnlineCommand or SinglePlayerReplay, supplied by the admitted session or replay header")
@@ -484,6 +497,15 @@ func checkSeatWire(sc seatCodec, c *SeatCommand) error {
 		if why := validKey(c.Spawn.Unit, false); why != "" {
 			return fail("spawn.unit", why)
 		}
+		if c.Spawn.FacingPresent && c.Spawn.Facing > 3 {
+			return fail("spawn.facing", "a structure facing 0..3")
+		}
+		if !c.Spawn.FacingPresent && c.Spawn.Facing != 0 {
+			return fail("spawn.facing", "a facing only with facingPresent")
+		}
+		if sc.version < seatSchemaV6 && c.Spawn.FacingPresent {
+			return fail("spawn.facingPresent", "no facing byte before command schema version 6")
+		}
 	case SeatBuilderOptions:
 		p := &c.BuilderOptions
 		if online && p.Owner != 0 {
@@ -672,9 +694,9 @@ func seatWireResource(r economy.Res) (uint8, bool) {
 }
 
 // writeSeatCommand writes a command checkSeatWire accepted.
-func writeSeatCommand(w *netproto.Writer, context CommandContext, c *SeatCommand) {
+func writeSeatCommand(w *netproto.Writer, sc seatCodec, c *SeatCommand) {
 	w.U8(uint8(c.Kind))
-	replay := context == SinglePlayerReplay
+	replay := sc.context == SinglePlayerReplay
 	switch c.Kind {
 	case SeatOrder:
 		p := &c.Order
@@ -784,6 +806,9 @@ func writeSeatCommand(w *netproto.Writer, context CommandContext, c *SeatCommand
 	case SeatSpawn:
 		w.Key(c.Spawn.Unit)
 		writeWirePoint(w, c.Spawn.Position)
+		if c.Spawn.FacingPresent {
+			w.U8(c.Spawn.Facing)
+		}
 	case SeatBuilderOptions:
 		p := &c.BuilderOptions
 		if replay {
@@ -997,6 +1022,10 @@ func readSeatCommand(r *netproto.Reader, sc seatCodec) SeatCommand {
 	case SeatSpawn:
 		c.Spawn.Unit = r.Key()
 		c.Spawn.Position = readWirePoint(r)
+		if sc.version >= seatSchemaV6 && r.Remaining() > 0 {
+			c.Spawn.Facing = r.U8()
+			c.Spawn.FacingPresent = true
+		}
 	case SeatBuilderOptions:
 		p := &c.BuilderOptions
 		if replay {

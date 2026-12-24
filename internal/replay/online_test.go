@@ -632,7 +632,9 @@ func TestOlderCommandSchemaRecordingPlaysBack(t *testing.T) {
 		t.Fatalf("schema-1 recording played to %d of %d, mismatch %v: %v", p.Tick(), rec.ticks, p.Mismatch(), err)
 	}
 
-	newer := rewriteHeader(t, rec.data, func(h *replay.Header) { h.Identity.Protocol = netproto.CommandSchemaVersion + 1 }, keep)
+	// The playback reads the replay form's schema, which is ahead of the
+	// negotiated one; one step past that is what it must refuse.
+	newer := rewriteHeader(t, rec.data, func(h *replay.Header) { h.Identity.Protocol = netproto.ReplayCommandSchemaVersion + 1 }, keep)
 	r, err := replay.NewReader(newer)
 	if err != nil {
 		t.Fatal(err)

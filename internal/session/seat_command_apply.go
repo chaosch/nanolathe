@@ -973,7 +973,7 @@ func (s *Session) bindSeatCommand(q *seatQueued, issuer uint8) boundCommand {
 		h.DeveloperSpawn = HumanDeveloperSpawnCommand{Pattern: p.Pattern, Owner: p.Owner, X: p.Position.X, Y: p.Position.Y, Z: p.Position.Z}
 	case SeatSpawn:
 		h.Kind = HumanSpawn
-		h.Spawn = HumanSpawnCommand{Unit: c.Spawn.Unit, X: c.Spawn.Position.X, Y: c.Spawn.Position.Y, Z: c.Spawn.Position.Z}
+		h.Spawn = HumanSpawnCommand{Unit: c.Spawn.Unit, X: c.Spawn.Position.X, Y: c.Spawn.Position.Y, Z: c.Spawn.Position.Z, Facing: c.Spawn.Facing}
 	case SeatBuilderOptions:
 		p := &c.BuilderOptions
 		owner := p.Owner

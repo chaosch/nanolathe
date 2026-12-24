@@ -244,6 +244,12 @@ type CancelQueuedMovePayload struct {
 type SpawnPayload struct {
 	Unit     string
 	Position CommandPoint
+	// Facing is the structure facing the producer's placement ghost showed.
+	// FacingPresent says whether this payload carries it: command schema
+	// versions before 6 have no facing byte, so a payload written there
+	// decodes with FacingPresent false and re-encodes to the same bytes.
+	Facing        uint8
+	FacingPresent bool
 }
 
 // BuilderOptionsPayload is kind 32. Owner is the single-player replay field;

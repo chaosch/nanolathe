@@ -80,6 +80,18 @@ func Compose(h Header, c Content) (*session.Session, error) {
 	// An older command schema still plays: every newer schema decodes the
 	// older payloads to the same commands (DESIGN_MULTIPLAYER §7.4.1), and
 	// the player decodes in the recorded version.
+	if recorded.Protocol > netproto.ReplayCommandSchemaVersion {
+		// Past the newest schema this build can decode, so the payloads are
+		// unreadable whatever the header says.
+		return nil, compatibilityError("header.identity", "a command schema this build reads", nil)
+	}
+	if recorded.Protocol > netproto.CommandSchemaVersion {
+		// A single-player recording names the replay form's own schema, which
+		// runs ahead of the negotiated one by the fields only a recording
+		// carries (the spawn facing). The battle it replays ran at the
+		// negotiated schema, so the identity compares there.
+		recorded.Protocol = netproto.CommandSchemaVersion
+	}
 	if recorded.Protocol >= 1 && recorded.Protocol < netproto.CommandSchemaVersion {
 		recorded.Protocol = netproto.CommandSchemaVersion
 	}
