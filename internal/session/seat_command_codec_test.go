@@ -60,8 +60,22 @@ func (c seatWireCase) first() uint16 { return max(c.since, seatSchemaV1) }
 // seatSchemaVersions is every command schema version this build speaks.
 func seatSchemaVersions() []uint16 {
 	var out []uint16
-	for v := seatSchemaV1; v <= netproto.CommandSchemaVersion; v++ {
+	for v := seatSchemaV1; v <= netproto.ReplaySchemaVersion; v++ {
 		out = append(out, v)
+	}
+	return out
+}
+
+// seatSchemaVersionsFor is seatSchemaVersions without the versions a context
+// may not speak: a networked seat negotiates up to CommandSchemaVersion, a
+// recording up to ReplaySchemaVersion.
+func seatSchemaVersionsFor(context CommandContext) []uint16 {
+	var out []uint16
+	ceiling := seatWireVersion(context)
+	for _, v := range seatSchemaVersions() {
+		if v <= ceiling {
+			out = append(out, v)
+		}
 	}
 	return out
 }
@@ -154,6 +168,11 @@ func seatWireLayouts() []seatWireCase {
 	both("cancel queued move", SeatCommand{Kind: SeatCancelQueuedMove, CancelQueuedMove: CancelQueuedMovePayload{Sequence: 300, Actors: []pool.UnitRef{ref(1, 2)}}},
 		cat(30, 0xac, 0x02, 1, 1, 2))
 	both("spawn", SeatCommand{Kind: SeatSpawn, Spawn: SpawnPayload{Unit: "scout", Position: CommandPoint{X: 1, Z: 1}}}, cat(31, 5, "scout", 2, 0, 2))
+	// A recording may carry the spawn facing byte; the negotiated online
+	// schema stops before it, because online play never spawns.
+	cases = append(cases, seatWireCase{name: "spawn facing", context: SinglePlayerReplay,
+		command: SeatCommand{Kind: SeatSpawn, Spawn: SpawnPayload{Unit: "scout", Position: CommandPoint{X: 1, Z: 1}, Facing: 3, FacingPresent: true}},
+		wire:    cat(31, 5, "scout", 2, 0, 2, 3), since: seatSchemaV6})
 	online("builder options online", SeatCommand{Kind: SeatBuilderOptions, BuilderOptions: BuilderOptionsPayload{Guard: [3]uint8{0, 1, 2}, Patrol: [3]uint8{2, 1, 0}}},
 		cat(32, 0, 1, 2, 2, 1, 0))
 	replay("builder options replay", SeatCommand{Kind: SeatBuilderOptions, BuilderOptions: BuilderOptionsPayload{Owner: 3, Guard: [3]uint8{0, 1, 2}, Patrol: [3]uint8{2, 1, 0}}},
@@ -329,7 +348,16 @@ func checkSeatDecodeEverywhere(t testing.TB, payload []byte) bool {
 		if ok4 != ok5 || ok4 && !sameSeatCommand(v4, v5) {
 			t.Fatalf("payload %x in context %d: version 4 accepted %v (%+v), version 5 accepted %v (%+v)", payload, context, ok4, v4, ok5, v5)
 		}
-		accepted = accepted || ok5
+		if context != SinglePlayerReplay {
+			accepted = accepted || ok5
+			continue
+		}
+		v6, ok6 := decodeSeatChecked(t, seatSchemaV6, context, payload)
+		spawnFacing := ok6 && v6.Kind == SeatSpawn && v6.Spawn.FacingPresent
+		if ok5 != (ok6 && !spawnFacing) || ok5 && !sameSeatCommand(v5, v6) {
+			t.Fatalf("payload %x in context %d: version 5 accepted %v (%+v), version 6 accepted %v (%+v)", payload, context, ok5, v5, ok6, v6)
+		}
+		accepted = accepted || ok6
 	}
 	return accepted
 }
@@ -345,7 +373,7 @@ func TestSeatCommandWireLayouts(t *testing.T) {
 	}
 	laid := map[key]bool{}
 	for _, c := range seatWireLayouts() {
-		for _, v := range seatSchemaVersions() {
+		for _, v := range seatSchemaVersionsFor(c.context) {
 			got, err := EncodeSeatCommandVersion(v, c.context, c.command)
 			back, derr := DecodeSeatCommandVersion(v, c.context, c.wire)
 			if v < c.first() {
@@ -367,8 +395,8 @@ func TestSeatCommandWireLayouts(t *testing.T) {
 		}
 	}
 	// Every kind with a payload in a version and context is laid out above.
-	for _, v := range seatSchemaVersions() {
-		for _, context := range []CommandContext{OnlineCommand, SinglePlayerReplay} {
+	for _, context := range []CommandContext{OnlineCommand, SinglePlayerReplay} {
+		for _, v := range seatSchemaVersionsFor(context) {
 			for k := 0; k < 256; k++ {
 				if seatCodecKind(seatCodec{v, context}, SeatCommandKind(k)) == "" && !laid[key{v, context, SeatCommandKind(k)}] {
 					t.Errorf("kind %d has a version-%d payload in context %d but no layout case", k, v, context)
@@ -382,8 +410,8 @@ func TestSeatCommandWireLayouts(t *testing.T) {
 // entry points, which speak netproto.CommandSchemaVersion. Older versions
 // refuse exactly the kinds added after them.
 func TestSeatCommandNewVersionsKeepEarlierPayloads(t *testing.T) {
-	if netproto.CommandSchemaVersion != seatSchemaV5 {
-		t.Fatalf("this build speaks command schema version %d, want 5", netproto.CommandSchemaVersion)
+	if netproto.ReplaySchemaVersion != seatSchemaV6 {
+		t.Fatalf("this build records command schema version %d, want 6", netproto.ReplaySchemaVersion)
 	}
 	for _, c := range seatWireLayouts() {
 		got, err := EncodeSeatCommand(c.context, c.command)
@@ -393,14 +421,14 @@ func TestSeatCommandNewVersionsKeepEarlierPayloads(t *testing.T) {
 		if !checkSeatDecodeEverywhere(t, c.wire) {
 			t.Fatalf("%s: decoded nowhere", c.name)
 		}
-		for _, version := range seatSchemaVersions() {
+		for _, version := range seatSchemaVersionsFor(c.context) {
 			accepted := checkSeatDecode(t, version, c.context, c.wire)
 			if accepted != (version >= c.first()) {
 				t.Fatalf("%s: version %d accepted %v", c.name, version, accepted)
 			}
 		}
 	}
-	for _, v := range []uint16{0, netproto.CommandSchemaVersion + 1, math.MaxUint16} {
+	for _, v := range []uint16{0, netproto.ReplaySchemaVersion + 1, math.MaxUint16} {
 		for _, context := range []CommandContext{OnlineCommand, SinglePlayerReplay} {
 			if _, err := EncodeSeatCommandVersion(v, context, SeatCommand{Kind: SeatATM}); err == nil || !strings.Contains(err.Error(), "logical path version") {
 				t.Errorf("version %d encoded: %v", v, err)
@@ -451,7 +479,7 @@ func seatMutationSeeds(t testing.TB) []seatWireCase {
 func TestSeatCommandTruncationsAndFlips(t *testing.T) {
 	accepted := 0
 	for _, c := range seatMutationSeeds(t) {
-		for _, v := range seatSchemaVersions() {
+		for _, v := range seatSchemaVersionsFor(c.context) {
 			if v < c.first() {
 				continue
 			}
@@ -734,7 +762,7 @@ func TestSeatCommandCodecRefusals(t *testing.T) {
 		for _, context := range contexts {
 			if _, err := EncodeSeatCommand(context, tc.c); err == nil {
 				t.Errorf("%s: encoded in context %d", tc.name, context)
-			} else if !strings.Contains(err.Error(), "logical path ") || !strings.Contains(err.Error(), fmt.Sprintf("providers searched [command schema v%d ", netproto.CommandSchemaVersion)) {
+			} else if !strings.Contains(err.Error(), "logical path ") || !strings.Contains(err.Error(), fmt.Sprintf("providers searched [command schema v%d ", seatWireVersion(context))) {
 				t.Errorf("%s: diagnostic shape %q", tc.name, err)
 			}
 		}

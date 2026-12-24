@@ -114,14 +114,26 @@ const (
 // payload it returns always decodes back to c (with an online negative-zero
 // amount spelled as zero).
 func EncodeSeatCommand(context CommandContext, c SeatCommand) ([]byte, error) {
-	return EncodeSeatCommandVersion(netproto.CommandSchemaVersion, context, c)
+	return EncodeSeatCommandVersion(seatWireVersion(context), context, c)
 }
 
 // DecodeSeatCommand reads a payload in the context the admitted session or
 // replay header supplies, in the command schema version this build speaks.
 // It returns no partially valid value.
 func DecodeSeatCommand(context CommandContext, payload []byte) (SeatCommand, error) {
-	return DecodeSeatCommandVersion(netproto.CommandSchemaVersion, context, payload)
+	return DecodeSeatCommandVersion(seatWireVersion(context), context, payload)
+}
+
+// seatWireVersion is the newest command schema version a context may speak.
+// Online play is negotiated between seats and stops at CommandSchemaVersion;
+// a single-player recording is this build's own file and speaks the newest
+// recording format, which one version past the negotiated one adds the spawn
+// command's facing byte.
+func seatWireVersion(context CommandContext) uint16 {
+	if context == SinglePlayerReplay {
+		return netproto.ReplaySchemaVersion
+	}
+	return netproto.CommandSchemaVersion
 }
 
 // EncodeSeatCommandVersion is EncodeSeatCommand in a negotiated command
@@ -185,8 +197,8 @@ type seatCodec struct {
 
 func newSeatCodec(version uint16, context CommandContext) (seatCodec, error) {
 	sc := seatCodec{version: version, context: context}
-	if version < seatSchemaV1 || version > netproto.CommandSchemaVersion {
-		return sc, seatCodecError(sc, "version", fmt.Sprintf("a command schema version %d..%d, negotiated outside the payload", seatSchemaV1, netproto.CommandSchemaVersion))
+	if version < seatSchemaV1 || version > seatWireVersion(context) {
+		return sc, seatCodecError(sc, "version", fmt.Sprintf("a command schema version %d..%d, negotiated outside the payload", seatSchemaV1, seatWireVersion(context)))
 	}
 	if context != OnlineCommand && context != SinglePlayerReplay {
 		return sc, seatCodecError(sc, "context", "OnlineCommand or SinglePlayerReplay, supplied by the admitted session or replay header")

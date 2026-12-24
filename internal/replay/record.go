@@ -45,6 +45,10 @@ func SinglePlayerHeader(s *session.Session, config session.EffectiveMatchConfig)
 	// refusals are the content and map fields it cannot establish, filled
 	// (content) or left zero (map) below.
 	h.Identity, _ = session.MatchJoin{Config: config, Mod: r.Mod}.Identity()
+	// A single-player recording is this build's own file, so it speaks the
+	// newest recording format even though the negotiated online schema, and
+	// with it every networked seat's number, stays where it is.
+	h.Identity.Protocol = netproto.ReplaySchemaVersion
 	h.Identity.Build = advisoryBuild()
 	if digest, ok := s.SimulationContentDigest(); ok {
 		h.Identity.Content = digest

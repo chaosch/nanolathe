@@ -447,6 +447,9 @@ func TestProtocolConstants(t *testing.T) {
 	if CommandSchemaVersion != 5 {
 		t.Fatalf("command schema version %d, want 5", CommandSchemaVersion)
 	}
+	if ReplaySchemaVersion != 6 {
+		t.Fatalf("replay schema version %d, want 6", ReplaySchemaVersion)
+	}
 	if MaxCommandBytes != 4194304 || MaxKeyBytes != 255 || DigestBytes != 32 || IDBytes != 16 || AmountBytes != 4 {
 		t.Fatal("a version-1 primitive's limit moved")
 	}

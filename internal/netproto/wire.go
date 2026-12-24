@@ -28,9 +28,18 @@ import (
 // under it. Version 3 adds temporary economy activity controls. Version 4
 // adds the allied map ink annotation and its eraser. Version 5 adds the
 // transport route command: the load/drop rectangle pairs a seat's carriers
-// shuttle between, created, moved, deleted and staffed from one command. All
-// versions are written in this package's version-1 primitives.
+// shuttle between, created, moved, deleted and staffed from one command.
+// All versions are written in this package's version-1 primitives.
 const CommandSchemaVersion uint16 = 5
+
+// ReplaySchemaVersion is the command schema version single-player recordings
+// are written and read in. Version 6 adds the spawn command's structure facing
+// byte after its point, so a placed unit replays with the turn its producer
+// aimed. It is a recording-format increment only: online play never produces a
+// spawn command (CaptureOnlineCommand refuses it), so the negotiated
+// CommandSchemaVersion stays 5 and a networked seat's number does not move for
+// a single-player feature.
+const ReplaySchemaVersion uint16 = 6
 
 // Protocol limits of the version-1 primitives (§7.4.1), unchanged by command
 // schema version 2. They are Nanolathe protocol limits, not retail constants.

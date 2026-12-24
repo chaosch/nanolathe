@@ -83,7 +83,15 @@ func Compose(h Header, c Content) (*session.Session, error) {
 	if recorded.Protocol >= 1 && recorded.Protocol < netproto.CommandSchemaVersion {
 		recorded.Protocol = netproto.CommandSchemaVersion
 	}
-	if err := session.CompareMatchIdentity(session.MatchJoin{Inputs: inputs, Config: config, Mod: c.Mod}, recorded); err != nil {
+	// A single-player recording speaks this build's recording schema, which runs
+	// a version ahead of the negotiated online one; what a recording needs is
+	// its content, mod and rules, so its own format number is not compared with
+	// the number a networked seat negotiates.
+	compared := recorded
+	if !h.Kind.Online() {
+		compared.Protocol = netproto.CommandSchemaVersion
+	}
+	if err := session.CompareMatchIdentity(session.MatchJoin{Inputs: inputs, Config: config, Mod: c.Mod}, compared); err != nil {
 		return nil, compatibilityError("header.identity", "the recorded identity", err)
 	}
 	var s *session.Session
