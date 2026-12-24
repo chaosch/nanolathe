@@ -601,6 +601,12 @@ func (b *battleSession) handleBattleShortcuts(in *input.State, cl *client.Client
 		if kbd.KeyDown(input.KeyN) && !kbd.HasShift() {
 			b.cycleNextUnvisitedUnit()
 		}
+		// Insert raises the last +unit's placement ghost again at the current
+		// pointer (battle_cheat_place.go). It is a repeat of the aim, never a
+		// submission: the unit still lands on the next left click.
+		if kbd.KeyDown(input.KeyInsert) && !kbd.HasShift() {
+			b.repeatLastPlacement()
+		}
 	}
 	// The "label every unit" bit. Retail's dispatcher has a case for each of
 	// five character tokens — `!` `#` `*` `` ` `` `~` — and every one of them

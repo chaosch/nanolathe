@@ -190,6 +190,10 @@ func (r *Reader) Err() error { return r.err }
 // Offset is the next byte to read.
 func (r *Reader) Offset() int { return r.off }
 
+// Remaining is how many bytes are left, for a payload whose last field a
+// version made optional.
+func (r *Reader) Remaining() int { return len(r.b) - r.off }
+
 // Fail records a refusal at the current offset, unless one is recorded.
 func (r *Reader) Fail(expected string) { r.FailAt(r.off, expected) }
 

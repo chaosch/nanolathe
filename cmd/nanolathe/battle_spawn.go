@@ -69,9 +69,24 @@ func (b *battleSession) armUnitPlacement(unit string) {
 	}
 	mouse := b.cl.Input().Mouse
 	b.updateCheatPlacement(int32(mouse.X), int32(mouse.Y))
+	b.lastPlaceUnit = b.cheatPlace.key
 	if ring := b.messageRing(); ring != nil {
 		ring.Append("Click to place "+unit+", right-click to cancel", 2, 0, 10, b.currentTick())
 	}
+}
+
+// repeatLastPlacement is the Insert key: it raises the ghost for the unit the
+// last +<unit> line named, at the pointer the player is holding now. It is
+// silent when nothing has been aimed yet or the name no longer resolves, since
+// Insert is not a command line and has nowhere to report to.
+func (b *battleSession) repeatLastPlacement() {
+	if b == nil || b.sess == nil || b.cat == nil || b.lastPlaceUnit == "" {
+		return
+	}
+	if _, ok := b.cat.Unit(b.lastPlaceUnit); !ok {
+		return
+	}
+	b.armUnitPlacement(b.lastPlaceUnit)
 }
 
 // Capture access and the submission point before TALK closes. Only accepted
@@ -88,6 +103,7 @@ func (b *battleSession) developerSpawnChatCommand(words []string) bool {
 	if len(words) == 1 && b.armCheatPlacement(words[0]) {
 		mouse := b.cl.Input().Mouse
 		b.updateCheatPlacement(int32(mouse.X), int32(mouse.Y))
+		b.lastPlaceUnit = b.cheatPlace.key
 		if ring := b.messageRing(); ring != nil {
 			ring.Append("Click to place "+words[0]+", right-click to cancel", 2, 0, 10, b.currentTick())
 		}

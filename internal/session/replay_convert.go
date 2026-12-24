@@ -385,7 +385,8 @@ func (k *replayConversion) convert(c *HumanCommand) (SeatCommand, error) {
 		// The catalog lookup is by canonical key (Catalog.Unit).
 		p := &c.Spawn
 		out.Kind = SeatSpawn
-		out.Spawn = SpawnPayload{Unit: content.CanonicalKey(p.Unit), Position: CommandPoint{X: p.X, Y: p.Y, Z: p.Z}}
+		out.Spawn = SpawnPayload{Unit: content.CanonicalKey(p.Unit), Position: CommandPoint{X: p.X, Y: p.Y, Z: p.Z},
+			Facing: p.Facing, FacingPresent: true}
 	case HumanDeveloperSpawn:
 		// The pattern matcher folds ASCII case (developerUnitPattern) but
 		// does not trim, so only a pattern the canonical form merely folds

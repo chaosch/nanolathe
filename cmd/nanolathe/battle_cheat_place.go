@@ -68,6 +68,9 @@ func (b *battleSession) armCheatPlacement(key string) bool {
 	if !found || def == nil {
 		return false
 	}
+	// A fresh pick starts on the turn this product was last left on, exactly as
+	// a build pick does, so the ghost opens turned the way the player aims.
+	b.beginPlacementFacing(def)
 	_, footX, footZ := b.communityPlacementGeometry(def)
 	b.disarmPlacement()
 	b.cheatPlace = &cheatPlacement{key: key, footX: footX, footZ: footZ}
@@ -105,7 +108,7 @@ func (b *battleSession) updateCheatPlacement(mx, my int32) {
 	wx, wy, wz := b.cursorWorld(mx, my)
 	cellX, cellZ := world.PlacementAnchor(wx, wz, p.footX, p.footZ)
 	p.cellX, p.cellZ, p.siteH = cellX, cellZ, int32(wy>>16)
-	_, _, _, reason := b.sess.PreviewSpawnPlacement(def, wx, wy, wz)
+	_, _, _, reason := b.sess.PreviewSpawnPlacement(def, wx, wy, wz, b.communityPlacementFacing(def))
 	p.visible = true
 	p.reason = reason
 	p.ok = reason == ""
@@ -121,9 +124,11 @@ func (b *battleSession) commitCheatPlacement() bool {
 	}
 	x, z := world.PlacementCenter(p.cellX, p.cellZ, p.footX, p.footZ)
 	y := numeric.Fixed(int64(p.siteH) << 16)
+	// The turn travels with the request: the creator faces the new unit the way
+	// the ghost's arrow pointed, not always south.
 	_ = b.enqueueLocalBattleCommand(session.HumanCommand{
 		Kind:  session.HumanSpawn,
-		Spawn: session.HumanSpawnCommand{Unit: p.key, X: x, Y: y, Z: z},
+		Spawn: session.HumanSpawnCommand{Unit: p.key, X: x, Y: y, Z: z, Facing: uint8(b.cheatPlacementFacing())},
 	})
 	return true
 }
@@ -146,4 +151,43 @@ func (b *battleSession) drawCheatGhost(c *client.Client) {
 	btm := t + p.footZ*16
 	left, top, right, bottom := b.siteRectToScreen(l, t, r, btm, p.siteH)
 	b.drawFacingArrow(c, left, top, right, bottom, b.cheatPlacementFacing(), col)
+	b.drawCheatUnitPreview(c, p)
+}
+
+// drawCheatUnitPreview records the pending unit's own body at the ghost's site,
+// so the player sees which unit is about to appear rather than a bare footprint
+// arrow. It reuses the build cursor's placement preview (community patch engine
+// CP-UD-2) and gives the body the local player's colour. A preview preference of
+// Off still draws the full body: telling the player which unit this is, is the
+// whole point of the ghost, so it is never the optional decoration the build
+// preview is.
+func (b *battleSession) drawCheatUnitPreview(c *client.Client, p *cheatPlacement) {
+	if b == nil || c == nil || b.cat == nil || p == nil {
+		return
+	}
+	def, ok := b.cat.Unit(p.key)
+	if !ok || def == nil || def.ObjectName == "" {
+		return
+	}
+	cur, ok := b.presentedSnapshot(c)
+	if !ok || cur == nil {
+		return
+	}
+	style := client.CommunityPreviewStyle(b.hostPreferences().NanoframePreview)
+	if style != client.CommunityPreviewPulse && style != client.CommunityPreviewFull && style != client.CommunityPreviewWireframe {
+		style = client.CommunityPreviewFull
+	}
+	owner := cur.Selection.LocalPlayer
+	var color uint8
+	known := int(owner) < len(cur.Players) && cur.Players[owner].Present
+	if known {
+		color = cur.Players[owner].Logo
+	}
+	facing := b.cheatPlacementFacing()
+	x, z := world.PlacementCenter(p.cellX, p.cellZ, p.footX, p.footZ)
+	c.DrawCommunityBuildPreview(client.CommunityPreviewOptions{
+		Definition: def, Facing: uint8(facing), Heading: units.HeadingWithFacing(32768, facing),
+		Owner: owner, OwnerColor: color, ColorKnown: known,
+		X: x, Y: numeric.FixedFromInt(int64(p.siteH)), Z: z, Style: style,
+	})
 }

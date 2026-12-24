@@ -3,55 +3,75 @@ package main
 import (
 	"testing"
 
+	"github.com/nanolathe-gg/nanolathe/internal/construction"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
-// Insert recalls the last +command into the open TALK editor so a cheat is
-// edited and confirmed instead of retyped. It only fires while the editor holds
-// the capture, and repeating it re-recalls rather than appending.
-func TestInsertRecallsLastCommandIntoTalk(t *testing.T) {
+// Insert raises the last +unit's ghost again at the pointer the player holds
+// now, so a cheat placement is repeated without retyping the line. It repeats
+// the aim only: the unit still lands on the next left click.
+func TestInsertRepeatsLastPlacementAtPointer(t *testing.T) {
 	d := newTalkHistoryDriver(t)
+	d.b.cl.Input().Mouse.SetPosition(320, 200)
 	d.step(historyKey(input.KeyEnter))
-	d.step(historyPaste("+atm"))
+	d.step(historyPaste("+armfav"))
 	d.step(historyKey(input.KeyEnter))
-	if d.b.chat.lastCommand != "atm" {
-		t.Fatalf("last command = %q", d.b.chat.lastCommand)
+	if !d.b.cheatPlacementArmed() {
+		t.Fatal("the line did not arm the ghost")
 	}
-	d.step(historyKey(input.KeyEnter))
-	if !d.b.chat.active {
-		t.Fatal("Enter did not reopen TALK")
+	d.step(historyKey(input.KeyEscape))
+	if d.b.cheatPlacementArmed() {
+		t.Fatal("Escape did not cancel the ghost")
 	}
+	d.b.cl.Input().Mouse.SetPosition(260, 210)
 	d.step(historyKey(input.KeyInsert))
-	if got := d.b.hud.talkPanel.TextOf("TALK"); got != "+atm" {
-		t.Fatalf("Insert recalled %q, want %q", got, "+atm")
+	if !d.b.cheatPlacementArmed() || d.b.cheatPlace.key != "armfav" {
+		t.Fatalf("Insert did not repeat the placement: %+v", d.b.cheatPlace)
 	}
-	// Recall replaces the editor's text, so a second press is idempotent
-	// rather than doubling the prefix.
-	d.step(historyKey(input.KeyInsert))
-	if got := d.b.hud.talkPanel.TextOf("TALK"); got != "+atm" {
-		t.Fatalf("second Insert produced %q", got)
+	if !d.b.cheatPlace.visible {
+		t.Fatal("the repeated ghost did not take the pointer's site")
 	}
-	// The recalled line stays editable and commits like any typed line.
-	d.step(historyKey(input.KeyEnter))
-	if d.b.chat.active {
-		t.Fatal("Enter did not commit the recalled line")
+	for _, command := range d.b.sess.PendingHumanCommands() {
+		if command.Kind == session.HumanSpawn {
+			t.Fatalf("Insert submitted a spawn instead of arming the ghost: %+v", command.Spawn)
+		}
 	}
-	if d.b.chat.lastCommand != "atm" {
-		t.Fatalf("committed line = %q", d.b.chat.lastCommand)
+	// The repeat is a placement like any other: one click places the unit.
+	in := d.b.cl.Input()
+	in.Mouse.SetButton(input.MouseButtonLeft, true)
+	d.b.viewerStep(0, d.b.cl)
+	in.Mouse.SetButton(input.MouseButtonLeft, false)
+	d.b.viewerStep(0, d.b.cl)
+	spawns := 0
+	for _, command := range d.b.sess.PendingHumanCommands() {
+		if command.Kind == session.HumanSpawn && command.Spawn.Unit == "armfav" {
+			spawns++
+		}
+	}
+	if spawns != 1 {
+		t.Fatalf("spawn requests = %d", spawns)
 	}
 }
 
-// Insert with no last command keeps the editor's own behaviour: the token
-// reaches the widget and nothing is recalled.
-func TestInsertWithoutLastCommandLeavesEditorAlone(t *testing.T) {
+// +spawn <unit> feeds the same repeat, and Insert stays silent before anything
+// has been aimed.
+func TestInsertRepeatsSpawnCommandAndIgnoresEmpty(t *testing.T) {
 	d := newTalkHistoryDriver(t)
-	d.step(historyKey(input.KeyEnter))
-	d.step(historyPaste("draft"))
+	d.b.cl.Input().Mouse.SetPosition(320, 200)
 	d.step(historyKey(input.KeyInsert))
-	if got := d.b.hud.talkPanel.TextOf("TALK"); got != "draft" {
-		t.Fatalf("the token was consumed: editor holds %q", got)
+	if d.b.cheatPlacementArmed() {
+		t.Fatal("Insert armed a ghost with no earlier placement")
+	}
+	d.step(historyKey(input.KeyEnter))
+	d.step(historyPaste("+spawn armfav"))
+	d.step(historyKey(input.KeyEnter))
+	d.step(historyKey(input.KeyEscape))
+	d.step(historyKey(input.KeyInsert))
+	if !d.b.cheatPlacementArmed() || d.b.cheatPlace.key != "armfav" {
+		t.Fatalf("Insert did not repeat +spawn: %+v", d.b.cheatPlace)
 	}
 }
 
@@ -64,10 +84,10 @@ func TestCheatPlacementRejectsOffMapSite(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture unit missing")
 	}
-	if _, _, _, reason := b.sess.PreviewSpawnPlacement(def, -10<<16, 0, -10<<16); reason == "" {
+	if _, _, _, reason := b.sess.PreviewSpawnPlacement(def, -10<<16, 0, -10<<16, units.FacingSouth); reason == "" {
 		t.Fatal("an off-map point was admitted")
 	}
-	if _, _, _, reason := b.sess.PreviewSpawnPlacement(def, 160<<16, 0, 160<<16); reason != "" {
+	if _, _, _, reason := b.sess.PreviewSpawnPlacement(def, 160<<16, 0, 160<<16, units.FacingSouth); reason != "" {
 		t.Fatalf("a legal point was refused: %s", reason)
 	}
 }
@@ -179,5 +199,44 @@ func TestCheatPlacementSiteHeightMatchesTerrain(t *testing.T) {
 	pending := b.sess.PendingHumanCommands()
 	if len(pending) != 1 || pending[0].Spawn.Y != numeric.Fixed(int64(b.cheatPlace.siteH)<<16) {
 		t.Fatalf("spawn request = %+v", pending)
+	}
+}
+// The build rotation key turns the cheat ghost too: the arrow, the footprint
+// and the landed facing all follow it, so one shortcut serves both ghosts.
+func TestCheatPlacementRotationKeyTurnsGhostAndLandsTurned(t *testing.T) {
+	d := newTalkHistoryDriver(t)
+	d.b.sess.Community.StructureRotation = true
+	d.b.sess.Build = construction.NewService(d.b.sess.World, d.b.sess.Catalog, d.b.sess.Units, d.b.sess.Econ)
+	d.b.sess.Build.Rules = construction.CommunityRules{}
+	d.b.sess.Build.Community.StructureRotation = true
+	d.b.cl.Input().Mouse.SetPosition(320, 200)
+	d.step(historyKey(input.KeyEnter))
+	d.step(historyPaste("+armsolar"))
+	d.step(historyKey(input.KeyEnter))
+	if !d.b.cheatPlacementArmed() {
+		t.Fatal("the line did not arm the ghost")
+	}
+	if got := d.b.cheatPlacementFacing(); got != units.FacingSouth {
+		t.Fatalf("fresh ghost facing = %d, want south", got)
+	}
+	if !d.b.cycleCommunityPlacementFacing(1, 320, 200) {
+		t.Fatal("the rotation key was refused for the cheat ghost")
+	}
+	turned := d.b.cheatPlacementFacing()
+	if turned == units.FacingSouth {
+		t.Fatal("the cheat ghost did not turn")
+	}
+	in := d.b.cl.Input()
+	in.Mouse.SetButton(input.MouseButtonLeft, true)
+	d.b.viewerStep(0, d.b.cl)
+	in.Mouse.SetButton(input.MouseButtonLeft, false)
+	d.b.viewerStep(0, d.b.cl)
+	if d.b.cheatPlacementArmed() {
+		t.Fatal("the click did not retire the ghost")
+	}
+	for _, command := range d.b.sess.PendingHumanCommands() {
+		if command.Kind == session.HumanSpawn && command.Spawn.Facing != uint8(turned) {
+			t.Fatalf("spawn facing = %d, want the ghost's %d", command.Spawn.Facing, turned)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
 	"github.com/nanolathe-gg/nanolathe/internal/mission"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
 )
 
@@ -41,7 +42,11 @@ func (s *Session) applySpawnCommand(c HumanSpawnCommand, owner uint8, tick uint3
 		say(reason)
 		return
 	}
-	h, err := s.Units.Create(def, owner, x, y, z)
+	facing := units.StructureFacing(c.Facing)
+	if facing > units.FacingWest {
+		facing = units.FacingSouth
+	}
+	h, err := s.Units.CreateFacing(def, owner, x, y, z, facing)
 	if err != nil {
 		say("Cannot spawn: unit limit reached or unit assets unavailable")
 		return
@@ -64,6 +69,19 @@ func (s *Session) applySpawnCommand(c HumanSpawnCommand, owner uint8, tick uint3
 // [08 R-ENTRY-01 §6]. The one refusal here is Nanolathe's: a captured point
 // off the map, which retail's pointer, confined to the clamped view, could
 // not supply. It draws nothing.
+// orientedFootprint is the definition's footprint as the requested facing
+// leaves it: a turned structure occupies its swapped cells, a square or a
+// mobile is unchanged. The fallback keeps the plain footprint when the
+// catalog cannot be consulted.
+func orientedFootprint(cat *content.Catalog, def *content.UnitDef, facing units.StructureFacing) (int32, int32) {
+	if def != nil {
+		if footX, footZ := units.OrientedFootprint(def, facing); footX > 0 && footZ > 0 {
+			return footX, footZ
+		}
+	}
+	return world.FootprintForUnit(cat, def)
+}
+
 func (s *Session) spawnCommandPlacement(def *content.UnitDef, px, py, pz numeric.Fixed) (x, y, z numeric.Fixed, reason string) {
 	// Cells are sixteen world units: the 16.16 point shifted right by 20.
 	cx, cz := int64(px>>20), int64(pz>>20)
@@ -80,7 +98,7 @@ func (s *Session) spawnCommandPlacement(def *content.UnitDef, px, py, pz numeric
 // visibility gate, because the cheat places the player's own unit rather than
 // a construction order the local slot has to be able to see. An empty reason
 // admits the returned position.
-func (s *Session) PreviewSpawnPlacement(def *content.UnitDef, px, py, pz numeric.Fixed) (x, y, z numeric.Fixed, reason string) {
+func (s *Session) PreviewSpawnPlacement(def *content.UnitDef, px, py, pz numeric.Fixed, facing units.StructureFacing) (x, y, z numeric.Fixed, reason string) {
 	if def == nil {
 		return 0, 0, 0, "Cannot spawn: unknown unit"
 	}
@@ -90,9 +108,9 @@ func (s *Session) PreviewSpawnPlacement(def *content.UnitDef, px, py, pz numeric
 		// gates and drops only the slope, height and water aggregates that
 		// profile would have supplied. Without this a MOD unit missing its
 		// movement class could never be aimed anywhere.
-		return s.spawnSite(def, px, py, pz, true)
+		return s.spawnSite(def, px, py, pz, facing, true)
 	}
-	return s.checkSpawnPlacement(def, px, py, pz)
+	return s.spawnSite(def, px, py, pz, facing, false)
 }
 
 // checkSpawnPlacement is the Survival director's site validation
@@ -101,17 +119,17 @@ func (s *Session) PreviewSpawnPlacement(def *content.UnitDef, px, py, pz numeric
 // command no longer uses it; it places as retail's spawn handler does. It
 // draws nothing. An empty reason admits the returned position.
 func (s *Session) checkSpawnPlacement(def *content.UnitDef, px, py, pz numeric.Fixed) (x, y, z numeric.Fixed, reason string) {
-	return s.spawnSite(def, px, py, pz, false)
+	return s.spawnSite(def, px, py, pz, units.FacingSouth, false)
 }
 
 // spawnSite holds the site predicate both callers share. loose drops the
 // movement-profile aggregates and keeps every other gate, for definitions the
 // movement table does not classify.
-func (s *Session) spawnSite(def *content.UnitDef, px, py, pz numeric.Fixed, loose bool) (x, y, z numeric.Fixed, reason string) {
+func (s *Session) spawnSite(def *content.UnitDef, px, py, pz numeric.Fixed, facing units.StructureFacing, loose bool) (x, y, z numeric.Fixed, reason string) {
 	// Reuse mission placement for structure snapping and authored waterline
 	// height; mobiles retain the captured terrain point [08 R-ENTRY-01 §6].
 	x, y, z = missionPlacementPosition(s.World, def, mission.UnitPlacement{X: int32(px), Y: int32(py), Z: int32(pz)})
-	fx, fz := world.FootprintForUnit(s.Catalog, def)
+	fx, fz := orientedFootprint(s.Catalog, def, facing)
 	extent, err := world.NewFootprintExtent(fx, fz)
 	if err != nil {
 		return 0, 0, 0, "Cannot spawn: invalid unit footprint"

@@ -260,6 +260,9 @@ type battleSession struct {
 	// cheatPlace is the pending placement ghost a single-player +<unit> line
 	// raised (battle_cheat_place.go). It is nil unless that ghost is armed.
 	cheatPlace *cheatPlacement
+	// lastPlaceUnit is the unit the last +<unit> line named, which Insert
+	// raises again as a fresh ghost without retyping the line.
+	lastPlaceUnit string
 	// iconRoots is where an empty strategicIconConfig preference looks for
 	// the running content's icon configuration (DESIGN_GPU_RENDERER §18.7).
 	iconRoots []string

@@ -105,10 +105,23 @@ func (b *battleSession) communityPlacementGeometry(def *content.UnitDef) (units.
 // Fewer than two choices is a true no-op: the shortcut remains unconsumed and
 // the retained facing is unchanged (community patch engine CP-CON-5).
 func (b *battleSession) cycleCommunityPlacementFacing(direction int, mx, my int32) bool {
-	if b == nil || b.sess == nil || b.sess.Build == nil || !b.battleState().PlacementArmed() || b.cat == nil {
+	if b == nil || b.sess == nil || b.sess.Build == nil || b.cat == nil {
 		return false
 	}
-	def, ok := b.cat.Unit(b.battleState().Input.BuildDef)
+	// The rotation key serves both ghosts: the build placement and the
+	// single-player spawn cheat raise the same arrow over the same footprint,
+	// so one shortcut turns whichever is armed and nothing else.
+	cheat := b.cheatPlacementArmed()
+	if !b.battleState().PlacementArmed() && !cheat {
+		return false
+	}
+	var def *content.UnitDef
+	var ok bool
+	if cheat {
+		def, ok = b.cat.Unit(b.cheatPlace.key)
+	} else {
+		def, ok = b.cat.Unit(b.battleState().Input.BuildDef)
+	}
 	if !ok || def == nil {
 		return false
 	}
@@ -134,9 +147,14 @@ func (b *battleSession) cycleCommunityPlacementFacing(direction int, mx, my int3
 		b.communityPlacement.facing = candidate
 		b.rememberPlacementFacing(def)
 		_, footX, footZ := b.communityPlacementGeometry(def)
-		state := &b.battleState().Input
-		state.BuildFootX, state.BuildFootZ = footX, footZ
-		b.updatePlacement(mx, my)
+		if cheat {
+			b.cheatPlace.footX, b.cheatPlace.footZ = footX, footZ
+			b.updateCheatPlacement(mx, my)
+		} else {
+			state := &b.battleState().Input
+			state.BuildFootX, state.BuildFootZ = footX, footZ
+			b.updatePlacement(mx, my)
+		}
 		if ring := b.messageRing(); ring != nil {
 			directions := [...]string{"S", "E", "N", "W"}
 			ring.PostSilent("Build facing: "+directions[candidate], 0, b.currentTick())
