@@ -7978,3 +7978,7 @@ __pycache__/
 /pkg/mod/golang.org/x/tools@v0.49.0/PATENTS
 /pkg/mod/golang.org/x/tools@v0.49.0/README.md
 /pkg/sumdb/sum.golang.org/latest
+
+# JetBrains
+.idea/
+*.iml
