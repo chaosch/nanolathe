@@ -371,10 +371,18 @@ func routeCarrierClass(u *units.Unit) (needsWater, beach bool) {
 	if u == nil || u.Def == nil {
 		return false, false
 	}
-	if u.Def.MinWaterDepth > 0 {
-		return true, false
+	// A hull that can drive out of the sea works an edge of the box, whatever
+	// depth it wants under it: TA:Escalation's hovercraft transports declare
+	// MinWaterDepth=12 just like the keel hulls do (ARMTHOVR and CORTHOVR carry
+	// both MinWaterDepth=12 and canhover=1), so reading the class off the depth
+	// alone sent both of them down the one water side a bank box has and queued
+	// them on the edge the ships work instead of standing one above and one
+	// below the yard. canhover and amphibious are the two flags that say a hull
+	// can leave the water, and they outrank the depth it floats in.
+	if u.Def.CanHover || u.Def.Amphibious {
+		return false, true
 	}
-	return false, u.Def.CanHover || u.Def.Amphibious
+	return u.Def.MinWaterDepth > 0 || u.Def.Floater, false
 }
 
 // routeDry reports whether a point stands above the sea line. It is what tells
@@ -639,22 +647,35 @@ func (s *Session) routeSpreadBerths(box orders.RouteRect, u *units.Unit, sides [
 	if len(sides) == 0 {
 		return 0, 0, false
 	}
-	plan := routeSidePlan(count, sides, box)
-	start := 0
-	for i, side := range sides {
-		share := plan[i]
-		if index < start+share {
-			if x, z, ok := place(side, index-start, share); ok {
-				return x, z, true
+	// A side that cannot hold its share leaves the plan and the class is
+	// re-planned over the sides left, so the hull moves on to the next side that
+	// can take it. Offering it to the first side of the pool instead is what put
+	// a pair of hulls both on the top edge: the bottom edge refused its one hull
+	// and the fallback gave that hull rank one of two on the top edge, which the
+	// top edge took.
+	usable := append([]int(nil), sides...)
+	for len(usable) > 0 {
+		plan := routeSidePlan(count, usable, box)
+		start := 0
+		refused := -1
+		for i, side := range usable {
+			share := plan[i]
+			if share == 0 {
+				continue
 			}
-			break
+			if index < start+share {
+				if x, z, ok := place(side, index-start, share); ok {
+					return x, z, true
+				}
+				refused = i
+				break
+			}
+			start += share
 		}
-		start += share
-	}
-	for _, side := range sides {
-		if x, z, ok := place(side, index, count); ok {
-			return x, z, true
+		if refused < 0 {
+			return 0, 0, false
 		}
+		usable = append(usable[:refused], usable[refused+1:]...)
 	}
 	return 0, 0, false
 }
@@ -768,9 +789,18 @@ func (s *Session) routeMatchingSides(r *orders.TransportRoute, box orders.RouteR
 // the back, so the two classes never queue for one berth.
 func (s *Session) routeBeachSides(r *orders.TransportRoute, box orders.RouteRect) []int {
 	taken := map[int]bool{}
-	if s.routeHasKeelHull(r) {
-		for _, side := range s.routeMatchingSides(r, box, true, nil) {
-			taken[side] = true
+	if lead := s.routeClassLead(r, true); lead != nil {
+		// Only the water side a ship is actually berthed on is out of reach: the
+		// ship class plans its own berths over the water sides, and a water side
+		// no ship was given is still open ground for a hull that floats. Taking
+		// every water side left a pair of hovercraft one edge to share.
+		water := s.routeMatchingSides(r, box, true, nil)
+		n, _ := s.routeClassSlot(r, lead, true)
+		plan := routeSidePlan(n, water, box)
+		for i, side := range water {
+			if plan[i] > 0 {
+				taken[side] = true
+			}
 		}
 	}
 	pool := make([]int, 0, 4)

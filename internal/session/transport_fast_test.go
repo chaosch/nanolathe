@@ -3,6 +3,7 @@ package session
 import (
 	"testing"
 
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/movement"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -932,5 +933,134 @@ func TestTwoRoutesOverOneBoxPairSplitTheEdges(t *testing.T) {
 	if pa[0] != pb[0] || pa[1] == pb[1] {
 		t.Fatalf("marks %d,%d and %d,%d do not straddle the box",
 			int(pa[0])>>20, int(pa[1])>>20, int(pb[0])>>20, int(pb[1])>>20)
+	}
+}
+
+// terrainWithWaterEastOf lays a dry bank west of the coast and open water east
+// of it, the shape a bank box has: one side of the box stands on the sea.
+func terrainWithWaterEastOf(t *testing.T, coast int64) *world.Terrain {
+	t.Helper()
+	// Sea level 20 over a floor of 0 gives twenty cells of water: the fixture
+	// keel hull draws twelve, so the sea has to be deeper than that.
+	ter := &world.Terrain{CellW: 96, CellH: 96, SeaLevel: 20}
+	ter.Plot = make([]world.PlotCell, 96*96)
+	for z := int64(0); z < 96; z++ {
+		for x := int64(0); x < 96; x++ {
+			if x >= coast {
+				ter.Plot[z*96+x].SetHeight(0)
+				continue
+			}
+			ter.Plot[z*96+x].SetHeight(40)
+		}
+	}
+	if err := ter.ApplySchema(nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	return ter
+}
+
+// A hovercraft transport declares MinWaterDepth on top of canhover in
+// TA:Escalation, so the class has to be read from the flags that let a hull
+// drive out of the sea: both hovercraft stand one above and one below a box
+// with a single water side, and only the keel hull takes that side.
+func TestHoverTransportWithAMinWaterDepthWorksTheDryEdges(t *testing.T) {
+	s, carrierDef, _ := dispatchFixture(t)
+	hover := *carrierDef
+	hover.DefinitionHeader = content.DefinitionHeader{CanonicalKey: "armthovr"}
+	hover.UnitName = "ARMTHOVR"
+	hover.CanHover = true
+	hover.MinWaterDepth = 12
+	hover.FootprintX, hover.FootprintZ = 5, 5
+	ship := *carrierDef
+	ship.DefinitionHeader = content.DefinitionHeader{CanonicalKey: "armtship"}
+	ship.UnitName = "ARMTSHIP"
+	ship.Floater = true
+	ship.MinWaterDepth = 12
+	ship.FootprintX, ship.FootprintZ = 9, 9
+	s.Catalog.Units[hover.CanonicalKey] = &hover
+	s.Catalog.Units[ship.CanonicalKey] = &ship
+	s.World = terrainWithWaterEastOf(t, 51)
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	box := orders.RouteRect{X: at(30), Z: at(30), W: at(20), H: at(20)}
+	if s.World.HeightAt(at(56), at(40)) > 0 {
+		t.Fatal("terrain: the right of the box must be water")
+	}
+	if s.World.HeightAt(at(40), at(24)) <= 0 || s.World.HeightAt(at(40), at(56)) <= 0 {
+		t.Fatal("terrain: the top and bottom of the box must be dry")
+	}
+	a, err := s.Units.Create(&hover, 0, at(20), at(10), at(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Units.Create(&hover, 0, at(20), at(10), at(26))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keel, err := s.Units.Create(&ship, 0, at(20), at(10), at(40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, box, orders.RouteRect{X: at(70), Z: at(30), W: at(10), H: at(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []pool.Handle{a, b, keel} {
+		if err := s.routes.Assign(id, orders.RouteMember{Handle: h, AllocSeq: s.Units.Unit(h).AllocationSerial}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := s.routes.Route(id)
+	ax, az, okA := s.routeEdgeBerth(r, s.Units.Unit(a), box, routeSlot{})
+	bx, bz, okB := s.routeEdgeBerth(r, s.Units.Unit(b), box, routeSlot{})
+	if !okA || !okB {
+		t.Fatalf("hovercraft berths: %v %v", okA, okB)
+	}
+	above, below := az < box.Z, bz > box.Z+box.H
+	if bz < box.Z {
+		above, below = true, az > box.Z+box.H
+	}
+	if !above || !below {
+		t.Fatalf("hovercraft berths at (%d,%d) and (%d,%d), want one above and one below the box %d..%d",
+			int(ax)>>20, int(az)>>20, int(bx)>>20, int(bz)>>20, int(box.Z)>>20, int(box.Z+box.H)>>20)
+	}
+	sx, sz, ok := s.routeEdgeBerth(r, s.Units.Unit(keel), box, routeSlot{})
+	if !ok {
+		t.Fatal("the keel hull got no berth")
+	}
+	if sx <= box.X+box.W {
+		t.Fatalf("keel hull berthed at (%d,%d), want it on the water side east of %d", int(sx)>>20, int(sz)>>20, int(box.X+box.W)>>20)
+	}
+}
+
+// The edge a class is planned onto and the edge that ends up holding the hull
+// are the same edge: a side that cannot take its share drops out of the plan
+// instead of pushing every hull onto the first side of the pool.
+func TestSidePlanDoesNotPileRefusedHullsOnTheFirstEdge(t *testing.T) {
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	box := orders.RouteRect{X: at(14), Z: at(16), W: at(16), H: at(16)}
+	sides := []int{routeSideZMin, routeSideZMax, routeSideXMin, routeSideXMax}
+	refuse := routeSideZMax
+	var used []int
+	place := func(side, rank, count int) (numeric.Fixed, numeric.Fixed, bool) {
+		if side == refuse {
+			return 0, 0, false
+		}
+		used = append(used, side)
+		return numeric.Fixed(rank), numeric.Fixed(count), true
+	}
+	var s Session
+	for index := 0; index < 2; index++ {
+		if _, _, ok := s.routeSpreadBerths(box, nil, sides, index, 2, place); !ok {
+			t.Fatalf("hull %d got no berth", index)
+		}
+	}
+	if len(used) != 2 {
+		t.Fatalf("placements = %v", used)
+	}
+	if used[0] != routeSideZMin {
+		t.Fatalf("first hull on side %d, want the top edge", used[0])
+	}
+	if used[1] == routeSideZMin {
+		t.Fatal("the refused bottom edge sent the second hull back to the top edge")
 	}
 }

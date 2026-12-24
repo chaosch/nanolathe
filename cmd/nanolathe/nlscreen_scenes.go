@@ -938,9 +938,13 @@ func nlStageTransport(st *nlStage) {
 				// the scene never staged.
 				z := clear(zc + int32(k*2-1)*12*cell)
 				u = st.airOrUnit(name, s.LocalOwner, loadX+boxW/2, z, 0)
-			case def != nil && def.MinWaterDepth > 0:
+			case def != nil && !def.CanHover && !def.Amphibious && (def.MinWaterDepth > 0 || def.Floater):
 				// Middle of the canal, not the near bank: the run in is the
-				// crossing the scene is about.
+				// crossing the scene is about. Only a hull that cannot leave the
+				// water starts there: the berth rule reads canhover and
+				// amphibious first, so TA:Escalation's hovercraft transports
+				// (MinWaterDepth=12 and canhover=1 both) belong on the bank with
+				// the rest of the beaching class, not on the canal line.
 				z := clear(zc - 22*cell + int32(k)*44*cell)
 				midX := (x0 + x1) / 2
 				for _, dx := range []int32{0, 2 * cell, -2 * cell, 4 * cell, -4 * cell, 8 * cell, -8 * cell} {
@@ -949,12 +953,23 @@ func nlStageTransport(st *nlStage) {
 					}
 				}
 			default:
-				// A hull's breadth is three cells and the pair must not share a
-				// berth: eighteen cells between two beaching carriers is more
-				// than a hull body apart on either axis.
-				z := clear(zc + 26*cell + int32(k)*18*cell)
+				// One above the box and one below it, which is the pair of dry
+				// edges the berth rule gives a hull that drives and floats: the
+				// scene opens with each hull beside its own mark instead of with
+				// both on one bank. Twenty-six cells clear of the box line keeps
+				// them out of the cargo block, and the pair still splits by k so
+				// nothing opens in one clump.
+				z := clear(zc + int32(2*k-1)*26*cell)
 				if x := landX(loadX-2*cell, z); x != 0 {
 					u = placeExact(name, x, z, 3)
+				}
+				if u == nil {
+					// A bank too narrow for the upper mark falls back to the
+					// lower one, eighteen cells apart as before.
+					z = clear(zc + 26*cell + int32(k)*18*cell)
+					if x := landX(loadX-2*cell, z); x != 0 {
+						u = placeExact(name, x, z, 3)
+					}
 				}
 			}
 			if u == nil {
