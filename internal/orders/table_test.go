@@ -8,8 +8,8 @@ import (
 
 func TestDescriptorTable(t *testing.T) {
 	tbl := Table()
-	if len(tbl) != 69 {
-		t.Fatalf("table len %d, want 68 retail rows plus the Transport_Loop extension", len(tbl))
+	if len(tbl) != 68 {
+		t.Fatalf("table len %d, want the 68 retail rows", len(tbl))
 	}
 	if tbl[0].Name != "" {
 		t.Fatalf("index 0 name %q, want empty sentinel", tbl[0].Name)
@@ -157,14 +157,11 @@ func TestDescriptorTableMatchesResearch(t *testing.T) {
 	if len(researchRows) != 68 {
 		t.Fatalf("transcription has %d rows, want 68", len(researchRows))
 	}
-	if len(tbl) != len(researchRows)+1 {
-		t.Fatalf("table len %d, want %d retail rows plus one extension", len(tbl), len(researchRows))
+	if len(tbl) != len(researchRows) {
+		t.Fatalf("table len %d, want %d retail rows", len(tbl), len(researchRows))
 	}
 	if retailRows != len(researchRows) {
 		t.Fatalf("retail rows %d, want %d", retailRows, len(researchRows))
-	}
-	if tbl[retailRows].Name != "Transport_Loop" {
-		t.Fatalf("extension row %q, want Transport_Loop", tbl[retailRows].Name)
 	}
 	for i, w := range researchRows {
 		d := tbl[i]

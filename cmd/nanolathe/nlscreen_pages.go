@@ -1048,11 +1048,11 @@ func (s *nlScreen) groupCard(key, label string, pics []string, scene, text strin
 // are kept whole, so a fast choice made before switching the routes off comes
 // back unchanged.
 func (s *nlScreen) gameplayCards() []nlCard {
-	return []nlCard{
-		// No stills: the panel runs a live route, and a thumbnail of one
-		// guessed hull would be a second, quieter guess at the same thing.
-		s.groupCard("transport", "Transport", nil, "transport",
-			"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Fast load/unload lifts cargo aboard and sets it down from the route itself, one piece at a time and never on ground that cannot hold it. Retail plays the hull's own pickup and drop animations instead; a carrier whose script has neither is always handled directly.",
+	// The transport card is a pair of switches on one scene, not two scenes: a
+	// compare would put the same crossing beside itself, so it has no compare
+	// side and the compare button never appears for it.
+	transport := s.groupCard("transport", "Transport", nil, "transport",
+			"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Retail plays the hull's own pickup and drop animations, one piece at a time and one hand-off per arm swing. Fast load/unload gathers everything inside the boarding radius in one go and sets the whole hold down in one batch, playing the arm animation once per batch; neither branch skips the placement check, so a piece with no free cell stays aboard and the route says why.",
 			nlPart{
 				key: "transportroutes", label: "Transport routes", sub: "L and U draw a load box and a drop box",
 				steps: []string{"Off", "On"},
@@ -1072,7 +1072,12 @@ func (s *nlScreen) gameplayCards() []nlCard {
 				},
 				copy: func(to, from *nlDraft) { to.transport.Mode = from.transport.Mode },
 			},
-		),
+		)
+	transport.compare = nil
+	return []nlCard{
+		// No stills: the panel runs a live route, and a thumbnail of one
+		// guessed hull would be a second, quieter guess at the same thing.
+		transport,
 	}
 }
 

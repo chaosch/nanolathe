@@ -42,6 +42,9 @@ func SaveSidecar(s *Session) save.Sidecar {
 	if !s.Restrictions.IsZero() {
 		out.Restrictions = s.Restrictions.Map()
 	}
+	if s.transportLeg == TransportLegFast {
+		out.TransportLeg = "fast"
+	}
 	out.AlliedSight = s.Skirmish.AlliedSight && s.Mission != nil && s.Mission.Type == mission.TypeSkirmish && seatRulesOf(s.Rules).AlliedSightChoice()
 	if rec := RecordAIControllers(s); rec != nil {
 		if data, err := json.Marshal(rec); err == nil {
@@ -57,10 +60,6 @@ func SaveSidecar(s *Session) save.Sidecar {
 		out.Catalog = s.Catalog.Hash
 		out.ContentManifest = s.Catalog.Manifest
 	}
-	// The shared transport areas and the carriers working them. The retail
-	// bank carries neither rectangle pair, so this record is what makes a
-	// saved route resume instead of stopping on its first arm.
-	out.TransportZones, out.TransportRoutes = s.transportZoneRecord()
 	return out
 }
 

@@ -65,22 +65,31 @@ func (s *System) CanTransport(carrierHandle, candidateHandle pool.Handle, w *uni
 	if !carrier.Def.CanLoad {
 		return AdmissionResult{Allowed: false, Reason: "canload"}
 	}
-	// 3) carried-count reaches transportcapacity [04 §10.2]
-	// Count entries whose parent equals carrier.
-	count := 0
-	for _, h := range carrier.Attachment.Cargo {
-		u := w.Unit(h)
-		if u == nil {
-			continue
+	// 3) carried hold volume reaches the carrier's hold [04 §10.2].
+	// The hold is a volume, not a count: each piece occupies its footprint
+	// area times its model height, and the capacity word is a multiple of that
+	// volume (content.TransportCost / content.TransportHold). An unauthored
+	// capacity holds nothing and therefore blocks loading.
+	// An empty hold always takes one piece: retail lifts a single piece into a
+	// carrier whose capacity word is smaller than that piece (the stock
+	// Valkyrie reads 1, the stock Atlas reads 0), so the first lift is never
+	// weighed.
+	if len(carrier.Attachment.Cargo) > 0 {
+		hold := carrier.Def.TransportHold()
+		if hold <= 0 {
+			return AdmissionResult{Allowed: false, Reason: "capacity"}
 		}
-		if u.Attachment.Carrier == carrierHandle {
-			count++
+		used := int64(0)
+		for _, h := range carrier.Attachment.Cargo {
+			u := w.Unit(h)
+			if u == nil || u.Def == nil {
+				continue
+			}
+			used += u.Def.TransportCost()
 		}
-	}
-	// Also account for cargo list entries that are stale? For determinism, use live filtered count.
-	capacity := int(carrier.Def.TransportCapacity) // defaults to 0 [04 §10.2]
-	if count >= capacity {
-		return AdmissionResult{Allowed: false, Reason: "capacity"}
+		if used+candidate.Def.TransportCost() > hold {
+			return AdmissionResult{Allowed: false, Reason: "capacity"}
+		}
 	}
 	// 4) candidate has no mover [04 §10.2][04 R-AIR-01 §12]. The executable
 	// tests the candidate's mover reference itself, and does so BEFORE the size

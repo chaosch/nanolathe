@@ -27,6 +27,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/render"
 	"github.com/nanolathe-gg/nanolathe/internal/save"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
 	"github.com/nanolathe-gg/nanolathe/vfs"
@@ -307,8 +308,18 @@ type battleSession struct {
 	interfaceType         int
 	resourceQueueFeedback *resourceQueueFeedback // transient modern queue overlay; DESIGN_INTERFACE_HUD_INPUT §3.10
 	modernDrag            *battleCommandDrag     // modern command capture; DESIGN_INTERFACE_HUD_INPUT §3.11
-	transportPickup       *transportPickupRect   // first box of the two-rectangle transport gesture; nil until it is drawn
-	zoneHold              transportZoneHold      // press-and-hold delete over a published transport zone
+	// The two-box transport route gesture: the first box is held here until the
+	// second one completes the pair, then the pair travels as one kind 51
+	// creation. routeRoster is the carriers still waiting for the identity the
+	// table assigns, and routeKnown is every route this seat has seen published.
+	routeBox     [2][4]numeric.Fixed
+	routeHasBox  [2]bool
+	routeRoster  []orders.RouteMember
+	routeKnown   map[uint32]bool
+	// routeHold is the press-and-hold delete in flight. Presentation only: the
+	// delete itself is a command, and a dropped frame means the hold has not
+	// reached its threshold yet.
+	routeHold routeHold
 	resourceClick         *resourceClick         // modern resource gesture receipt; DESIGN_INTERFACE_HUD_INPUT §3.10
 	economyPanel          economyPanelState      // Enhanced resource explanation and pointer capture
 	smartMakers           smartMakersState       // local input assistance; never serialized
@@ -696,6 +707,16 @@ func composeBattleEntryWithDetail(sess *session.Session, cat *content.Catalog, c
 	if err != nil {
 		return nil, err
 	}
+	// The leg branch is the preference the shell holds at entry; a restored
+	// battle has already been set from its sidecar, and the preference must not
+	// overwrite what the save recorded.
+	if shell != nil && sess != nil && !sess.TransportLegFromSave() {
+		mode := session.TransportLegRetail
+		if shell.transport.Direct() {
+			mode = session.TransportLegFast
+		}
+		sess.SetTransportLeg(mode)
+	}
 	b.detail = detail
 	if cl != nil {
 		installBattleClient(cl, b)
@@ -910,9 +931,10 @@ func installBattleClient(cl *client.Client, b *battleSession) {
 		if b.inkOnGround() {
 			b.drawInk(cl, cur)
 		}
-		// The transport zones are terrain decals for the same reason: they mark
-		// an area of the ground, so units walk over them instead of under them.
-		b.drawTransportZones(cl, cur)
+		// Both boxes of every visible route, drawn in the world pass on every
+		// composed frame. The HUD overlay is armed only for drags and ink, so a
+		// box drawn there appeared only while something else was being dragged.
+		drawTransportRoutes(cl, cur)
 	})
 	// The detail-art provider is installed with the terrain it belongs to and
 	// cleared by the SetTerrain(nil) of teardown (DESIGN_GPU_RENDERER §14.3).

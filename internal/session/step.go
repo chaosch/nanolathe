@@ -116,6 +116,10 @@ func (s *Session) phaseEffects(tick uint32) {
 // [R-CORE-01 §4.4.1] DET-06. The sensor/deadline pass runs inside the LOCAL
 // viewing player's due deadline block, after settlement [R-SENSOR-01].
 func (s *Session) phaseOrders(tick uint32) {
+	// The transport dispatcher answers "who takes what next" before the order
+	// pump runs, so a job issued on this tick is advanced by this tick's pump
+	// [DESIGN_TRANSPORT_ROUTES §7].
+	s.stepTransportRoutes(tick)
 	s.stepPlayerPhase(tick)
 	s.recordPhase("phase5-orders", tick)
 }

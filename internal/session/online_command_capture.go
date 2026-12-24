@@ -6,6 +6,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 )
 
 // CaptureOnlineCommand converts a resolved local gesture into the play-test's
@@ -60,6 +61,16 @@ func (s *Session) CaptureOnlineCommand(c HumanCommand) (SeatCommand, error) {
 	case HumanInkErase:
 		out.Kind = SeatInkErase
 		out.InkErase = InkErasePayload{Owner: c.InkErase.Owner, ID: c.InkErase.ID}
+	case HumanTransportOptions:
+		out.Kind = SeatTransportOptions
+		out.TransportOptions = TransportOptionsPayload{Mode: c.TransportMode}
+	case HumanTransportRoute:
+		p := c.TransportRoute
+		out.Kind = SeatTransportRoute
+		out.TransportRoute = TransportRoutePayload{Op: p.Op, RouteID: p.Route,
+			Load: [4]numeric.Fixed{p.Load.X, p.Load.Z, p.Load.W, p.Load.H},
+			Drop: [4]numeric.Fixed{p.Drop.X, p.Drop.Z, p.Drop.W, p.Drop.H},
+			Handle: uint16(p.Member.Handle), AllocSeq: p.Member.AllocSeq}
 	case HumanInkText:
 		if c.InkText.Text == "" || len(c.InkText.Text) > seatMaxInkTextBytes {
 			return SeatCommand{}, onlineCaptureError("inkText.text", fmt.Sprintf("1..%d bytes", seatMaxInkTextBytes))

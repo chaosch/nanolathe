@@ -40,7 +40,11 @@ type nlSceneKey struct {
 	preset   string
 	gameplay gameplay.Mode
 	mutators string
-	w, h     int
+	// transport is the card's route preference: the route layer's switch and
+	// the fast leg both change what the staged battle does, so a scene staged
+	// under one is not the scene staged under the other.
+	transport string
+	w, h      int
 	// paired stages a twin of the scene under twinMutators beside it, for a
 	// mutator compare: same map, seed and lead-in, differing only in the
 	// factor, stepped and framed in lockstep.
@@ -458,6 +462,11 @@ func buildNLPreviewSceneWith(opts Options, cs *contentSet, key nlSceneKey, prese
 	installBattleClient(cl, b)
 	cl.SetEffects(drawlist.AllEffects())
 	cl.SetFocused(true)
+	// The route boxes are painted on the ground, by the same routine the
+	// battle uses: the preview runs the real route table and the real
+	// dispatcher, so the card shows the very boxes and the very crossings a
+	// battle would.
+	cl.SetGroundMarkHook(func(cur *frame.Frame) { drawTransportRoutes(cl, cur) })
 	cl.ConfigureMessageLines(1, 0)
 	// The stand-alone battle clock is the player's preference for a battle,
 	// not part of a preview.

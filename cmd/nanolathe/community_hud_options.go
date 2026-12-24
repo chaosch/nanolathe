@@ -159,10 +159,15 @@ func (b *battleSession) hostPreferences() settings.Presentation {
 	return settings.DefaultPresentation()
 }
 
-// setTransportOptions replaces the live transport preference. Like the builder
-// options it is read only at battle entry, so an open battle keeps the mode it
-// started with and the next entry picks this one up.
+// setTransportOptions replaces the transport preference. A battle that is
+// already running takes the switch as a command, so every seat applies the same
+// branch on the same tick and a recording reproduces the switch; with no battle
+// open the next entry reads this value instead.
 func (g *gameShell) setTransportOptions(options settings.TransportOptions) {
 	options.Normalize()
+	previous := g.transport
 	g.transport = options
+	if g.battle != nil && previous.Direct() != options.Direct() {
+		g.battle.submitTransportMode(options.Direct())
+	}
 }

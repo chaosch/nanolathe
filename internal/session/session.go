@@ -147,17 +147,6 @@ type Session struct {
 	// by admitted ink commands and read only by publication, so no simulation
 	// phase and no checksum depends on it.
 	ink inkLayer
-	// transportDirect is the player's transport handling preference: true when
-	// the transport loop links and releases cargo itself instead of dispatching
-	// the retail pickup and drop orders. transportDirectSet records that a
-	// preference was actually supplied, so a session built without one still
-	// reads as direct rather than as the zero value.
-	transportDirect    bool
-	transportDirectSet bool
-	// zones is the shared transport zone layer: presentation state written only
-	// by admitted zone commands and read only by publication. Deleting a zone
-	// also stops the loop records running on it.
-	zones transportZoneLayer
 
 	scriptSideMu sync.Mutex
 	// scriptMovMu serialises script attach/drop, which rewrite the move
@@ -238,9 +227,57 @@ type Session struct {
 	Catalog *content.Catalog
 	World   *world.Terrain
 	Units   *units.World
-	Vis     *visibility.Service
-	Path    *path.Scheduler
-	Econ    *economy.Service
+	// routes is the authoritative transport route table: the load/drop
+	// rectangle pairs a player's carriers shuttle between, with their member
+	// lists and round-robin cursors. Simulation state, so the checksum covers
+	// it and the save writes it [DESIGN_TRANSPORT_ROUTES §1][§10][§11].
+	routes orders.RouteTable
+	// routeViews is the publication scratch for the routes this seat's alliance
+	// may see. Presentation only, never read by a phase.
+	routeViews []frame.TransportRouteView
+	// routeCargo is every reservation the dispatcher holds: one candidate unit
+	// to one route. Simulation state — it decides who walks where — so it is
+	// rebuilt from the world on load rather than saved
+	// [DESIGN_TRANSPORT_ROUTES §10].
+	routeCargo map[pool.Handle]uint32
+	// routeStates is what the dispatcher did with each route this tick, for the
+	// HUD. Rebuilt every tick: presentation only, never saved, never hashed.
+	routeStates map[uint32]uint8
+	// routeHoldAt is when a carrier first took cargo on its current visit to the
+	// load box. A carrier with a partial hold keeps working the box until this
+	// stamp is routeHoldTimeout old, and only then carries what it has to the
+	// drop. Simulation state by tick, so the decision replays identically; the
+	// map is small (one entry per working carrier) and rebuilt from the world on
+	// load.
+	routeHoldAt map[pool.Handle]uint32
+	// routeBerths is where each carrier of a route stands, fixed when the route
+	// is drawn and when a hull joins it: the berth is a property of the route,
+	// not something searched for again every tick. Searching on the fly let the
+	// spot drift with the hull, the tide line and whichever water the arm could
+	// reach, which is a carrier parked somewhere other than its own drop box.
+	routeBerths map[routeBerthKey][2]numeric.Fixed
+	// routeDropped remembers the pieces a route has just set down, so the yard
+	// can be swept again until they actually walk off. The walk-out fires once,
+	// on the tick the piece lands, and a piece with no legal cell that tick
+	// stayed in the box for good: the yard then never clears and the next hold
+	// is set down on top of the last one. Simulation state by tick, pruned as
+	// each piece leaves, so the map stays as small as the holds in flight.
+	routeDropped map[pool.Handle]routeDroppedPiece
+	// routeLogTick is the tick the dispatcher is running on, read by the state
+	// diagnostics line. Presentation only, like routeStates.
+	routeLogTick uint32
+	// transportLeg is the load/unload branch the battle runs under: 0 retail,
+	// 1 fast. Simulation state — the dispatcher reads it every tick — so it is
+	// saved, restored and covered by the checksum
+	// [DESIGN_TRANSPORT_ROUTES §3, §11].
+	transportLeg uint8
+	// transportLegFromSave marks the branch as a save's recorded one, so the
+	// host's current preference cannot overwrite what the battle was saved
+	// under at entry (DESIGN_TRANSPORT_ROUTES §11).
+	transportLegFromSave bool
+	Vis                  *visibility.Service
+	Path                 *path.Scheduler
+	Econ                 *economy.Service
 	// Activity holds are authoritative; report scratch is presentation only.
 	economyUpkeepRestore   []economyUpkeepRestore
 	economyActivityScratch []economy.ActivityContribution
@@ -1646,17 +1683,4 @@ func NewFrontEndCRT(seed uint32) rng.CRT { return rng.NewCRT(seed) }
 // authoritative phases [01 §4.4][I6].
 func (s *Session) SetPublicationObserver(observer func(*frame.Frame)) {
 	s.publicationObserver = observer
-}
-
-// TransportRetail reports whether this battle dispatches the retail transport
-// pickup and drop legs.
-func (s *Session) TransportRetail() bool {
-	return s.transportDirectSet && !s.transportDirect
-}
-
-// SetTransportRetail puts the battle on the retail transport legs (retail
-// true) or the direct link. A restored or replayed battle takes the value its
-// save or recording carries, never the device's current preference.
-func (s *Session) SetTransportRetail(retail bool) {
-	s.transportDirect, s.transportDirectSet = !retail, true
 }

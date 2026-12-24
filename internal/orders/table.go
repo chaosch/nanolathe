@@ -255,15 +255,6 @@ var batch4 = []Descriptor{
 	{Name: "", StateLabel: "Ready", Class: 0x00, AckGroup: 15, StaticGate: 0x0, Presentation: HelperNone},
 }
 
-// batch5 is Nanolathe's extension batch. Its one row is the two-rectangle
-// transport loop: the carrier shuttles between a pickup area and a drop area
-// until the command is cancelled. The row is not a retail order, so it lives
-// in its own batch and the table sort below places it by name; every caller
-// reaches it through Lookup, never through a numeric identity [04 §3.1].
-var batch5 = []Descriptor{
-	{Name: "Transport_Loop", StateLabel: "Transporting", Class: 0x08, AckGroup: 12, StaticGate: 0x200, Presentation: HelperGoalResolveAck},
-}
-
 var table []Descriptor
 
 func init() { buildTable() }
@@ -325,12 +316,12 @@ func buildTable() {
 		all = append(all, batch...)
 		sort.Slice(all, func(i, j int) bool { return foldCompare(all[i].Name, all[j].Name) < 0 })
 	}
-	// Extension rows follow the retail table so no retail identity moves: the
-	// researched numeric identities are the contract every authored order and
-	// every saved record depends on, and a new row inserted into the sorted
-	// run would shift VTOL_* and every name after it [04 §3.1][08 R-SAVE-02].
+	// The table is the retail set and nothing else: the researched numeric
+	// identities are the contract every authored order and every saved record
+	// depends on, and a row inserted into the sorted run would shift VTOL_*
+	// and every name after it [04 §3.1][08 R-SAVE-02].
 	retailRows = len(all)
-	table = append(all, batch5...)
+	table = all
 	getBuiltID = Lookup("GetBuilt") // the row whose owner registers per queue
 	resolveRows()                   // every row this package names, resolved once
 	installHandlers()               // the table is not finished until its handlers are on it

@@ -1,11 +1,16 @@
 package settings
 
-// TransportMode names how the transport loop performs a load or unload leg.
+// TransportMode names how a transport route performs a load or unload leg.
 //
-//   - TransportDirect links and releases the cargo itself. The piece goes
-//     aboard or comes off at once, with no arm animation. This is the default.
 //   - TransportRetail dispatches the retail `Ground_Pickup` / `Ground_Drop`
 //     order and lets the hull's own script do the work, one piece at a time.
+//     Radar contact, one hand-off per arm swing: this is the default, and it
+//     is the retail behaviour the whole route layer defers to.
+//   - TransportDirect -- "fast load/unload" -- gathers every admitted candidate
+//     inside the boarding radius in one go on load and sets the whole hold down
+//     in one batch on unload, playing the arm animation once per batch as an
+//     acknowledgement. It does not skip placement: every piece still passes the
+//     same anchored check the retail phase 1 runs.
 //
 // A carrier whose script declares neither callback cannot run a retail leg at
 // all, so it is linked directly whatever this says. That covers the MOD
@@ -19,12 +24,13 @@ const (
 
 // TransportOptions is the stored form of those preferences.
 //
-// Mode is a simulation input and is read at battle entry (see
-// TransportMode). NoRoutes is a command-side preference and is read the
-// moment a gesture is made: it decides whether the L/U transport gestures
-// produce a route at all. The route layer is this build's own addition, not a
-// retail one, so a player who wants stock transport behaviour -- hand-issued
-// load and unload only -- can switch it off without losing the direct leg.
+// Mode is a simulation input: it changes what a tick does, so a save and a
+// recording carry it and a restored battle keeps the one it ran under rather
+// than the device's current preference. NoRoutes is a command-side preference
+// and is read the moment a gesture is made: it decides whether the L/U
+// transport gestures produce a route at all. The route layer is this build's
+// own addition, not a retail one, so a player who wants stock transport
+// behaviour -- hand-issued load and unload only -- can switch it off.
 type TransportOptions struct {
 	Mode TransportMode `json:"mode"`
 	// NoRoutes disables the transport-route gestures. The zero value keeps
@@ -33,12 +39,16 @@ type TransportOptions struct {
 }
 
 func DefaultTransportOptions() TransportOptions {
+	// The route layer this build adds is the fast leg: a route that picked up
+	// and set down one piece per arm swing would take a whole battle to move a
+	// column, and a route is drawn to move a column. Retail remains one switch
+	// away for a player who wants the hull's own script.
 	return TransportOptions{Mode: TransportDirect}
 }
 
 // Normalize folds an absent or unknown mode to the default. The default is the
-// direct leg: it is what every route wants unless the player asks for the
-// retail animation.
+// retail leg: the route layer defers to the hull's own script unless the player
+// asks for the fast one.
 func (o *TransportOptions) Normalize() {
 	switch o.Mode {
 	case TransportDirect, TransportRetail:
@@ -47,7 +57,8 @@ func (o *TransportOptions) Normalize() {
 	}
 }
 
-// Direct reports the preference as the loop consumes it.
+// Direct reports the preference as the dispatcher consumes it: true means the
+// fast branch.
 func (o TransportOptions) Direct() bool {
 	return o.Mode != TransportRetail
 }

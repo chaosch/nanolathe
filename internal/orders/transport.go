@@ -398,7 +398,6 @@ var transportHandlers = []struct {
 	{"VTOL_Pickup", airTransportHandler},
 	{"VTOL_Unload", airTransportHandler},
 	{"BeCarried", beCarriedHandler},
-	{"Transport_Loop", transportLoopHandler},
 }
 
 func ensureTransportHandlers() {
@@ -417,3 +416,61 @@ func ensureTransportHandlers() {
 }
 
 func init() { ensureTransportHandlers() }
+
+// TransportCandidateFits answers the part of the admission rule a dispatcher
+// must ask before it commits a carrier to a pickup: the carrier's own
+// `canload` and `transportcapacity`, the candidate not already attached
+// somewhere, and the size gate. Every one of these is the rule the load
+// executor tests again at phase 0, read from the same definitions and the same
+// counters, so a dispatcher that asks this cannot admit something the executor
+// would then refuse.
+//
+// It is NOT the whole admission rule: the conditions that need the world (an
+// airborne candidate, `minwaterdepth` against a ground carrier, the half-unit
+// above the waterline) belong to the pickup executor's own gates and are
+// answered there, at the moment they can be answered.
+func TransportCandidateFits(w *units.World, carrier, candidate *units.Unit) bool {
+	if carrier == nil || carrier.Def == nil || candidate == nil {
+		return false
+	}
+	if !carrier.Def.CanLoad {
+		return false
+	}
+	// Gate 3 of admission measures hold VOLUME, not entries: each piece
+	// occupies its footprint area times its model height, and an unauthored
+	// capacity holds nothing -- which blocks loading [04 §10.2].
+	// An empty hold always takes one piece: retail lifts a single piece into a
+	// carrier whose capacity word is smaller than that piece (the stock
+	// Valkyrie reads 1, the stock Atlas reads 0), so the first lift is never
+	// weighed.
+	if len(carrier.Attachment.Cargo) > 0 {
+		hold := carrier.Def.TransportHold()
+		if hold <= 0 {
+			return false
+		}
+		used := int64(0)
+		for _, h := range carrier.Attachment.Cargo {
+			if u := w.Unit(h); u != nil && u.Def != nil {
+				used += u.Def.TransportCost()
+			}
+		}
+		if used+candidate.Def.TransportCost() > hold {
+			return false
+		}
+	}
+	// The load executor's own fourth entry gate, which sits in front of every
+	// phase: an AIR carrier must present an EMPTY cargo list [04 §10.2]. That is
+	// the whole reason a stock Atlas takes one piece per trip -- once the first
+	// piece is aboard the head is not null and every later pickup is refused --
+	// and it holds whatever the hold's capacity reads.
+	if carrier.Def.CanFly && len(carrier.Attachment.Cargo) > 0 {
+		return false
+	}
+	if candidate.Attachment.Carrier != 0 {
+		return false
+	}
+	if limit := transportSizeByte(carrier); limit > 0 && int32(transportFootprintX(candidate)) > limit {
+		return false
+	}
+	return true
+}

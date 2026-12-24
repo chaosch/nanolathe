@@ -1117,13 +1117,52 @@ type InkStroke struct {
 	Tick uint32
 }
 
-// TransportZone is one shared load/drop rectangle pair: the area a carrier
-// loops between, published by the seat that drew it so its allies see the same
-// ground. Load is where units are picked up, Drop where they are put down; W
-// and H are the box extents, so the four numbers of each rectangle are the same
-// words the transport loop record carries. Nothing here is simulation state: no
-// phase reads it, no checksum covers it, and the command stream reproduces it.
-type TransportZone struct {
+// TransportRouteView is one transport route as the owning alliance sees it: the
+// load and drop rectangles, who owns it and how many carriers are on it.
+//
+// It is a derived view, not simulation state. No phase reads it back, no
+// checksum covers it, and a client that drew it differently is only drawing
+// wrongly; the route table itself is what the dispatcher reads
+// [DESIGN_TRANSPORT_ROUTES §9].
+// The route states a player can be told about. They are presentation codes,
+// derived from what the dispatcher did this tick, not simulation state: no
+// phase reads them and no checksum covers them.
+const (
+	TransportRouteIdle uint8 = iota
+	TransportRouteLoading
+	TransportRouteHauling
+	TransportRouteUnloading
+	TransportRouteNoCargo
+	TransportRouteNoDrop
+	TransportRouteNoCarrier
+)
+
+// routeStateText is the line the HUD puts under a blocked route.
+func (v TransportRouteView) StateText() string {
+	switch v.State {
+	case TransportRouteLoading:
+		return "Loading"
+	case TransportRouteHauling:
+		return "Hauling"
+	case TransportRouteUnloading:
+		return "Unloading"
+	case TransportRouteNoCargo:
+		return "No cargo in the load box"
+	case TransportRouteNoDrop:
+		return "No free cell in the drop box"
+	case TransportRouteNoCarrier:
+		return "No available carrier"
+	}
+	return "Idle"
+}
+
+// TransportRouteStateText names one route state outside a published view, for
+// the diagnostics line: the same words the HUD puts under a blocked box.
+func TransportRouteStateText(state uint8) string {
+	return TransportRouteView{State: state}.StateText()
+}
+
+type TransportRouteView struct {
 	Owner uint8
 	ID    uint32
 	LoadX numeric.Fixed
@@ -1134,8 +1173,13 @@ type TransportZone struct {
 	DropZ numeric.Fixed
 	DropW numeric.Fixed
 	DropH numeric.Fixed
-	// Tick is the tick the zone was published on, for the HUD's recency order.
-	Tick uint32
+	// Members is how many carriers are assigned, not how many are working:
+	// the view says a route exists and is staffed, not who is where.
+	Members uint8
+	// State is what the dispatcher did with the route this tick, so a player
+	// can tell "nothing to carry" from "nowhere to put it".
+	State uint8
+	Tick  uint32
 }
 
 // SurvivalStatus is one tick's Survival director state: the wave the phase
@@ -1362,9 +1406,10 @@ type Frame struct {
 	// Ink is the allied map annotation layer of this tick: every stroke the
 	// player's allies drew and have not outlived.
 	Ink []InkStroke
-	// Zones is the shared transport zone layer of this tick: every load/drop
-	// rectangle pair the player's allies published and have not deleted.
-	Zones []TransportZone
+	// Routes is the transport routes this seat's alliance owns, created before
+	// this tick and not deleted. Rebuilt every tick from the authoritative
+	// table [DESIGN_TRANSPORT_ROUTES §9].
+	Routes []TransportRouteView
 	// Players is the ten player slots' live per-tick rows, indexed by slot,
 	// slot 0..9 ascending [07 R-HUD-04 §1][I1]. Every slot is written every
 	// tick; an absent record publishes its zero value with Present false.
@@ -1535,7 +1580,7 @@ func (f *Frame) Reset() {
 	f.ShakeAmpY = 0
 	f.Survival = SurvivalStatus{}
 	f.Ink = f.Ink[:0]
-	f.Zones = f.Zones[:0]
+	f.Routes = f.Routes[:0]
 	f.Sharing = SharingView{}
 	f.Selection = SelectionView{Handles: f.Selection.Handles}
 	f.CommandPage = CommandPageView{

@@ -130,6 +130,9 @@ func TestCarriableLadderIsTheNineRejectsInOrder(t *testing.T) {
 		t.Fatalf("code 6 on an inadmissible candidate = %q, want reject [04 R-ORD-02 §1]", orders.DescriptorFor(id).Name)
 	}
 
+	// The hold is a volume and an empty hold always takes its first piece
+	// [04 §10.2], so the capacity reject needs a piece already aboard.
+	carrier.Attachment.Cargo = []pool.Handle{dh}
 	steps := []struct {
 		reject int
 		reason string
@@ -137,7 +140,10 @@ func TestCarriableLadderIsTheNineRejectsInOrder(t *testing.T) {
 	}{
 		{1, "cantbetransported", func() { candidate.Def.CantBeTransported = false }},
 		{2, "canload", func() { carrier.Def.CanLoad = true }},
-		{3, "capacity", func() { carrier.Def.TransportCapacity = 1 }},
+		{3, "capacity", func() {
+			carrier.Def.TransportCapacity = 200
+			carrier.Attachment.Cargo = nil
+		}},
 		// Rejects 4 and 5 are the mover test and the size compare, in that
 		// order: the executable tests the candidate's mover reference before it
 		// compares transportsize against FootPrintX [04 R-AIR-01 §12]. A

@@ -203,10 +203,15 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 	b.updateResourceQueueFeedback(cl)
-	// The zone delete owns the right button only while it is held over a
-	// published zone; an ordinary right press never reaches it.
-	zoneFrame, _ := b.currentSnapshot()
-	if b.serviceTransportZoneHold(cl, mouse, pointerModifiers, zoneFrame) {
+	// The roster a creation could not name is assigned as soon as the frame
+	// publishes the identity the table handed out.
+	if f, ok := b.currentSnapshot(); ok && f != nil {
+		b.serviceTransportRouteRoster(f)
+	}
+	// The route delete owns the right button only while it is held over a
+	// published route; an ordinary right press never reaches it.
+	routeFrame, _ := b.currentSnapshot()
+	if b.serviceTransportRouteHold(cl, mouse, pointerModifiers, routeFrame) {
 		return
 	}
 	if b.serviceCommandDrag(in, cl, mouse, pointerModifiers) {
@@ -485,6 +490,31 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		}
 		b.battleState().Input.PlaceCaptured = true
 		return
+	}
+	// The command drag declined this press, so the armed Load/Unload is still
+	// the retail single-target order. Without this the two-box latch fell
+	// straight through to plain selection: a hand Load click selected the piece
+	// standing under the pointer instead of lifting it, and a hand Unload click
+	// selected the carrier instead of dropping its cargo.
+	if mouse.Pressed(input.MouseButtonLeft) && twoBoxLatch && !b.battleState().Input.DragActive {
+		code := hud.LatchToCode(pressLatch)
+		if code != 0 {
+			issued := false
+			if !b.transportClickTargetsUnit(mx, my) && b.joinTransportRouteAt(cl, mx, my, pointerModifiers.Shift) {
+				issued = true
+			} else {
+				issued = b.orderSelected(code, mx, my, pointerModifiers.Shift)
+			}
+			if issued {
+				if pointerModifiers.Shift {
+					b.battleState().Input.ShiftLatchSticky = true
+				} else {
+					b.resetOrderLatch()
+				}
+			}
+			b.battleState().Input.PlaceCaptured = true
+			return
+		}
 	}
 	leftHeld := mouse.Held(input.MouseButtonLeft)
 	additive := pointerModifiers.Shift

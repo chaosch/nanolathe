@@ -1,0 +1,936 @@
+package session
+
+import (
+	"testing"
+
+	"github.com/nanolathe-gg/nanolathe/internal/movement"
+	"github.com/nanolathe-gg/nanolathe/internal/orders"
+	"github.com/nanolathe-gg/nanolathe/internal/pool"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
+	"github.com/nanolathe-gg/nanolathe/internal/world"
+)
+
+// fastFixture is a battle a fast leg can actually work in: a movement system
+// bound to the pool, a carrier standing in the box and two pieces beside it.
+func fastFixture(t *testing.T) (*Session, *devUnit) {
+	t.Helper()
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	// A definition with no bmcode is a building to the engine, and a building is
+	// never cargo: the fixture has to be a real mobile unit.
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	truck, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(int64(22+i*2))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	return s, &devUnit{handle: truck}
+}
+
+type devUnit struct{ handle pool.Handle }
+
+// The fast leg must actually link the pieces: a box with carriers beside it is
+// the whole point of the branch.
+func TestFastLegLinksTheBoxInOnePass(t *testing.T) {
+	s, truck := fastFixture(t)
+	s.stepTransportRoutes(1)
+	u := s.Units.Unit(truck.handle)
+	if u == nil {
+		t.Fatal("carrier missing")
+	}
+	if got := len(u.Attachment.Cargo); got != 2 {
+		t.Fatalf("linked %d pieces, want 2", got)
+	}
+}
+
+// An air carrier is not a one-shot: it lifts what fits, flies the hold to the
+// drop box, sets it down, and comes back for the next load. This is the run the
+// old loop failed — the hull died at the load box after one trip — so the test
+// drives two complete trips over the same route and counts them.
+func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	// Flat land above a sea at zero: the drop box has to accept a real cell, so
+	// the fixture terrain is large enough to hold both boxes.
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		// Flat ground at zero with the feature slot empty: a cell with a feature
+		// index is occupied and would refuse every drop, and a filled height
+		// byte would read as a cliff.
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	carrierDef.TransportCapacity = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(int64(22+i*2))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+
+	// Trip one: lift the first piece where it stands.
+	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 1 {
+		t.Fatalf("first load: hold %d, want 1", got)
+	}
+	// Carry it to the drop box and let the leg set it down. The hull is placed
+	// there instead of flown, because the point of the test is the route's
+	// state machine and not the flight model.
+	u.X, u.Z = numeric.FixedFromInt(220), numeric.FixedFromInt(20)
+	s.stepTransportRoutes(2)
+	if got := len(u.Attachment.Cargo); got != 0 {
+		t.Fatalf("first drop: hold %d, want 0", got)
+	}
+	// Trip two: back to the box, and it must load again rather than idle.
+	u.X, u.Z = numeric.FixedFromInt(30), numeric.FixedFromInt(20)
+	s.stepTransportRoutes(3)
+	if got := len(u.Attachment.Cargo); got != 1 {
+		t.Fatalf("second load: hold %d, want 1 — the carrier stopped after one trip", got)
+	}
+}
+
+// The hold is the carrier's own capacity and nothing else: a hull that can take
+// one piece must take one, however many stand in the box. Retail gates the
+// count at the carrier's `transportcapacity` and the attachment commit itself
+// has no such gate, so the number has to come from the loop that links.
+func TestFastLegRespectsCapacity(t *testing.T) {
+	s, truck := fastFixture(t)
+	def := s.Units.Unit(truck.handle).Def
+	def.TransportCapacity = 1
+	s.stepTransportRoutes(1)
+	if got := len(s.Units.Unit(truck.handle).Attachment.Cargo); got != 1 {
+		t.Fatalf("linked %d pieces into a one-slot hold, want 1", got)
+	}
+}
+
+// A box of idle pieces is not a box of workers: every unit in the field stands
+// on an auto standby node, and reading that node as work leaves the hold shut
+// and the carrier motionless.
+func TestFastLegTakesPiecesStandingOnAStandby(t *testing.T) {
+	s, truck := fastFixture(t)
+	// Put every cargo piece on an auto standby node, the way the field does.
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if c == nil || c.Handle == truck.handle || c.Def == nil || !c.Def.CanMove {
+			return
+		}
+		q := orders.QueueForUnit(c)
+		if q == nil {
+			return
+		}
+		q.Push(orders.Lookup("Move_Ground"), orders.Node{
+			Owner: c.Handle,
+			Flags: orders.FlagAutoOp,
+		})
+	})
+	s.stepTransportRoutes(1)
+	if got := len(s.Units.Unit(truck.handle).Attachment.Cargo); got != 2 {
+		t.Fatalf("linked %d pieces standing on standby, want 2", got)
+	}
+}
+
+// A hold that is not full keeps working the box: the owner's rule is that a
+// partly loaded carrier waits for more rather than leaving at once, and only
+// takes what it has once the box has been given its time.
+func TestFastLegPartialHoldWaitsThenLeaves(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	u.Def.TransportCapacity = 20 // room for far more than the box holds
+	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 2 {
+		t.Fatalf("linked %d pieces, want 2", got)
+	}
+	if _, ok := s.routeHoldAt[u.Handle]; !ok {
+		t.Fatal("no hold clock started on the first lift")
+	}
+	// Young clock, nobody walking in: the hull keeps its berth.
+	q := orders.QueueOfUnit(u)
+	if h := q.Head(); h != nil && h.ID == orders.Lookup(routeUnloadOrder) {
+		t.Fatal("a partial hold left for the drop before its time")
+	}
+	// Past the timeout with a partial hold and nothing on the way: it leaves.
+	s.routeHoldAt[u.Handle] = 0
+	s.stepTransportRoutes(routeHoldTimeout + 2)
+	q = orders.QueueOfUnit(u)
+	h := q.Head()
+	if h == nil || (h.ID != orders.Lookup(routeUnloadOrder) && h.ID != orders.Lookup("Move_Ground")) {
+		t.Fatalf("a timed-out partial hold did not leave: head %v", h)
+	}
+}
+
+// An empty carrier waits at the load box. Sending it to the drop box is a hull
+// sailing back and forth with nothing aboard, which is what "the ships keep
+// circling" looks like from outside.
+func TestFastLegEmptyHullStaysAtTheBox(t *testing.T) {
+	s, carrierDef, _ := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	truck, err := s.Units.Create(carrierDef, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	s.stepTransportRoutes(1)
+	u := s.Units.Unit(truck)
+	if got := len(u.Attachment.Cargo); got != 0 {
+		t.Fatalf("an empty box loaded %d pieces", got)
+	}
+	q := orders.QueueOfUnit(u)
+	if h := q.Head(); h != nil && h.ID == orders.Lookup(routeUnloadOrder) {
+		t.Fatal("an empty carrier was sent to the drop box")
+	}
+}
+
+// A drop walks its pieces away from the hull, not sideways along the rim: the
+// owner's rule is the direction away from the carrier, and a piece that steps
+// aside still blocks the next drop.
+func TestDropWalksPiecesAwayFromTheHull(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	// A flat, dry 64x64-cell board so both boxes stand on real ground and the
+	// placement rule can answer.
+	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 64*64)
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)                       // dry ground above the sea line
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF // no feature
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	F := numeric.FixedFromInt
+	truck, err := s.Units.Create(carrierDef, 0, F(30), F(20), F(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Units.Create(cargoDef, 0, F(24), F(20), F(int64(24+i*4))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := orders.RouteRect{X: F(16), Z: F(16), W: F(64), H: F(64)}
+	drop := orders.RouteRect{X: F(200), Z: F(16), W: F(64), H: F(64)}
+	id, err := s.routes.Create(0, load, drop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(truck)
+	s.stepTransportRoutes(1) // load both pieces
+	if got := len(u.Attachment.Cargo); got != 2 {
+		t.Fatalf("linked %d pieces, want 2", got)
+	}
+	// Stand the hull just left of its drop box, the way a shore box has the ship
+	// out on the water.
+	u.X, u.Z = F(196), F(40)
+	// The hold has had its time: the wait is what sends a partial hold on.
+	s.routeHoldAt[u.Handle] = 0
+	s.stepTransportRoutes(routeHoldTimeout + 2)
+	if got := len(u.Attachment.Cargo); got != 0 {
+		t.Fatalf("hold %d after the drop, want 0", got)
+	}
+	seen := 0
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if c == nil || c.Handle == u.Handle || c.Attachment.Carrier != 0 {
+			return
+		}
+		q := orders.QueueOfUnit(c)
+		if q == nil {
+			return
+		}
+		h := q.Head()
+		if h == nil || h.ID != orders.Lookup("Move_Ground") {
+			return
+		}
+		seen++
+		// Away from the hull means further out on +x here: the hull floats at
+		// x=196 and the drop box lies to its right.
+		if h.GoalX <= c.X {
+			t.Errorf("piece at %d walked to %d: not away from the hull at %d",
+				int(c.X)>>16, int(h.GoalX)>>16, int(u.X)>>16)
+		}
+	})
+	if seen == 0 {
+		t.Fatal("no dropped piece was walked away")
+	}
+	_ = seen
+}
+
+// A hull stopped beside the drop box never lifts its own deliveries again.
+// Taking them measured from the hull instead of from the load box is the
+// load/drop loop: two jobs a tick, forever, and the column never moves.
+func TestHullBesideTheDropDoesNotLiftItsOwnDeliveries(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) } // whole cells
+	hull, err := s.Units.Create(carrierDef, 0, at(60), at(20), at(60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Freight standing two cells from the hull, inside the drop box: exactly
+	// where a drop leaves it.
+	delivered, err := s.Units.Create(cargoDef, 0, at(62), at(20), at(60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := orders.RouteRect{X: at(10), Z: at(10), W: at(16), H: at(16)}
+	drop := orders.RouteRect{X: at(56), Z: at(48), W: at(32), H: at(32)}
+	id, err := s.routes.Create(0, load, drop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := s.routes.Route(id)
+	u := s.Units.Unit(hull)
+	if got := s.routeNextLoad(r, u); got != nil {
+		t.Fatalf("lifted %v from inside the drop box at %d,%d", got.Def.UnitName, int(got.X)>>20, int(got.Z)>>20)
+	}
+	// The same piece standing beside the load box is still cargo: the arm
+	// reaches it and the drop box does not cover it, so it is lifted.
+	c := s.Units.Unit(delivered)
+	c.X, c.Z = at(34), at(18)
+	u.X, u.Z = at(40), at(20)
+	if got := s.routeNextLoad(r, u); got == nil {
+		t.Fatal("a piece eight cells outside the load box, within the arm, was not taken")
+	}
+	// The arm still decides reach: the same piece from thirty cells away is not
+	// lifted, it is gathered in first.
+	u.X, u.Z = at(60), at(60)
+	if got := s.routeNextLoad(r, u); got != nil {
+		t.Fatalf("lifted %v from outside the arm", got.Def.UnitName)
+	}
+}
+
+// A piece set down outside the rectangle still walks away from the hull. The
+// scan over the box never saw these, so a crowded bank left a whole hold
+// standing at the rail.
+func TestPiecesSetDownOutsideTheBoxStillWalkAway(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 64*64)
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	F := numeric.FixedFromInt
+	hull, err := s.Units.Create(carrierDef, 0, F(30), F(20), F(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both pieces stand to the right of the hull and outside the box, which is
+	// where a drop onto a crowded bank leaves them.
+	var landed []pool.Handle
+	for i := 0; i < 2; i++ {
+		h, err := s.Units.Create(cargoDef, 0, F(60), F(20), F(int64(20+i*4)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		landed = append(landed, h)
+	}
+	load := orders.RouteRect{X: F(16), Z: F(16), W: F(8), H: F(8)}
+	drop := orders.RouteRect{X: F(200), Z: F(16), W: F(8), H: F(8)}
+	id, err := s.routes.Create(0, load, drop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := s.routes.Route(id)
+	s.routeSendAway(landed, s.Units.Unit(hull), r, 5)
+	moved := 0
+	for _, h := range landed {
+		c := s.Units.Unit(h)
+		q := orders.QueueOfUnit(c)
+		if q == nil || q.Head() == nil {
+			continue
+		}
+		if q.Head().ID != orders.Lookup("Move_Ground") {
+			continue
+		}
+		moved++
+		if q.Head().GoalX <= c.X {
+			t.Errorf("piece at %d walked to %d: not away from the hull at %d",
+				int(c.X)>>16, int(q.Head().GoalX)>>16, int(s.Units.Unit(hull).X)>>16)
+		}
+	}
+	if moved != 2 {
+		t.Fatalf("walked %d of 2 pieces set down outside the box", moved)
+	}
+}
+
+// Two hulls of one route split the water side between them instead of sharing a
+// cell, and both berths lie on that one side.
+func TestEdgeBerthsSpreadAlongOneSide(t *testing.T) {
+	s, carrierDef, _ := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	// One cell of draft: the fixture's sea is twenty world units deep, so a
+	// three-cell draft would leave the box with no water side at all and the
+	// test would be measuring the fixture's depth rather than the berth split.
+	carrierDef.MinWaterDepth = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	box := routeTestBox(0, 0)
+	a, err := s.Units.Create(carrierDef, 0, numeric.FixedFromInt(20), numeric.FixedFromInt(20), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Units.Create(carrierDef, 0, numeric.FixedFromInt(40), numeric.FixedFromInt(20), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, box, routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []pool.Handle{a, b} {
+		if err := s.routes.Assign(id, orders.RouteMember{Handle: h, AllocSeq: s.Units.Unit(h).AllocationSerial}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := s.routes.Route(id)
+	ua, ub := s.Units.Unit(a), s.Units.Unit(b)
+	ax, az, okA := s.routeEdgeBerth(r, ua, box, s.routeSlotOf(r, r.Members[0]))
+	bx, bz, okB := s.routeEdgeBerth(r, ub, box, s.routeSlotOf(r, r.Members[1]))
+	if !okA || !okB {
+		t.Fatalf("no water berth: a=%v b=%v", okA, okB)
+	}
+	if ax == bx && az == bz {
+		t.Fatalf("both hulls berthed on the same cell %d,%d", int(ax)>>16, int(az)>>16)
+	}
+}
+
+// A piece walking somewhere else is still lifted: the owner's rule takes what
+// stands under the arm whatever it was doing, and only a gathering piece and a
+// piece with a build job stay out of the pick.
+func TestFastLoadTakesAWalkingPiece(t *testing.T) {
+	s, truck := fastFixture(t)
+	r := s.routes.Route(1)
+	if r == nil {
+		t.Fatal("route missing")
+	}
+	walker := (*units.Unit)(nil)
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if walker != nil || c == nil || c.Handle == truck.handle || c.Def == nil || !c.Def.CanMove {
+			return
+		}
+		if !r.Load.Contains(c.X, c.Z) {
+			return
+		}
+		walker = c
+	})
+	if walker == nil {
+		t.Fatal("no cargo standing in the load box")
+	}
+	q := orders.QueueForUnit(walker)
+	q.Push(orders.Lookup("Move_Ground"), orders.Node{
+		Owner: walker.Handle,
+		// Into the box: this is the walk the route itself asks for.
+		GoalX: r.Load.X + r.Load.W/2, GoalZ: r.Load.Z + r.Load.H/2,
+		MoveState: orders.MoveEnRoute,
+	})
+	if !s.routeCargoIdle(walker, r, nil) {
+		t.Fatal("a piece walking into the box was read as busy")
+	}
+	s.stepTransportRoutes(1)
+	found := false
+	for _, h := range s.Units.Unit(truck.handle).Attachment.Cargo {
+		if h == walker.Handle {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the hold refused a piece that was merely walking")
+	}
+}
+
+// A piece walking away from the box is not cargo. The owner's list is idle,
+// walking in, walking to the hull -- a piece the drop has just pushed off the
+// rail is walking out, and lifting it again is the load/drop loop.
+func TestFastLoadLeavesAPieceWalkingAway(t *testing.T) {
+	s, truck := fastFixture(t)
+	r := s.routes.Route(1)
+	if r == nil {
+		t.Fatal("route missing")
+	}
+	walker := (*units.Unit)(nil)
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if walker != nil || c == nil || c.Handle == truck.handle || c.Def == nil || !c.Def.CanMove {
+			return
+		}
+		if !r.Load.Contains(c.X, c.Z) {
+			return
+		}
+		walker = c
+	})
+	if walker == nil {
+		t.Fatal("no cargo standing in the load box")
+	}
+	q := orders.QueueForUnit(walker)
+	q.Push(orders.Lookup("Move_Ground"), orders.Node{
+		Owner: walker.Handle,
+		// Well outside the box, on the far side of the hull: on its way out.
+		GoalX: r.Load.X - r.Load.W*8, GoalZ: r.Load.Z - r.Load.H*8,
+		MoveState: orders.MoveEnRoute,
+	})
+	if s.routeCargoIdle(walker, r, nil) {
+		t.Fatal("a piece walking away from the box was read as cargo")
+	}
+}
+
+// A piece with a build job keeps working: that is the owner's exclusion.
+func TestFastLoadLeavesABuildingPiece(t *testing.T) {
+	s, truck := fastFixture(t)
+	r := s.routes.Route(1)
+	if r == nil {
+		t.Fatal("route missing")
+	}
+	builder := (*units.Unit)(nil)
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if builder != nil || c == nil || c.Handle == truck.handle || c.Def == nil || !c.Def.CanMove {
+			return
+		}
+		if r.Load.Contains(c.X, c.Z) {
+			builder = c
+		}
+	})
+	if builder == nil {
+		t.Skip("no cargo standing in the load box")
+	}
+	q := orders.QueueForUnit(builder)
+	q.Push(orders.Lookup("MobileBuild"), orders.Node{Owner: builder.Handle})
+	if s.routeCargoIdle(builder, r, nil) {
+		t.Fatal("a piece with a build job was read as idle")
+	}
+}
+
+// A drop box holding standing units still takes a delivery: those units are
+// walked off on the same tick, which is what keeps a working drop box from
+// filling up.
+func TestDropSiteIsFreeBesideStandingUnits(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	r := s.routes.Route(1)
+	if r == nil {
+		t.Fatal("route missing")
+	}
+	// The fixture's own terrain is sixteen cells of open water, so the placement
+	// rule refuses every cell of it. Give the drop box a dry field of its own.
+	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0, Plot: make([]world.PlotCell, 64*64)}
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	cx, cz := r.Drop.Center()
+	n := 0
+	var carrier pool.Handle
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if c == nil || c.Handle == u.Handle || c.Def == nil || !c.Def.CanMove {
+			return
+		}
+		// Three by three around the middle: the cells a drop is most likely to
+		// pick are the ones with a neighbour on them.
+		c.X = cx + numeric.Fixed(int64(n%3-1)*int64(2<<16))
+		c.Z = cz + numeric.Fixed(int64(n/3-1)*int64(2<<16))
+		if carrier == 0 {
+			carrier = c.Handle
+		}
+		n++
+	})
+	if n == 0 || carrier == 0 {
+		t.Skip("no pieces to stand in the box")
+	}
+	u.Attachment.Cargo = append(u.Attachment.Cargo, carrier)
+	if x, z, ok := s.routeUnloadSite(u, r); !ok {
+		t.Fatal("the drop box refused a delivery because its cells were occupied")
+	} else if x == 0 && z == 0 {
+		t.Fatal("the drop site came back empty")
+	}
+}
+
+// A full hold leaves the box at once: no wait, no gather, straight to the drop
+// box. This is the owner's rule read back -- "full is full, go" -- and the bug
+// it catches is a carrier that sat at the load box loading nothing while its
+// hold was already full.
+func TestFastLegFullHoldLeavesAtOnce(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	// A hold of two, and two pieces beside the hull: this pass fills it.
+	u.Def.TransportCapacity = 2
+	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 2 {
+		t.Fatalf("hold %d after the load, want 2", got)
+	}
+	s.stepTransportRoutes(2)
+	q := orders.QueueOfUnit(u)
+	if q == nil || q.LenPrimary() == 0 {
+		t.Fatal("a full hold got no move order at all")
+	}
+	h := q.Head()
+	if h == nil || h.ID != orders.Lookup("Move_Ground") {
+		name := "none"
+		if h != nil {
+			name = orders.DescriptorFor(h.ID).Name
+		}
+		t.Fatalf("a full hold's head is %s, want Move_Ground toward the drop box", name)
+	}
+	if int(h.GoalX)>>16 < 150 {
+		t.Fatalf("a full hold was sent to %d,%d, not toward the drop box at 200",
+			int(h.GoalX)>>16, int(h.GoalZ)>>16)
+	}
+}
+
+// While pieces still stand near the box the carrier keeps loading and does not
+// leave: the owner's "if there is still something near, take it". A carrier
+// that left for the drop with room in its hold is the failure this catches.
+func TestFastLegKeepsLoadingWhileCargoStandsNear(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	u.Def.TransportCapacity = 4
+	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 2 {
+		t.Fatalf("hold %d after the first pass, want 2", got)
+	}
+	// Two more pieces walk up to the box between passes.
+	cargoDef := s.Catalog.Units["routeinf"]
+	for i := 0; i < 2; i++ {
+		if _, err := s.Units.Create(cargoDef, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(int64(26+i*2)), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.stepTransportRoutes(2)
+	if got := len(u.Attachment.Cargo); got != 4 {
+		t.Fatalf("hold %d after pieces came up to the box, want 4", got)
+	}
+	q := orders.QueueForUnit(u)
+	if q != nil && q.LenPrimary() > 0 {
+		if h := q.Head(); h != nil && h.ID == orders.Lookup("Move_Ground") && int(h.GoalX)>>16 > 150 {
+			t.Fatalf("the carrier left for the drop box with %d pieces still standing near", 4-len(u.Attachment.Cargo))
+		}
+	}
+}
+
+// routeSidePlan shares a class over the sides it may use: evenly when the sides
+// are the same length, by length when they are not, and wholly onto one side
+// when that is all the box offers. It is what keeps two hulls from stacking on
+// the first water edge of a box whose corner touches the sea.
+func TestRouteSidePlanSharesOverTheWatersides(t *testing.T) {
+	const cell = 1 << 20
+	box := orders.RouteRect{W: 20 * cell, H: 20 * cell}
+	cases := []struct {
+		name  string
+		count int
+		sides []int
+		want  []int
+	}{
+		{"one side takes the class", 2, []int{routeSideXMax}, []int{2}},
+		{"two equal coasts", 2, []int{routeSideXMax, routeSideZMax}, []int{1, 1}},
+		{"three equal coasts", 3, []int{routeSideXMax, routeSideZMax, routeSideZMin}, []int{1, 1, 1}},
+		{"four equal coasts", 4, []int{routeSideZMin, routeSideXMax, routeSideZMax, routeSideXMin}, []int{1, 1, 1, 1}},
+		{"remainder to the one side", 3, []int{routeSideXMax}, []int{3}},
+	}
+	for _, c := range cases {
+		got := routeSidePlan(c.count, c.sides, box)
+		if len(got) != len(c.want) {
+			t.Fatalf("%s: plan %v, want %v", c.name, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("%s: plan %v, want %v", c.name, got, c.want)
+			}
+		}
+	}
+	// A wide box shares by length: two hulls over a coast twice as long as the
+	// other put both on the long one.
+	wide := orders.RouteRect{W: 40 * cell, H: 20 * cell}
+	if got := routeSidePlan(2, []int{routeSideZMin, routeSideXMax}, wide); got[0] != 1 || got[1] != 1 {
+		t.Fatalf("wide plan %v: a 40 by 20 box should still split one and one", got)
+	}
+	if got := routeSidePlan(3, []int{routeSideZMin, routeSideXMax}, wide); got[0] != 2 || got[1] != 1 {
+		t.Fatalf("wide plan %v: the long coast should take two of three", got)
+	}
+}
+
+// A pair of hulls that both drive and float waits one above the box and one
+// below it, each centred on its own edge, whatever the ground under those edges
+// is. Reading the edge off the terrain put both of them on the one dry edge and
+// their marks on the same patch of sand.
+func TestBeachHullsTakeTheTopAndBottomEdges(t *testing.T) {
+	s, carrierDef, _ := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	carrierDef.CanHover = true
+	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 64*64)
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	// The top edge of the box runs along the waterline: its outside is sea.
+	for z := 0; z < 64; z++ {
+		for x := 0; x < 64; x++ {
+			if z < 8 {
+				s.World.Plot[z*64+x].SetHeight(0)
+			}
+		}
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	box := orders.RouteRect{X: at(16), Z: at(8), W: at(16), H: at(16)}
+	a, err := s.Units.Create(carrierDef, 0, at(18), at(10), at(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Units.Create(carrierDef, 0, at(30), at(10), at(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, box, orders.RouteRect{X: at(40), Z: at(8), W: at(16), H: at(16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []pool.Handle{a, b} {
+		if err := s.routes.Assign(id, orders.RouteMember{Handle: h, AllocSeq: s.Units.Unit(h).AllocationSerial}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := s.routes.Route(id)
+	ax, az, okA := s.routeEdgeBerth(r, s.Units.Unit(a), box, s.routeSlotOf(r, r.Members[0]))
+	bx, bz, okB := s.routeEdgeBerth(r, s.Units.Unit(b), box, s.routeSlotOf(r, r.Members[1]))
+	if !okA || !okB {
+		t.Fatalf("no beach berth: a=%v b=%v", okA, okB)
+	}
+	mid := box.X + box.W/2
+	// Each mark stands off its own edge by the berth stand, so the hull is beside
+	// the box and not over the cargo.
+	stand := numeric.Fixed(int64(routeBerthStand))
+	top, bottom := box.Z-stand, box.Z+box.H+stand
+	if !((az == top && bz == bottom) || (az == bottom && bz == top)) {
+		t.Fatalf("berths at z=%d and z=%d, want one off the top edge (%d) and one off the bottom (%d)",
+			int(az)>>20, int(bz)>>20, int(top)>>20, int(bottom)>>20)
+	}
+	if ax != mid || bx != mid {
+		t.Fatalf("berths at x=%d and x=%d, want both centred at %d",
+			int(ax)>>20, int(bx)>>20, int(mid)>>20)
+	}
+}
+
+// A landed piece that had no legal cell on the landing tick is swept again, so
+// it does not stand in the drop box for the rest of the battle.
+func TestYardSweepWalksAStuckPieceOut(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 64*64)
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	hull, err := s.Units.Create(carrierDef, 0, at(50), at(10), at(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := orders.RouteRect{X: at(52), Z: at(24), W: at(10), H: at(16)}
+	drop := orders.RouteRect{X: at(20), Z: at(24), W: at(20), H: at(16)}
+	piece, err := s.Units.Create(cargoDef, 0, at(30), at(10), at(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, load, drop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: hull, AllocSeq: s.Units.Unit(hull).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	r := s.routes.Route(id)
+	// The piece landed in the box and never walked: this is the state a landing
+	// tick with no legal cell leaves behind.
+	s.routeDropped = map[pool.Handle]routeDroppedPiece{piece: {route: r.ID, tick: 0}}
+	if q := orders.QueueOfUnit(s.Units.Unit(piece)); q != nil {
+		q.CancelAll()
+	}
+	s.routeSweepYard(r, 30)
+	q := orders.QueueOfUnit(s.Units.Unit(piece))
+	if q == nil || q.Head() == nil {
+		t.Fatal("the sweep left the piece standing in the drop box")
+	}
+	if q.Head().ID != orders.Lookup("Move_Ground") {
+		t.Fatalf("sweep issued order %d, want a move", q.Head().ID)
+	}
+	if drop.Contains(q.Head().GoalX, q.Head().GoalZ) {
+		t.Fatal("sweep sent the piece to a cell inside the drop box")
+	}
+}
+
+// A beach hull sharing a route with a keel hull never takes the water side the
+// ship works: the two classes split the rim between them, so neither waits on
+// the other's berth.
+func TestBeachBerthKeepsOffTheShipWaterSide(t *testing.T) {
+	s, carrierDef, _ := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 64*64)
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	// Sea along the box's left edge, dry ground everywhere else.
+	for z := 0; z < 64; z++ {
+		for x := 0; x < 14; x++ {
+			s.World.Plot[z*64+x].SetHeight(0)
+		}
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	shipDef := *carrierDef
+	shipDef.CanonicalKey = "routetruck_boat"
+	shipDef.UnitName = "routetruck_boat"
+	shipDef.MinWaterDepth = 1
+	box := orders.RouteRect{X: at(14), Z: at(16), W: at(16), H: at(16)}
+	ship, err := s.Units.Create(&shipDef, 0, at(12), at(10), at(24))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hover, err := s.Units.Create(carrierDef, 0, at(18), at(10), at(34))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Units.Unit(hover).Def.CanHover = true
+	id, err := s.routes.Create(0, box, orders.RouteRect{X: at(40), Z: at(16), W: at(16), H: at(16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []pool.Handle{ship, hover} {
+		if err := s.routes.Assign(id, orders.RouteMember{Handle: h, AllocSeq: s.Units.Unit(h).AllocationSerial}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := s.routes.Route(id)
+	water := s.routeMatchingSides(r, box, true, nil)
+	if len(water) == 0 {
+		t.Fatal("the fixture has no water side for the ship")
+	}
+	sx, sz, ok := s.routeEdgeBerth(r, s.Units.Unit(hover), box, routeSlot{})
+	if !ok {
+		t.Fatal("the beach hull got no berth")
+	}
+	for _, side := range water {
+		wx, wz := pointOnSide(box, side, 1, 2)
+		if (side == routeSideXMin || side == routeSideXMax) && sx == wx {
+			t.Fatalf("beach berth at %d,%d sits on the ship's water side %d", int(sx)>>20, int(sz)>>20, side)
+		}
+		if (side == routeSideZMin || side == routeSideZMax) && sz == wz {
+			t.Fatalf("beach berth at %d,%d sits on the ship's water side %d", int(sx)>>20, int(sz)>>20, side)
+		}
+	}
+}
+
+// Two carriers on two routes over one pair of boxes still take different marks.
+// Numbering each carrier from its own route gave both of them slot zero, so two
+// hovercraft went to the same edge, one on top of the other.
+func TestTwoRoutesOverOneBoxPairSplitTheEdges(t *testing.T) {
+	s, carrierDef, _ := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	carrierDef.CanHover = true
+	carrierDef.FootprintX, carrierDef.FootprintZ = 5, 5
+	s.World = &world.Terrain{CellW: 96, CellH: 96, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 96*96)
+	for i := range s.World.Plot {
+		s.World.Plot[i].SetHeight(10)
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	box := orders.RouteRect{X: at(30), Z: at(30), W: at(20), H: at(12)}
+	drop := orders.RouteRect{X: at(60), Z: at(30), W: at(20), H: at(12)}
+	a, err := s.Units.Create(carrierDef, 0, at(20), at(10), at(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Units.Create(carrierDef, 0, at(20), at(10), at(40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []pool.Handle{a, b} {
+		id, err := s.routes.Create(0, box, drop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.routes.Assign(id, orders.RouteMember{Handle: h, AllocSeq: s.Units.Unit(h).AllocationSerial}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.routeLockAllBerths()
+	pa := s.routeBerths[routeBerthKey{handle: a, drop: false}]
+	pb := s.routeBerths[routeBerthKey{handle: b, drop: false}]
+	if pa == pb {
+		t.Fatalf("both hulls berthed on %d,%d", int(pa[0])>>20, int(pa[1])>>20)
+	}
+	// The pair splits the top and the bottom edge, not two marks on one of them.
+	if pa[0] != pb[0] || pa[1] == pb[1] {
+		t.Fatalf("marks %d,%d and %d,%d do not straddle the box",
+			int(pa[0])>>20, int(pa[1])>>20, int(pb[0])>>20, int(pb[1])>>20)
+	}
+}

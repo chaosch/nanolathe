@@ -137,6 +137,7 @@ func (b *battleSession) serviceTalk(in *input.State) {
 		frame.PointerEvents = nil
 	}
 	frame.DisableQuickKeys = b.developer.quickkeysDisabled
+	frame = b.recallCommandOnInsert(frame, cancel)
 	// A label line's Enter is read here rather than from the editor: an empty
 	// editor fires nothing when it is confirmed, and the chord still means the
 	// plain dot in that case.
@@ -203,6 +204,50 @@ func (b *battleSession) serviceTalkHistory(frame ui.WidgetFrame) ui.ServiceResul
 		frame.Tokens = frame.Tokens[arrow+1:]
 	}
 	return p.ServiceFrame(frame, ui.WidgetHooks{Measure: b.talkMeasure})
+}
+
+// recallCommandOnInsert fills the open TALK editor with the last +command when
+// Insert is pressed, so a cheat is edited and confirmed rather than retyped.
+// The token is dropped from the frame: the editor would otherwise paste the
+// clipboard over the recalled line. A cancelled frame, a label line, an
+// uncaptured editor or an empty last command all keep the frame as it came.
+func (b *battleSession) recallCommandOnInsert(frame ui.WidgetFrame, cancel bool) ui.WidgetFrame {
+	if cancel || b == nil || b.hud == nil || b.hud.talkPanel == nil {
+		return frame
+	}
+	c := &b.chat
+	if c.inkText || c.lastCommand == "" {
+		return frame
+	}
+	p := b.hud.talkPanel
+	index := p.Index("TALK")
+	if !p.EditorCaptured() || p.EditorIndex() != index {
+		return frame
+	}
+	kept := make([]input.Token, 0, len(frame.Tokens))
+	recalled := false
+	for _, token := range frame.Tokens {
+		if !recalled && token.Kind == input.TokenEdit && token.Key == input.KeyInsert && !token.Ctrl {
+			recalled = true
+			continue
+		}
+		kept = append(kept, token)
+	}
+	if !recalled {
+		return frame
+	}
+	frame.Tokens = kept
+	// Reuse ordinary typing admission for the authored byte limit and font
+	// width, then leave the caret at the end. This host policy neither extends
+	// the editor nor executes the line [07 R-WGT-01 §6][07 R-WGT-01 §12].
+	p.SetTextAt(index, "")
+	line := "+" + c.lastCommand
+	tokens := make([]input.Token, 0, len(line))
+	for _, r := range line {
+		tokens = append(tokens, input.Token{Kind: input.TokenText, Rune: r})
+	}
+	p.ApplyEditorTokens(tokens, func(text string) int { return b.talkMeasure(index, text) })
+	return frame
 }
 
 func (c *battleChatState) resetHistoryRecall() {

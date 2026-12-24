@@ -105,6 +105,23 @@ func seatWireLayouts() []seatWireCase {
 		cat(4, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0))
 	both("tracked move", SeatCommand{Kind: SeatOrder, Order: OrderPayload{Actors: []pool.UnitRef{ref(1, 1)}, Code: 2, Queued: true, TrackQueuedMove: true}},
 		cat(4, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0))
+	both("transport route create", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteAdd, Load: [4]numeric.Fixed{0, 0, 64, 64}, Drop: [4]numeric.Fixed{128, 0, 64, 64}}},
+		cat(51, 0, 0, 0, 0, 0, 0x80, 0x01, 0x80, 0x01, 0x80, 0x02, 0, 0x80, 0x01, 0x80, 0x01, 0, 0))
+	both("transport route remove", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteRemove, RouteID: 2}},
+		cat(51, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+	both("transport route move", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteMove, RouteID: 3, Load: [4]numeric.Fixed{0, 0, 64, 64}, Drop: [4]numeric.Fixed{128, 0, 64, 64}}},
+		cat(51, 2, 0, 3, 0, 0, 0x80, 0x01, 0x80, 0x01, 0x80, 0x02, 0, 0x80, 0x01, 0x80, 0x01, 0, 0))
+	both("transport route assign", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteAssign, RouteID: 3, Handle: 9, AllocSeq: 5}},
+		cat(51, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 9, 5))
+	both("transport route unassign", SeatCommand{Kind: SeatTransportRoute, TransportRoute: TransportRoutePayload{
+		Op: TransportRouteUnassign, RouteID: 3, Handle: 9, AllocSeq: 5}},
+		cat(51, 4, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 9, 5))
+	both("transport options retail", SeatCommand{Kind: SeatTransportOptions}, cat(52, 0))
+	both("transport options fast", SeatCommand{Kind: SeatTransportOptions, TransportOptions: TransportOptionsPayload{Mode: TransportLegFast}}, cat(52, 1))
 	both("stop", SeatCommand{Kind: SeatStop, Stop: StopPayload{Actors: []pool.UnitRef{ref(1, 1)}}}, cat(5, 1, 1, 1))
 	both("empty stop", SeatCommand{Kind: SeatStop}, cat(5, 0))
 	both("activation", SeatCommand{Kind: SeatActivation, Activation: ActivationPayload{Unit: ref(3, 300), Activate: true}}, cat(6, 3, 0xac, 0x02, 1, 0))
@@ -174,19 +191,6 @@ func seatWireLayouts() []seatWireCase {
 		cases = append(cases, seatWireCase{name: "ink erase", context: context,
 			command: SeatCommand{Kind: SeatInkErase, InkErase: InkErasePayload{Owner: 3, ID: 258}},
 			wire:    cat(49, 3, 0x82, 0x02), since: seatSchemaV4})
-		cases = append(cases, seatWireCase{name: "transport zone add", context: context,
-			command: SeatCommand{Kind: SeatTransportZone, TransportZone: TransportZonePayload{
-				Op:   TransportZoneAdd,
-				Load: [4]numeric.Fixed{0, 0, 320, 320},
-				Drop: [4]numeric.Fixed{640, 0, 320, 320},
-			}},
-			wire:  cat(51, 0, 0, 0, 0, 0, 0x80, 0x05, 0x80, 0x05, 0x80, 0x0a, 0, 0x80, 0x05, 0x80, 0x05),
-			since: seatSchemaV5})
-		cases = append(cases, seatWireCase{name: "transport zone remove", context: context,
-			command: SeatCommand{Kind: SeatTransportZone, TransportZone: TransportZonePayload{
-				Op: TransportZoneRemove, Owner: 3, ID: 258,
-			}},
-			wire: cat(51, 1, 3, 0x82, 0x02, 0, 0, 0, 0, 0, 0, 0, 0), since: seatSchemaV5})
 	}
 
 	sharing("share metal", SeatCommand{Kind: SeatShareMetal, ShareMetal: ShareMetalPayload{On: true}}, cat(35, 1))
@@ -322,8 +326,7 @@ func checkSeatDecodeEverywhere(t testing.TB, payload []byte) bool {
 			t.Fatalf("payload %x in context %d: version 3 accepted %v (%+v), version 4 accepted %v (%+v)", payload, context, ok3, v3, ok4, v4)
 		}
 		v5, ok5 := decodeSeatChecked(t, seatSchemaV5, context, payload)
-		zoneKind := ok5 && v5.Kind == SeatTransportZone
-		if ok4 != (ok5 && !zoneKind) || ok4 && !sameSeatCommand(v4, v5) {
+		if ok4 != ok5 || ok4 && !sameSeatCommand(v4, v5) {
 			t.Fatalf("payload %x in context %d: version 4 accepted %v (%+v), version 5 accepted %v (%+v)", payload, context, ok4, v4, ok5, v5)
 		}
 		accepted = accepted || ok5

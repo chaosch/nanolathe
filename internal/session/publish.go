@@ -529,7 +529,7 @@ func (s *Session) publishFrame(tick uint32, paused bool) {
 	published.ShakeAmpX = s.shakeAmpX
 	published.Survival = s.survivalFrameStatus(tick)
 	published.Ink = s.inkFrameStatus(tick)
-	published.Zones = s.transportZoneFrameStatus()
+	published.Routes = s.transportRouteFrameStatus(tick)
 	published.ShakeAmpY = s.shakeAmpY
 
 	// RS-05: publish the authoritative result once through the committed frame

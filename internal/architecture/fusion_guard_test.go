@@ -66,6 +66,9 @@ var fusionAllowances = map[string]fusionAllowance{
 	"internal/economy/admission.go func *Service.settleOneResource": {
 		4, "the settlement apply-back multiplies two float32 fields, so the product carries at most 48 significand bits and is exact in binary64 [05 R-ECO-01 §5]",
 	},
+	"internal/session/transport_fast.go func *Session.routeFleeGoal": {
+		1, "the bearing's cosine is the shared float64 table polynomial inlined at the call site; its single rounding only orders which dry cell of the same radius the walk-out sweep visits first, and every candidate is re-checked against that radius and the box",
+	},
 	"internal/movement/flight.go func IntegrateFlight": {
 		2, "the brake excess and the doubled acceleration fuse a multiply by the inverse of fixed one, an exact power of two [04 §10.1] C28",
 	},

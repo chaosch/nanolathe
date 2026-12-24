@@ -19,7 +19,6 @@ import (
 // group together [07 R-HUD-04 §3]. Cached pages retain presentation state, so
 // clear their groups too before a later selection exposes them again.
 func (b *battleSession) resetOrderLatch() {
-	b.transportPickup = nil
 	b.battleState().SetLatch(input.LatchNormal)
 	b.battleState().Input.ShiftLatchSticky = false
 	if b.hud == nil {

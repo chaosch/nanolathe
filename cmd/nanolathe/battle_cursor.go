@@ -51,8 +51,8 @@ func (b *battleSession) cursorShapeAt(latch input.Latch, mx, my int32) int {
 	}
 	hover := hud.CursorHover{
 		OverWorld:      b.classifyPointer(mx, my) != battlePointerChrome,
-		Placing:        b.battleState().PlacementArmed(),
-		PlacementValid: b.battleState().Input.BuildOK,
+		Placing:        b.battleState().PlacementArmed() || b.cheatPlacementArmed(),
+		PlacementValid: b.battleState().Input.BuildOK || b.cheatPlacementOK(),
 	}
 	if hover.OverWorld && !hover.Placing {
 		var pos *orders.ResolvePos
@@ -89,8 +89,8 @@ func (b *battleSession) cursorShapeForClick(latch input.Latch, mx, my int32, tar
 	}
 	hover := hud.CursorHover{
 		OverWorld:      true,
-		Placing:        b.battleState().PlacementArmed(),
-		PlacementValid: b.battleState().Input.BuildOK,
+		Placing:        b.battleState().PlacementArmed() || b.cheatPlacementArmed(),
+		PlacementValid: b.battleState().Input.BuildOK || b.cheatPlacementOK(),
 	}
 	if !hover.Placing {
 		hover.Target = target

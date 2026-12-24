@@ -288,6 +288,9 @@ func (s *nlScreen) bindShell(g *gameShell) {
 	s.reloadMods(g)
 	s.bindStats(g)
 	s.draft = s.freshDraft(g)
+	// The route preview stages under the card's own switches, which start from
+	// the saved preference.
+	nlSetTransportPreview(s.draft.transport)
 	s.revealContent(s.draft.mod)
 	s.touched = map[string]bool{}
 	s.retainLanguageChoice(g)
@@ -515,6 +518,12 @@ func (s *nlScreen) setCardDraft(c nlCard, next nlDraft) {
 		}
 	}
 	s.touched[c.key] = true
+	if c.key == "transport" {
+		// The route preview runs the real table and the real dispatcher, so
+		// both switches restage it: the boxes and the legs on screen follow
+		// the switch at once instead of waiting for Apply.
+		nlSetTransportPreview(s.draft.transport)
+	}
 	if g := s.shell(); g != nil {
 		g.playMenuCue("SmallButton")
 	}
@@ -1237,7 +1246,7 @@ func (s *nlScreen) plan(card nlCard, v int) (nlSceneKey, nlRender, *nlRender) {
 	if f := nlPresets[preset].surface; f > 0 {
 		w, h = int(float64(w)*f)&^1, int(float64(h)*f)&^1
 	}
-	key := nlSceneKey{preset: preset, gameplay: d.gameplay, w: w, h: h}
+	key := nlSceneKey{preset: preset, gameplay: d.gameplay, w: w, h: h, transport: nlTransportFingerprint(d.transport)}
 	if card.usesMutators {
 		key.mutators = s.ui.mutatorKey(d.mutators)
 	}
