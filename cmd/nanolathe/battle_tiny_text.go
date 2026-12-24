@@ -7,9 +7,9 @@ package main
 // colour rather than the frame's.
 
 import (
+	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/film"
-	"github.com/nanolathe-gg/nanolathe/formats"
 )
 
 // tinyFace is the shared face lookup. Glyph substitution keeps an unsupported

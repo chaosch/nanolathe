@@ -23,20 +23,47 @@ import (
 // region is open, after drawBuildGhost has established the ordinary armed and
 // viewport gates.
 func (b *battleSession) drawCommunityBuildPreview(c *client.Client) {
-	if b == nil || c == nil || b.cam == nil || !b.battleState().PlacementArmed() {
+	if b == nil || c == nil || b.cam == nil {
 		return
 	}
-	if !b.overWorld(b.battleState().Input.PointerX, b.battleState().Input.PointerY) {
+	// The single-player spawn ghost borrows this preview whole: the same body
+	// composer, the same filtered hierarchy and the same owner colour as an
+	// armed build, so a +<unit> line shows the unit itself instead of a bare
+	// footprint arrow (battle_cheat_place.go).
+	cheat := b.cheatPlace != nil
+	if !b.battleState().PlacementArmed() && !cheat {
+		return
+	}
+	if cheat {
+		// The spawn ghost keeps its own visibility word: it validates a site
+		// the build path never writes.
+		if !b.cheatPlace.visible {
+			return
+		}
+	} else if !b.overWorld(b.battleState().Input.PointerX, b.battleState().Input.PointerY) {
 		return
 	}
 	style := client.CommunityPreviewStyle(b.hostPreferences().NanoframePreview)
 	if style != client.CommunityPreviewPulse && style != client.CommunityPreviewFull && style != client.CommunityPreviewWireframe {
-		return
+		// Naming the unit it is about to create is the whole point of the cheat
+		// ghost, so a preview preference of Off never suppresses its body.
+		if !cheat {
+			return
+		}
+		// The cheat ghost is a ghost, not a finished unit: it takes retail's
+		// translucent outline form even when the host asked for the solid
+		// preview, because a solid body on a site that is not built yet reads
+		// as an already-placed unit.
+		style = client.CommunityPreviewPulse
 	}
 	if b.cat == nil {
 		return
 	}
-	def, ok := b.cat.Unit(b.battleState().Input.BuildDef)
+	key := b.battleState().Input.BuildDef
+	if cheat {
+		key = b.cheatPlace.key
+	}
+	def, ok := b.cat.Unit(key)
 	if !ok || def == nil || def.ObjectName == "" {
 		return
 	}
@@ -51,8 +78,8 @@ func (b *battleSession) drawCommunityBuildPreview(c *client.Client) {
 	if known {
 		color = cur.Players[owner].Logo
 	}
-	drawSite := func(cx, cz, height int32, chosen units.StructureFacing) {
-		x, z := world.PlacementCenter(cx, cz, input.BuildFootX, input.BuildFootZ)
+	drawSite := func(cx, cz, height int32, chosen units.StructureFacing, footX, footZ int32) {
+		x, z := world.PlacementCenter(cx, cz, footX, footZ)
 		facing := communityPreviewFacing(cur, b.cat, def, chosen, x, z)
 		c.DrawCommunityBuildPreview(client.CommunityPreviewOptions{
 			Definition: def, Facing: uint8(facing), Heading: units.HeadingWithFacing(32768, facing),
@@ -60,15 +87,20 @@ func (b *battleSession) drawCommunityBuildPreview(c *client.Client) {
 			X: x, Y: numeric.FixedFromInt(int64(height)), Z: z, Style: style,
 		})
 	}
+	if cheat {
+		p := b.cheatPlace
+		drawSite(p.cellX, p.cellZ, p.siteH, b.cheatPlacementFacing(), p.footX, p.footZ)
+		return
+	}
 	if drag := b.modernDrag; drag != nil {
 		if drag.product == input.BuildDef {
 			drag.forEachPreviewSite(func(site dragBuildSite) {
-				drawSite(site.cell.x, site.cell.z, site.height, drag.facing)
+				drawSite(site.cell.x, site.cell.z, site.height, drag.facing, input.BuildFootX, input.BuildFootZ)
 			})
 		}
 		return
 	}
-	drawSite(input.BuildCellX, input.BuildCellZ, input.BuildSiteH, b.communityPlacementFacing(def))
+	drawSite(input.BuildCellX, input.BuildCellZ, input.BuildSiteH, b.communityPlacementFacing(def), input.BuildFootX, input.BuildFootZ)
 }
 
 // forEachPreviewSite visits the drag sites that preview a model. A cancel

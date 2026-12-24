@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/netproto"
 	"math"
 
 	"github.com/nanolathe-gg/nanolathe/internal/content"
@@ -57,7 +58,9 @@ func (s *Session) replayCommand(c HumanCommand) (SeatCommand, error) {
 	if why := s.seatAvailability(SinglePlayerReplay, &out); why != "" && !s.replayRefusalChangesNothing(out.Kind) {
 		return SeatCommand{}, errors.New(why)
 	}
-	if _, err := EncodeSeatCommand(SinglePlayerReplay, out); err != nil {
+	// The replay form's own schema, which may be ahead of the negotiated one:
+	// a command this recording can express is one the header's version carries.
+	if _, err := EncodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, SinglePlayerReplay, out); err != nil {
 		return SeatCommand{}, err
 	}
 	return out, nil

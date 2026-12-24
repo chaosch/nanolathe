@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"fmt"
+	"github.com/nanolathe-gg/nanolathe/internal/netproto"
 	"io"
 	"sort"
 	"testing"
@@ -217,12 +218,12 @@ func (r *replayTape) Command(stamp CommandStamp, c SeatCommand) {
 	if len(r.failures) != 0 {
 		r.t.Error("the recorder heard a command after Failed")
 	}
-	payload, err := EncodeSeatCommand(SinglePlayerReplay, c)
+	payload, err := EncodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, SinglePlayerReplay, c)
 	if err != nil {
 		r.t.Errorf("recorded command %+v has no wire form: %v", stamp, err)
 		return
 	}
-	decoded, err := DecodeSeatCommand(SinglePlayerReplay, payload)
+	decoded, err := DecodeSeatCommandVersion(netproto.ReplayCommandSchemaVersion, SinglePlayerReplay, payload)
 	if err != nil {
 		r.t.Errorf("recorded command %+v does not decode: %v", stamp, err)
 		return
