@@ -257,6 +257,9 @@ type battleSession struct {
 	// radialPointerOwned retains the menu's input verdict through its closing
 	// frame, so the later camera pass cannot reuse that frame's gesture (§3.18).
 	radialPointerOwned bool
+	// cheatPlace is the pending placement ghost a single-player +<unit> line
+	// raised (battle_cheat_place.go). It is nil unless that ghost is armed.
+	cheatPlace *cheatPlacement
 	// iconRoots is where an empty strategicIconConfig preference looks for
 	// the running content's icon configuration (DESIGN_GPU_RENDERER §18.7).
 	iconRoots []string
@@ -1576,10 +1579,11 @@ func (b *battleSession) viewerStep(delta float64, cl *client.Client) {
 			cl.Cursors().SetIndex(render.CursorNormal)
 			return
 		}
-		if b.battleState().Input.Latch == input.LatchNormal && b.battleState().Input.BuildDef == "" {
+		if b.battleState().Input.Latch == input.LatchNormal && b.battleState().Input.BuildDef == "" && !b.cheatPlacementArmed() {
 			_ = b.enqueueSelectionCommand(session.HumanCommand{Kind: session.HumanSelectionClear})
 		}
 		b.disarmPlacement()
+		b.disarmCheatPlacement()
 		b.resetOrderLatch()
 		b.battleState().Input.HUDCaptured = false
 		b.battleState().Input.DragActive = false

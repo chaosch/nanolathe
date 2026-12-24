@@ -653,6 +653,56 @@ func (st *nlStage) storage() {
 // water is found where the map's own start box sits, which is what the map
 // select screen shows for Canal Crossing, and the framing is solved from the
 // distance between the two boxes so the panel always holds the whole crossing.
+// transportColumn is the freight the transport scene lifts: second-tier land
+// units of the staged side, a walker, a tank and a heavy chassis, so the column
+// shows more than one silhouette. A data set that renames any of them keeps the
+// ones it has; the shipped Core pair stands in when it names none of them.
+func (st *nlStage) transportColumn(side string) []string {
+	want := []string{"corcan", "correap", "corgol"}
+	if strings.EqualFold(side, "ARM") {
+		want = []string{"armzeus", "armbull", "armmav"}
+	}
+	var column []string
+	for _, name := range want {
+		if _, ok := st.s.Catalog.Unit(st.name(name)); ok {
+			column = append(column, name)
+		}
+	}
+	return column
+}
+
+// anyFlyingCarrier reports whether one of these catalog keys is a hull that
+// flies: the transport scene keeps one on screen even when the staged side has
+// none of its own.
+func (st *nlStage) anyFlyingCarrier(names []string, cat *content.Catalog) bool {
+	if cat == nil {
+		return false
+	}
+	for _, name := range names {
+		if def, ok := cat.Unit(name); ok && def != nil && def.CanFly {
+			return true
+		}
+	}
+	return false
+}
+
+// transportCarriers lists every unit of one side that can carry freight, in key
+// order, so a scene stages the same hulls on every run.
+func (st *nlStage) transportCarriers(cat *content.Catalog, side string) []string {
+	var carriers []string
+	for _, name := range cat.SortedUnitKeys() {
+		def, ok := cat.Unit(name)
+		if !ok || def == nil || !def.CanLoad || def.TransportCapacity <= 0 || def.BMCode == 0 {
+			continue
+		}
+		if side != "" && strings.ToUpper(strings.TrimSpace(def.Side)) != side {
+			continue
+		}
+		carriers = append(carriers, name)
+	}
+	return carriers
+}
+
 func nlStageTransport(st *nlStage) {
 	s := st.s
 	if s == nil || s.World == nil || st.roster == nil || st.roster.cat == nil {
@@ -817,20 +867,36 @@ func nlStageTransport(st *nlStage) {
 	// Every unit in this content that can carry freight, two of each, and only
 	// the side the scene is staged for: a route carries one side's hulls, so an
 	// enemy carrier would only fight it for the same water.
+	// The scene is staged for one side, taken as the first side this content
+	// defines by SIDE ordinal rather than by a unit name: a data set that renames
+	// or drops a hull still stages a single side, and every carrier on the water
+	// belongs to it.
 	wantSide := ""
-	if def, ok := s.Catalog.Unit("armtship"); ok && def != nil {
-		wantSide = strings.ToUpper(strings.TrimSpace(def.Side))
+	if len(s.Catalog.Sides) > 0 && s.Catalog.Sides[0] != nil {
+		wantSide = strings.ToUpper(strings.TrimSpace(s.Catalog.Sides[0].Name))
 	}
-	var carriers []string
-	for _, name := range st.roster.cat.SortedUnitKeys() {
-		def, ok := st.roster.cat.Unit(name)
-		if !ok || def == nil || !def.CanLoad || def.TransportCapacity <= 0 || def.BMCode == 0 {
-			continue
+	carriers := st.transportCarriers(st.roster.cat, wantSide)
+	if len(carriers) == 0 && wantSide != "" {
+		// A data set that files every carrier under another side still gets a
+		// demonstration instead of an empty canal.
+		carriers = st.transportCarriers(st.roster.cat, "")
+	}
+	// A side that fields no flying carrier of its own still gets the data set's
+	// transport plane: the card demonstrates carrying freight, and a class the
+	// staged side happens not to have reads as a mod that has none. Only the
+	// missing class is added, and only when nothing of the staged side flies.
+	if !st.anyFlyingCarrier(carriers, st.roster.cat) {
+		for _, name := range st.transportCarriers(st.roster.cat, "") {
+			def, _ := st.roster.cat.Unit(name)
+			if def == nil || !def.CanFly {
+				continue
+			}
+			if wantSide != "" && strings.EqualFold(strings.TrimSpace(def.Side), wantSide) {
+				continue
+			}
+			carriers = append(carriers, name)
+			break
 		}
-		if wantSide != "" && strings.ToUpper(strings.TrimSpace(def.Side)) != wantSide {
-			continue
-		}
-		carriers = append(carriers, name)
 	}
 	// Each carrier starts on a mark that suits how it moves, well clear of the
 	// load box and of its neighbours: the crossing opens with them taking their
@@ -866,7 +932,11 @@ func nlStageTransport(st *nlStage) {
 			}
 			switch {
 			case def != nil && def.CanFly:
-				z := clear(zc - 34*cell + int32(k)*12*cell)
+				// Twelve cells above and below the box line, inside the frame the
+				// two boxes set: an aircraft parked thirty-four cells out is off
+				// the panel entirely, and a carrier nobody can see reads as one
+				// the scene never staged.
+				z := clear(zc + int32(k*2-1)*12*cell)
 				u = st.airOrUnit(name, s.LocalOwner, loadX+boxW/2, z, 0)
 			case def != nil && def.MinWaterDepth > 0:
 				// Middle of the canal, not the near bank: the run in is the
@@ -899,23 +969,20 @@ func nlStageTransport(st *nlStage) {
 	if len(carriers) == 0 {
 		st.limit("This content has no unit that can carry freight, so the route preview has nothing to run.")
 	}
-	// Cargo in the load box: the Arm first- and second-tier units a player
-	// would be ferrying, on the same side as the hull, two to a row so the
-	// first lift happens on screen instead of after a queue of pickups.
-	// Fifty pieces, ten to a row: one hull carries eight, so the loaded route
-	// runs six or seven crossings before the column is empty, which is what
-	// the demonstration is for.
-	// The column the owner asked to see moved: Core missile infantry and Core
-	// heavy mechs, fifty of each. A data set that renames either simply puts
-	// what it has.
-	kinds := []string{"cormist"}
-	heavy := []string{"corgol"}
-	// Three cells apart: the pieces are three-by-three, so a column touches its
-	// neighbours and the whole detachment stays a block instead of a scattering.
-	// Everything stands inside or just beside the load box -- the owner's rule is
-	// that the deployed cormist and corgol all sit at the load area, and a set
-	// that trails off across the bank reads as cargo nobody can reach.
-	const spacing, infantry, mechs = 3, 50, 50
+	// Cargo in the load box: second-tier land units of the staged side, three
+	// kinds so a walker, a tank and a heavy chassis all ride the same route. A
+	// hundred of them stand where the box is when the scene opens, and the rest
+	// walk in from the left of the map for as long as it runs.
+	column := st.transportColumn(wantSide)
+	if len(column) == 0 {
+		column = []string{"cormist", "corgol"}
+	}
+	// Three cells apart: the pieces are two- and three-cell footprints, so a
+	// column touches its neighbours and the whole detachment stays a block
+	// instead of a scattering. Everything stands inside or just beside the load
+	// box -- the owner's rule is that the deployed column sits at the load area,
+	// and a set that trails off across the bank reads as cargo nobody can reach.
+	const spacing, columnInitial = 3, 100
 	// The block is the box plus a margin of ten cells on every side, filled row
 	// by row. Positions past the block are refused rather than walked outwards:
 	// a piece that cannot stand near the box is simply not deployed.
@@ -968,12 +1035,38 @@ func nlStageTransport(st *nlStage) {
 			}
 		}
 	}
-	for i := 0; i < infantry; i++ {
-		put(kinds[i%len(kinds)])
+	for i := 0; i < columnInitial; i++ {
+		put(column[i%len(column)])
 	}
-	for i := 0; i < mechs; i++ {
-		put(heavy[i%len(heavy)])
-	}
+	// Reinforcements walk in from the left edge of the map: one piece every
+	// second, ordered into the load box, which is exactly the state the loader
+	// takes -- a piece on its way in. A hundred and twenty of them over four
+	// minutes, so the queue never dries up and the frame never floods.
+	const supplyPeriod, supplyTotal = 30, 120
+	supplied := 0
+	goalX, goalY, goalZ := loadX+boxW/2, numeric.Fixed(0), zc
+	st.every(supplyPeriod, supplyPeriod, func(sess *session.Session, tick int) {
+		if supplied >= supplyTotal {
+			return
+		}
+		name := column[supplied%len(column)]
+		// The playable inset starts 32 map pixels in from the map edge
+		// [PlayRight = Wpix-32], and the left one has no field of its own.
+		x := 32 + cell
+		z := zc + int32(supplied%9-4)*3*cell
+		supplied++
+		u := st.unit(name, sess.LocalOwner, x, z, 8)
+		if u == nil {
+			return
+		}
+		gx := goalX + int32(supplied%5-2)*2*cell
+		gz := goalZ + int32(supplied%7-3)*2*cell
+		goalY = sess.World.HeightAt(nlFixed(gx), nlFixed(gz))
+		id := orders.Lookup("Move_Ground")
+		if q := orders.QueueOfUnit(u); q != nil {
+			q.Push(id, orders.NewNodeForOrder(id, 0, nlFixed(gx), goalY, nlFixed(gz), sess.Clock.GlobalTick, u.Handle, false))
+		}
+	})
 	// The route object itself. The preview runs the real table and the real
 	// dispatcher, so the two boxes on screen are the route the card describes
 	// and the hulls work it exactly as they would in a battle -- including the

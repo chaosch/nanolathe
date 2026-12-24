@@ -253,7 +253,7 @@ func (b *battleSession) worldOverlayArmed(cur *frame.Frame) bool {
 	if state == nil {
 		return false
 	}
-	return b.modernDrag != nil || state.PlacementArmed() || b.communityReclaimSnapOverlayArmed() || (cur != nil && state.Input.ShiftHeld)
+	return b.modernDrag != nil || state.PlacementArmed() || b.cheatPlacementArmed() || b.communityReclaimSnapOverlayArmed() || (cur != nil && state.Input.ShiftHeld)
 }
 
 // drawBuildGhost draws the armed build site the way retail does [07 §9].

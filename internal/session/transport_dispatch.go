@@ -50,6 +50,12 @@ func (s *Session) dispatchRoute(r *orders.TransportRoute, tick uint32) {
 		s.noteRouteState(r.ID, frame.TransportRouteNoCarrier)
 		return
 	}
+	// Sweep the yard once a second: pieces this route set down and left standing
+	// in the drop box are walked out again, so a hold with no legal cell at the
+	// landing tick does not stay there for the rest of the battle.
+	if tick%30 == 0 {
+		s.routeSweepYard(r, tick)
+	}
 	for i := 0; i < len(r.Members); i++ {
 		m, ok := s.routes.NextMember(r.ID)
 		if !ok {

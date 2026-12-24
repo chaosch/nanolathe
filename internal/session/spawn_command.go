@@ -74,12 +74,40 @@ func (s *Session) spawnCommandPlacement(def *content.UnitDef, px, py, pz numeric
 	return x, y, z, ""
 }
 
+// PreviewSpawnPlacement is the single-player +<unit> ghost's site predicate:
+// the same spawn-site checks checkSpawnPlacement applies, exposed so the
+// presentation can colour the ghost before the player commits. It runs no
+// visibility gate, because the cheat places the player's own unit rather than
+// a construction order the local slot has to be able to see. An empty reason
+// admits the returned position.
+func (s *Session) PreviewSpawnPlacement(def *content.UnitDef, px, py, pz numeric.Fixed) (x, y, z numeric.Fixed, reason string) {
+	if def == nil {
+		return 0, 0, 0, "Cannot spawn: unknown unit"
+	}
+	if _, err := world.PlacementRulesForUnit(s.Catalog, def); err != nil {
+		// A definition the movement table does not classify still has to be
+		// placeable, so the ghost keeps the bounds, occupancy, feature and yard
+		// gates and drops only the slope, height and water aggregates that
+		// profile would have supplied. Without this a MOD unit missing its
+		// movement class could never be aimed anywhere.
+		return s.spawnSite(def, px, py, pz, true)
+	}
+	return s.checkSpawnPlacement(def, px, py, pz)
+}
+
 // checkSpawnPlacement is the Survival director's site validation
 // (DESIGN_SURVIVAL §6.5): mission placement's structure snapping and height,
 // then bounds, terrain, features, occupancy and building yards. The `+spawn`
 // command no longer uses it; it places as retail's spawn handler does. It
 // draws nothing. An empty reason admits the returned position.
 func (s *Session) checkSpawnPlacement(def *content.UnitDef, px, py, pz numeric.Fixed) (x, y, z numeric.Fixed, reason string) {
+	return s.spawnSite(def, px, py, pz, false)
+}
+
+// spawnSite holds the site predicate both callers share. loose drops the
+// movement-profile aggregates and keeps every other gate, for definitions the
+// movement table does not classify.
+func (s *Session) spawnSite(def *content.UnitDef, px, py, pz numeric.Fixed, loose bool) (x, y, z numeric.Fixed, reason string) {
 	// Reuse mission placement for structure snapping and authored waterline
 	// height; mobiles retain the captured terrain point [08 R-ENTRY-01 §6].
 	x, y, z = missionPlacementPosition(s.World, def, mission.UnitPlacement{X: int32(px), Y: int32(py), Z: int32(pz)})
@@ -95,9 +123,12 @@ func (s *Session) checkSpawnPlacement(def *content.UnitDef, px, py, pz numeric.F
 	}
 	rules, err := world.PlacementRulesForUnit(s.Catalog, def)
 	if err != nil {
-		return 0, 0, 0, "Cannot spawn: missing movement profile"
+		if !loose {
+			return 0, 0, 0, "Cannot spawn: missing movement profile"
+		}
+		rules = world.PlacementRules{Domain: content.MobilityGround, Waterline: def.Waterline, ProfileResolved: true}
 	}
-	query := world.PlacementQuery{Rect: rect, Rules: rules, Mobile: def.BMCode != 0}
+	query := world.PlacementQuery{Rect: rect, Rules: rules, Mobile: def.BMCode != 0, SkipTerrainAggregates: loose}
 	if !query.Mobile {
 		query.Yard, err = world.ParseYardMap(def.YardMap, int(fx), int(fz))
 		if err != nil {

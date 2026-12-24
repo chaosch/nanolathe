@@ -904,6 +904,7 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 			c.BeginWorldOverlay()
 		}
 		b.drawBuildGhost(c)
+		b.drawCheatGhost(c)
 		b.drawCommunityBuildPreview(c)
 		b.drawCommunityExitHint(c)
 		b.drawCommunityReclaimSnap(c)

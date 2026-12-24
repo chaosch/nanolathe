@@ -213,7 +213,7 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		// An armed order, including placement, always fires on left. Type 1
 		// therefore cannot let its idle left-button minimap camera latch steal
 		// an armed left click [07 R-CAM-01 §5].
-		if state.Latch != input.LatchNormal || state.BuildDef != "" {
+		if state.Latch != input.LatchNormal || state.BuildDef != "" || b.cheatPlacementArmed() {
 			if mouse.Pressed(input.MouseButtonLeft) {
 				b.minimapClickOrder(cl, mx, my, pointerModifiers.Shift)
 				return
@@ -263,6 +263,13 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 			if b.hasSelection() {
 				b.orderSelected(1, mx, my, pointerModifiers.Shift)
 			}
+			return
+		}
+		if b.cheatPlacementArmed() {
+			// Right click cancels the cheat ghost before affecting selection,
+			// the precedence the armed build placement below keeps [07 §9].
+			b.disarmCheatPlacement()
+			b.battleState().Input.HUDCaptured = false
 			return
 		}
 		if b.battleState().PlacementArmed() {
@@ -328,6 +335,24 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 
+	// A pending cheat placement owns the left button until its press lands or
+	// the player cancels it: the ghost follows the pointer, a refused site
+	// keeps it armed, and one accepted press spawns the unit and retires it
+	// (battle_cheat_place.go).
+	if b.cheatPlacementArmed() {
+		b.updateCheatPlacement(mx, my)
+		if mouse.Pressed(input.MouseButtonLeft) {
+			b.battleState().Input.PlaceCaptured = true
+			if !b.commitCheatPlacement() {
+				b.playUICue(cl, "notoktobuild")
+				return
+			}
+			b.playUICue(cl, "oktobuild")
+			b.disarmCheatPlacement()
+		}
+		return
+	}
+
 	// A left press the placement path already consumed owns that button until
 	// it is released. Retail routes one press/release pair through exactly one
 	// world path [07 §9]; because placement commits on the press edge and then
@@ -340,6 +365,9 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		}
 		if b.battleState().PlacementArmed() {
 			b.updatePlacement(mx, my)
+		}
+		if b.cheatPlacementArmed() {
+			b.updateCheatPlacement(mx, my)
 		}
 		return
 	}
@@ -752,10 +780,11 @@ func (b *battleSession) handleBattleShortcuts(in *input.State, cl *client.Client
 	// deselects everything [07 R-CAM-01 §2]. viewerStep intercepts the same
 	// edge ahead of this dispatcher, so both copies apply the one arm.
 	if kbd.KeyDown(input.KeyEscape) {
-		if b.battleState().Input.Latch == input.LatchNormal && !b.battleState().PlacementArmed() {
+		if b.battleState().Input.Latch == input.LatchNormal && !b.battleState().PlacementArmed() && !b.cheatPlacementArmed() {
 			_ = b.enqueueSelectionCommand(session.HumanCommand{Kind: session.HumanSelectionClear})
 		}
 		b.disarmPlacement()
+		b.disarmCheatPlacement()
 		b.resetOrderLatch()
 		b.battleState().Input.HUDCaptured = false
 		b.battleState().Input.DragActive = false

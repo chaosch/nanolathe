@@ -256,6 +256,13 @@ type Session struct {
 	// spot drift with the hull, the tide line and whichever water the arm could
 	// reach, which is a carrier parked somewhere other than its own drop box.
 	routeBerths map[routeBerthKey][2]numeric.Fixed
+	// routeDropped remembers the pieces a route has just set down, so the yard
+	// can be swept again until they actually walk off. The walk-out fires once,
+	// on the tick the piece lands, and a piece with no legal cell that tick
+	// stayed in the box for good: the yard then never clears and the next hold
+	// is set down on top of the last one. Simulation state by tick, pruned as
+	// each piece leaves, so the map stays as small as the holds in flight.
+	routeDropped map[pool.Handle]routeDroppedPiece
 	// routeLogTick is the tick the dispatcher is running on, read by the state
 	// diagnostics line. Presentation only, like routeStates.
 	routeLogTick uint32

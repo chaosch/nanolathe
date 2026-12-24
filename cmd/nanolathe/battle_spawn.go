@@ -26,7 +26,7 @@ func (b *battleSession) spawnChatCommand(words []string) {
 		say("Usage: +spawn <unit>, for example +spawn armck")
 		return
 	}
-	b.spawnAtPointer(words[1], "Point at the battlefield before submitting +spawn")
+	b.armUnitPlacement(words[1])
 }
 
 // unitNameChatCommand keeps the Modern exact-name shorthand when developer
@@ -49,34 +49,48 @@ func (b *battleSession) unitNameChatCommand(words []string) bool {
 	if def, ok := b.sess.Catalog.Unit(words[0]); !ok || def == nil {
 		return false
 	}
-	b.spawnAtPointer(words[0], "Point at the battlefield before submitting +"+words[0])
+	b.armUnitPlacement(words[0])
 	return true
 }
 
-func (b *battleSession) spawnAtPointer(unit, offWorld string) {
+// armUnitPlacement raises the cheat placement ghost at the submission frame's
+// pointer. The unit is not created here: it follows the cursor until the left
+// click commits it through the retail placement validator, so a spawn lands on
+// ground that unit could actually stand on (battle_cheat_place.go).
+func (b *battleSession) armUnitPlacement(unit string) {
 	if b.cl == nil || b.cam == nil || b.cl.Input() == nil || b.cl.Input().Mouse == nil {
 		return
 	}
-	mouse := b.cl.Input().Mouse
-	x, y := int32(mouse.X), int32(mouse.Y)
-	if !b.overWorld(x, y) {
+	if !b.armCheatPlacement(unit) {
 		if ring := b.messageRing(); ring != nil {
-			ring.Append(offWorld, 4, 0, 10, b.currentTick())
+			ring.Append("Unknown unit: "+unit, 4, 0, 10, b.currentTick())
 		}
 		return
 	}
-	wx, wy, wz := b.cursorWorld(x, y)
-	_ = b.enqueueLocalBattleCommand(session.HumanCommand{
-		Kind:  session.HumanSpawn,
-		Spawn: session.HumanSpawnCommand{Unit: unit, X: wx, Y: wy, Z: wz},
-	})
+	mouse := b.cl.Input().Mouse
+	b.updateCheatPlacement(int32(mouse.X), int32(mouse.Y))
+	if ring := b.messageRing(); ring != nil {
+		ring.Append("Click to place "+unit+", right-click to cancel", 2, 0, 10, b.currentTick())
+	}
 }
 
 // Capture access and the submission point before TALK closes. Only accepted
 // local submissions become commands; online has no developer-spawn payload
 // (DESIGN_DEVELOPER_TOOLS §8, DESIGN_MULTIPLAYER §7.4.2).
+//
+// A single exact catalog name raises the placement ghost the shorthand raises,
+// because the developer payload's pattern and optional owner slot generate a
+// unit outright for a named seat, which is not the player's own aim.
 func (b *battleSession) developerSpawnChatCommand(words []string) bool {
 	if b.sess.OnlineCommandContext() || b.cl == nil || b.cam == nil || b.cl.Input() == nil || b.cl.Input().Mouse == nil {
+		return true
+	}
+	if len(words) == 1 && b.armCheatPlacement(words[0]) {
+		mouse := b.cl.Input().Mouse
+		b.updateCheatPlacement(int32(mouse.X), int32(mouse.Y))
+		if ring := b.messageRing(); ring != nil {
+			ring.Append("Click to place "+words[0]+", right-click to cancel", 2, 0, 10, b.currentTick())
+		}
 		return true
 	}
 	mouse := b.cl.Input().Mouse
