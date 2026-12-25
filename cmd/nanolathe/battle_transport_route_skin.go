@@ -19,6 +19,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
+	"github.com/nanolathe-gg/nanolathe/internal/hud"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
@@ -52,24 +53,29 @@ const (
 	// shoreline reads as a contour ramp instead of a two-tone patch.
 	routeWadeDeep = numeric.Fixed(40 << 16)
 	// routeWadeMinK/MaxK are how much of the deep colour the first and last step
-	// take. The first step only dims the plate; the last leaves a trace of the
-	// pattern inside the water colour.
+	// take. The deep step has to reach the sea's own colour: below about seven
+	// tenths the plate's own navy still dominates and a plate under a green sea
+	// reads as grey-blue stone rather than as ground seen through water.
 	routeWadeMinK = 0.20
-	routeWadeMaxK = 0.88
+	routeWadeMaxK = 0.92
 	// routeWadeSteps is how many flooded plates a deck carries. Six steps across
 	// the shore-to-deep span is fine enough to read as a gradient along a
 	// contour and still cheap to bake once at load.
 	routeWadeSteps = 6
 	// routeWadeContrast expands a plate's own brightness spread before it is
 	// folded onto the water colour, so the bevelled pattern survives quantisation
-	// instead of collapsing to one palette entry.
-	routeWadeContrast = 2.5
+	// instead of collapsing to one palette entry. It rises with routeWadeMaxK:
+	// the more of the plate the water takes, the more of its contrast has to be
+	// pushed back for the pattern to still read.
+	routeWadeContrast = 3.6
+
 	// routeLampWorld is one lamp's side. The lamps sit wholly inside the plate,
 	// so they read as inlays in the deck rather than studs sticking out of it.
 	routeLampWorld = 16
 	// routeDeckTile is the retail deck frame's own size; the deck is tiled, not
-	// scaled, because a scaled plate would break the pattern.
-	routeDeckTile = 64
+	// scaled, because a scaled plate would break the pattern. The plate is
+	// logos.gaf's 32XGouraud silver step, which is 32 px square.
+	routeDeckTile = 32
 	// routeLampInsetWorld is the gap between the box edge and the lamp's own
 	// side. Together with routeLampWorld/2 it puts the lamp's outer edge inside
 	// the plate, in world units, so it holds at every view scale.
@@ -80,13 +86,18 @@ const (
 	// lands a white pixel on mid grey. A row above 15 is a no-op, which is why a
 	// lit red lamp never went out.
 	routeLampDarkRow = 7
-	// routeLampTicks is half the blink period in simulation ticks: 90 ticks is
-	// three seconds at the simulation's 30 ticks per second, so the run is lit
-	// for three and dark for three.
-	routeLampTicks = 90
+	// routeLampStepTicks is how long a lamp holds one brightness step. Six steps
+	// of thirty ticks is a six-second breath at the simulation's 30 ticks per
+	// second: slow enough to read as alive, quick enough to notice.
+	routeLampStepTicks = 30
+	// routeLampSubmergedStep is how many steps a lamp drops when it stands over
+	// water. A lamp is surface art and keeps its colour, but a full-brightness
+	// light sitting on the sea reads as a light on the sea's own surface rather
+	// than on the deck below it.
+	routeLampSubmergedStep = 1
 	// routeCrestSize is the crest's on-screen size, matching the 32x32 logo
 	// frames the score panel already reads.
-	routeCrestSize = 32
+	routeCrestSize = 64
 	// routeDeckFloor is the flattest base tone each deck is pulled onto. The
 	// frames carry their own shading; flattenDeckFrame removes it, and these
 	// two tones keep ARM navy and CORE stone apart without any team colour.
@@ -94,34 +105,48 @@ const (
 	routeCorFloorR, routeCorFloorG, routeCorFloorB = 104, 104, 104
 )
 
-// routeWaterR/G/B is the water a flooded plate is folded onto, on the 0..255
-// scale the palette is quantised to. It is the deep-sea tone the surface reads
-// as, not the pale crest highlight the shader mixes in on top: at the bottom of
-// the water the painted sea is a dark navy, and a plate under it has to
-// disappear into that navy rather than glow pale blue. Every map paints its own
-// sea, so buildRouteDecks replaces these with the colour sampled from the map's
-// own deepest water; the values here are only what a map with no sea falls back
-// to.
+// routeWaterR/G/B is the colour a flooded plate is folded onto when the map
+// cannot say what its own sea bed looks like, on the 0..255 scale the palette is
+// quantised to. A real map replaces it with its own deepest sea bed colour
+// (routeWaterDeepColour); every flood step then blends the plate towards that
+// one colour by depth, so the plate never takes a colour the sea does not.
 var routeWaterR, routeWaterG, routeWaterB = 38.0, 72.0, 122.0
+
+// routeDeckPal is the palette the deck was baked against, kept so the draw path
+// can fold the plate's own outline through PALETTE.SHD without carrying a
+// palette through every signature. It is nil outside a loaded battle HUD.
+var routeDeckPal *palette.Tables
 
 // routeDeck is one side's ground plate and crest.
 type routeDeck struct {
 	floor *formats.GAFFrame
+	// contrast is how much the plate's own brightness spread is expanded before
+	// it is folded onto the water. A flattened plate needs it to survive the
+	// fold at all; the retail silver plate already carries its bevels and takes
+	// the fold as it is.
+	contrast float64
 	// wade holds the same plate tinted toward the water pass's own colour, in a
 	// shallow and a deep step. A plate that runs on under the sea keeps its
 	// pattern and picks up the water's colour instead of vanishing or lying on
 	// the surface as a dry slab.
 	wade [routeWadeSteps]*formats.GAFFrame
-	// crest holds one frame per lobby colour, exactly as logos.gaf numbers them.
-	crest []*formats.GAFFrame
+	// crest holds, per flood step, one frame per lobby colour exactly as
+	// logos.gaf numbers them. The badge is laid on the plate and drowns with it:
+	// it takes the same water colour at the plate's own depth instead of
+	// floating above the sea as surface art.
+	crest [routeWadeSteps + 1][]*formats.GAFFrame
 }
 
 // routeLampSet carries both lamp colours. The colour names what a box does, not
 // who owns it: a load box is lit green and a drop box red on every side, which
 // is the one cue that reads the same on an ally's route as on the player's own.
+//
+// Each side's ladder runs from the lit step to the dimmest one, so a lamp
+// breathes through the brightness the art already has instead of hard-switching
+// between two frames.
 type routeLampSet struct {
-	greenOn, greenOff *formats.GAFFrame
-	redOn, redOff     *formats.GAFFrame
+	green []*formats.GAFFrame
+	red   []*formats.GAFFrame
 }
 
 // routeLampArt is the baked lamp art for the current battle HUD.
@@ -139,8 +164,10 @@ func buildRouteDecks(fs vfs.FSOps, cat *content.Catalog, pal *palette.Tables, t 
 	if fs == nil || cat == nil || pal == nil {
 		return
 	}
-	if r, g, b, ok := routeWaterColour(t, pal); ok {
-		routeWaterR, routeWaterG, routeWaterB = r, g, b
+	routeDeckPal = pal
+	water := routeWaterDeepFallback()
+	if got, ok := routeWaterDeepColour(t, pal); ok {
+		water = got
 	}
 	armbldg, err := formats.LoadGAFFile(fs, "textures/armbldg.gaf")
 	if err != nil {
@@ -159,66 +186,92 @@ func buildRouteDecks(fs vfs.FSOps, cat *content.Catalog, pal *palette.Tables, t 
 		return
 	}
 
-	// BUTTONS0 authors a four-step brightness ladder in its first four frames:
-	// 2 is the dark step, then 0, 3 and 1 in rising order. A lamp that blinks
-	// has to use the ends of that ladder, so the lit frame is 1 and the dark one
-	// 2; frame 0 is a dim step and reads as a lamp that never comes on.
-	green := gafFrame(common, "BUTTONS0", 1)
-	greenDim := gafFrame(common, "BUTTONS0", 2)
-	if green == nil {
-		green = gafFrame(common, "BUTTONS0", 0)
+	// BUTTONS0 authors a four-step brightness ladder in its first four frames,
+	// but measured they sit within 13% of one another (mean luma 122.9, 106.9,
+	// 93.8, 76.5), which at deck scale reads as one steady lamp. The lamp
+	// breathes through the brightest frame folded through PALETTE.SHD instead:
+	// the same art spread over 122..59 by rows 15/12/9/7, so the pulse is
+	// visible at the size the lamp is actually drawn.
+	var green []*formats.GAFFrame
+	if bright := gafFrame(common, "BUTTONS0", 1); bright != nil {
+		for _, row := range routeLampGreenRows {
+			f := bright
+			if shaded := shadeFrame(pal, bright, row); shaded != nil {
+				f = shaded
+			}
+			green = append(green, f)
+		}
 	}
-	if green == nil {
+	if len(green) == 0 {
 		return
-	}
-	if greenDim == nil {
-		greenDim = shadeFrame(pal, green, routeLampDarkRow)
 	}
 	red := cropFrame(gafFrame(armbldg, "ArmPlat02b", 0), 24, 8, 16, 16)
 	if red == nil {
 		return
 	}
-	// PALETTE.SHD's middle row 15 is near-identity and the rows below it darken,
-	// so a dark lamp takes a row near the bottom of the table. Row 16 darkened
-	// almost nothing, which is why a lit red lamp never went out.
-	redDim := shadeFrame(pal, red, routeLampDarkRow)
-	routeLampArt = routeLampSet{greenOn: green, greenOff: greenDim, redOn: red, redOff: redDim}
+	// The red lamp is one frame, so its ladder is that frame folded through
+	// PALETTE.SHD: row 15 and above are near identity and the rows below darken,
+	// which gives the same four descending steps the green art already carries.
+	var redLadder []*formats.GAFFrame
+	for _, row := range routeLampRedRows {
+		f := red
+		if shaded := shadeFrame(pal, red, row); shaded != nil {
+			f = shaded
+		}
+		redLadder = append(redLadder, f)
+	}
+	routeLampArt = routeLampSet{green: green, red: redLadder}
 
 	for i, side := range cat.Sides {
 		if side == nil {
 			continue
 		}
-		var (
-			floor *formats.GAFFrame
-			src   *formats.GAFFrame
-			entry string
-			base  [3]float64
-		)
-		switch {
-		case strings.EqualFold(strings.TrimSpace(side.Name), "ARM"):
-			entry = "Arm07c"
-			src = gafFrame(armbldg, entry, 0)
-			base = [3]float64{routeArmFloorR, routeArmFloorG, routeArmFloorB}
-		case strings.EqualFold(strings.TrimSpace(side.Name), "CORE"):
-			entry = "CorCL02"
-			src = gafFrame(corbldg, entry, 0)
-			base = [3]float64{routeCorFloorR, routeCorFloorG, routeCorFloorB}
-		default:
+		if _, ok := sideDeckNames(side.Name); !ok {
 			continue
 		}
-		if src == nil {
-			continue
+		// Both sides lay the same floor: the silver step of logos.gaf's
+		// 32XGouraud, the one frame of its ten that carries no team colour. It is
+		// already a flat, evenly lit plate, so it goes on the deck as authored —
+		// no flattening, and no contrast push when it is folded onto the water:
+		// the plate's own bevels are the only contrast it needs.
+		floor := gafFrame(logos, routeDeckEntry, routeDeckNeutralFrame)
+		// The silver step is authored one row taller than it is wide (32x33), and
+		// the deck steps by the plate's own size, so it is cropped square: a 33-row
+		// plate stepped every 32 world units would overlap its neighbour by a row.
+		if floor != nil && (int(floor.Width) != routeDeckTile || int(floor.Height) != routeDeckTile) {
+			if c := cropFrame(floor, 0, 0, routeDeckTile, routeDeckTile); c != nil {
+				floor = c
+			}
 		}
-		floor = flattenDeckFrame(pal, src, 10, 1.0, base)
+		contrast := 0.0
+		if floor == nil {
+			// An install without that frame keeps the side's own masonry, which
+			// does need the flatten and the contrast push the plate gets.
+			_, src, base, ok := sideDeckSource(side.Name, armbldg, corbldg)
+			if !ok || src == nil {
+				continue
+			}
+			floor = flattenDeckFrame(pal, src, 10, 1.0, base)
+			contrast = routeWadeContrast
+		}
 		if floor == nil {
 			continue
 		}
-		deck := &routeDeck{floor: floor}
+		deck := &routeDeck{floor: floor, contrast: contrast}
 		for i := 0; i < routeWadeSteps; i++ {
-			deck.wade[i] = wadeDeckFrame(pal, floor, routeWadeK(i))
+			deck.wade[i] = wadeDeckFrame(pal, floor, routeWadeK(i), water, contrast)
 		}
 		if crest := crestFrames(pal, crestEntry(logos, side.Name)); len(crest) > 0 {
-			deck.crest = crest
+			// Step zero is the dry deck, so a box on land stamps the badge as
+			// authored; steps one and up are the water ladder.
+			deck.crest[0] = crest
+			for i := 0; i < routeWadeSteps; i++ {
+				tinted := make([]*formats.GAFFrame, len(crest))
+				for j, f := range crest {
+					tinted[j] = wadeTintFrame(pal, f, routeWadeK(i), water)
+				}
+				deck.crest[i+1] = tinted
+			}
 		}
 		routeDecks[uint8(i)] = deck
 	}
@@ -231,6 +284,39 @@ func clearRouteDecks() {
 		delete(routeDecks, k)
 	}
 	routeLampArt = routeLampSet{}
+	routeDeckPal = nil
+}
+
+// routeDeckEntry and routeDeckNeutralFrame name the deck plate: logos.gaf's
+// 32XGouraud entry, silver step. The ten steps are the ten lobby colours, so the
+// silver one is the only neutral plate in the set.
+const (
+	routeDeckEntry        = "32XGouraud"
+	routeDeckNeutralFrame = 2
+)
+
+// sideDeckNames reports whether a side has a plate of its own, which is what
+// makes it a side the deck is built for at all.
+func sideDeckNames(name string) (string, bool) {
+	switch {
+	case strings.EqualFold(strings.TrimSpace(name), "ARM"):
+		return "Arm07c", true
+	case strings.EqualFold(strings.TrimSpace(name), "CORE"):
+		return "CorCL02", true
+	}
+	return "", false
+}
+
+// sideDeckSource is the plate a side falls back to when the shared neutral frame
+// is missing from the install's logos.gaf.
+func sideDeckSource(name string, armbldg, corbldg *formats.GAF) (string, *formats.GAFFrame, [3]float64, bool) {
+	switch {
+	case strings.EqualFold(strings.TrimSpace(name), "ARM"):
+		return "Arm07c", gafFrame(armbldg, "Arm07c", 0), [3]float64{routeArmFloorR, routeArmFloorG, routeArmFloorB}, true
+	case strings.EqualFold(strings.TrimSpace(name), "CORE"):
+		return "CorCL02", gafFrame(corbldg, "CorCL02", 0), [3]float64{routeCorFloorR, routeCorFloorG, routeCorFloorB}, true
+	}
+	return "", nil, [3]float64{}, false
 }
 
 // gafEntry finds one named entry.
@@ -269,7 +355,10 @@ func crestEntry(logos *formats.GAF, sideName string) *formats.GAFEntry {
 	candidates := make([]string, 0, 3)
 	if name != "" {
 		title := strings.ToUpper(name[:1]) + strings.ToLower(name[1:])
-		candidates = append(candidates, title+"32Lt")
+		// The Gouraud frame is the badge as retail stamps it: the team colour laid
+		// on the side's own masonry plate. Its 64x64 art is twice the 32Lt size,
+		// which is why the deck draws the crest one plate wide.
+		candidates = append(candidates, title+"LogoGouraud", title+"32Lt")
 	}
 	candidates = append(candidates, sideLogoEntry)
 	for _, candidate := range candidates {
@@ -309,10 +398,10 @@ func crestEntry(logos *formats.GAF, sideName string) *formats.GAFEntry {
 	return nil
 }
 
-// crestFrames takes the ordinary raster of each frame and drops the pale plate
-// the retail logo frames are drawn on, so the crest stamps as a crest and not as
-// a grey square. The plate is desaturated; the crest itself carries the team
-// colour, which is what the chroma test keys on.
+// crestFrames takes the ordinary raster of each frame as authored. The retail
+// logo frames are drawn on the side's own masonry plate rather than on a
+// transparent background, so a frame is a plate with the team colour laid on it,
+// and that is exactly what a badge set into the deck should be.
 func crestFrames(pal *palette.Tables, entry *formats.GAFEntry) []*formats.GAFFrame {
 	if entry == nil || pal == nil {
 		return nil
@@ -322,33 +411,13 @@ func crestFrames(pal *palette.Tables, entry *formats.GAFEntry) []*formats.GAFFra
 		if f.Frame == nil {
 			continue
 		}
-		// The crest is the glyph alone: a retail logo is drawn on a flat plate
-		// of its own, and on the deck that plate reads as a sticker over the
-		// masonry. The plate is cut by flooding in from the frame border.
-		frame := cutFramePlate(pal, f.Frame)
-		// If the cut ate almost the whole frame the plate was the picture; keep
-		// the frame as authored rather than leave an empty square.
-		if frame == nil || opaqueFramePixels(frame) < len(frame.Pixels)/20 {
-			frame = f.Frame
-		}
-		out = append(out, frame)
+		// The crest is the frame as authored, plate and all. Cutting the plate out
+		// leaves the glyph with torn corners on every frame that has no transparent
+		// background to cut along, and a badge stamped on the owner's own masonry
+		// reads as a plate set into the deck, which is what it is.
+		out = append(out, f.Frame)
 	}
 	return out
-}
-
-// opaqueFramePixels counts the pixels a frame would actually stamp.
-func opaqueFramePixels(f *formats.GAFFrame) int {
-	if f == nil {
-		return 0
-	}
-	n := 0
-	for i := range f.Pixels {
-		if i < len(f.Transparent) && f.Transparent[i] {
-			continue
-		}
-		n++
-	}
-	return n
 }
 
 // cropFrame returns the w x h window at x,y as its own frame, or nil when the
@@ -373,130 +442,6 @@ func cropFrame(f *formats.GAFFrame, x, y, w, h int) *formats.GAFFrame {
 		dst := row * w
 		copy(out.Pixels[dst:dst+w], f.Pixels[src:src+w])
 		copy(out.Transparent[dst:dst+w], f.Transparent[src:src+w])
-	}
-	return out
-}
-
-// chromaFrame drops every pixel whose colour is close to grey: the crest keeps
-// its team-coloured body and loses the pale plate it was authored on.
-// cutFramePlate removes the flat plate a retail logo is drawn on. The flood
-// starts at every border pixel and walks through pixels whose colour matches
-// the colour it started from, so the glyph survives together with anything the
-// glyph encloses, and a logo authored without a plate is left alone because the
-// walk finds nothing flat to eat.
-func cutFramePlate(pal *palette.Tables, f *formats.GAFFrame) *formats.GAFFrame {
-	if pal == nil || f == nil || len(f.Pixels) == 0 {
-		return nil
-	}
-	w, h := int(f.Width), int(f.Height)
-	if w <= 0 || h <= 0 {
-		return nil
-	}
-	out := &formats.GAFFrame{
-		Width:       f.Width,
-		Height:      f.Height,
-		XOffset:     f.XOffset,
-		YOffset:     f.YOffset,
-		ColorKey:    f.ColorKey,
-		Pixels:      append([]byte(nil), f.Pixels...),
-		Transparent: make([]bool, len(f.Pixels)),
-	}
-	for i := range out.Transparent {
-		if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
-			out.Transparent[i] = true
-		}
-	}
-	// A plate is one flat colour plus its own shading; the tolerance spans that
-	// shading and stops well short of the glyph's own colours.
-	const plateTolerance = 60.0
-	seen := make([]bool, len(f.Pixels))
-	queue := make([]int, 0, len(f.Pixels))
-	border := make([]int, 0, 2*(w+h))
-	for x := 0; x < w; x++ {
-		border = append(border, x, (h-1)*w+x)
-	}
-	for y := 0; y < h; y++ {
-		border = append(border, y*w, y*w+w-1)
-	}
-	closer := func(a, b [3]float64) float64 {
-		dr, dg, db := a[0]-b[0], a[1]-b[1], a[2]-b[2]
-		return dr*dr + dg*dg + db*db
-	}
-	for _, seed := range border {
-		if seed < 0 || seed >= len(f.Pixels) || seen[seed] || out.Transparent[seed] {
-			continue
-		}
-		sc := pal.Base[out.Pixels[seed]]
-		if sc[3] == 0 {
-			out.Transparent[seed] = true
-			seen[seed] = true
-			continue
-		}
-		plate := [3]float64{float64(sc[0]), float64(sc[1]), float64(sc[2])}
-		queue = queue[:0]
-		queue = append(queue, seed)
-		seen[seed] = true
-		for len(queue) > 0 {
-			i := queue[len(queue)-1]
-			queue = queue[:len(queue)-1]
-			c := pal.Base[out.Pixels[i]]
-			col := [3]float64{float64(c[0]), float64(c[1]), float64(c[2])}
-			if closer(col, plate) > plateTolerance*plateTolerance {
-				continue
-			}
-			out.Transparent[i] = true
-			x, y := i%w, i/w
-			next := [4][2]int{{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}}
-			for _, n := range next {
-				if n[0] < 0 || n[1] < 0 || n[0] >= w || n[1] >= h {
-					continue
-				}
-				j := n[1]*w + n[0]
-				if j >= len(f.Pixels) || seen[j] {
-					continue
-				}
-				seen[j] = true
-				queue = append(queue, j)
-			}
-		}
-	}
-	return out
-}
-
-func chromaFrame(pal *palette.Tables, f *formats.GAFFrame, threshold int) *formats.GAFFrame {
-	if pal == nil || f == nil {
-		return nil
-	}
-	out := &formats.GAFFrame{
-		Width:       f.Width,
-		Height:      f.Height,
-		XOffset:     f.XOffset,
-		YOffset:     f.YOffset,
-		ColorKey:    f.ColorKey,
-		Pixels:      append([]byte(nil), f.Pixels...),
-		Transparent: append([]bool(nil), f.Transparent...),
-	}
-	for i := range out.Pixels {
-		if out.Transparent[i] {
-			continue
-		}
-		c := pal.Base[out.Pixels[i]]
-		if c[3] == 0 {
-			out.Transparent[i] = true
-			continue
-		}
-		hi, lo := int(c[0]), int(c[0])
-		for _, v := range c[1:3] {
-			if int(v) > hi {
-				hi = int(v)
-			}
-			if int(v) < lo {
-				lo = int(v)
-			}
-		}
-		if hi-lo <= threshold {
-			out.Transparent[i] = true
-		}
 	}
 	return out
 }
@@ -766,9 +711,36 @@ func drawRouteSkin(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 							floor = f
 						}
 					}
+					// Bleed one pixel across every interior seam. Two runs of
+					// the same frame agree on the seam itself, but each run's
+					// integer projection is taken at its own middle, so the next
+					// run can land one pixel further out and leave that pixel
+					// showing the terrain the plate is supposed to cover.
+					srcX0, spanW := int(a-tx), int(b-a)
+					dstX, dstW2 := int(sxL), destW
+					if a > x0 && srcX0 > 0 {
+						srcX0--
+						dstX--
+						dstW2++
+					}
+					if b < x1 && srcX0+spanW < int(floor.Width) {
+						spanW++
+						dstW2++
+					}
+					srcY0, spanH := srcY, srcH
+					dstY, dstH2 := destY, destH
+					if ty > tz && srcY0 > 0 {
+						srcY0--
+						dstY--
+						dstH2++
+					}
+					if tyEnd < tzEnd && srcY0+spanH < int(floor.Height) {
+						spanH++
+						dstH2++
+					}
 					cl.UIBlitFrameSourceRectScaledClipped(floor,
-						int(a-tx), srcY, int(b-a), srcH,
-						int(sxL), destY, destW, destH,
+						srcX0, srcY0, spanW, spanH,
+						dstX, dstY, dstW2, dstH2,
 						0, 0, viewW, viewH)
 				}
 				segStart := tx
@@ -794,20 +766,31 @@ func drawRouteSkin(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 		}
 	}
 
+	// Outline shade: one pixel of darkened ground along the plate's own edge. A
+	// plate that ends on a hard cut reads as art pasted over the terrain; a pixel
+	// of shadow where the two meet reads as a slab set into it. It is a shade
+	// strip, not a rim: nothing is added outside the plate, so the box keeps the
+	// size of the area it marks.
+	if routeDeckPal != nil {
+		drawRouteDeckEdge(cl, left, x0, z0, x1, z1, boxScreenW, boxWorldW, viewW, viewH)
+	}
+
+	// Lamps float: the deck and the crest above are handed to the water pass as
+	// seabed and drown with it, but a berth lamp held under the surface would be
+	// tinted and warped by the water it marks, and the run stops reading as the
+	// berth scale.
+	cl.SetGroundFloat(true)
+
 	// Lamp run: one lamp per berth edge, so the pitch is exactly one berth and
 	// the run reads as the berth scale along that side. Green lights a load box,
-	// red a drop box; the lamps blink on the route's own tick, which a replay
-	// carries too, so a recording blinks in step with the live battle.
-	lamp := routeLampArt.greenOn
-	dark := routeLampArt.greenOff
+	// red a drop box; the ladder breathes on the route's own tick, which a replay
+	// carries too, so a recording breathes in step with the live battle.
+	steps := routeLampArt.green
 	if !load {
-		lamp, dark = routeLampArt.redOn, routeLampArt.redOff
+		steps = routeLampArt.red
 	}
-	if (r.Tick/routeLampTicks)%2 == 1 && dark != nil {
-		lamp = dark
-	}
-	if lamp != nil {
-		lampW := int(int64(lamp.Width) * unit)
+	if len(steps) > 0 {
+		lampW := int(int64(steps[0].Width) * unit)
 		if lampW < 6 {
 			lampW = 6
 		}
@@ -815,42 +798,128 @@ func drawRouteSkin(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 		// inside the plate instead of straddling its edge.
 		inset := int64(routeLampWorld/2 + routeLampInsetWorld)
 		for _, px := range routeLampRun(x0+inset, x1-inset, routeLampPitch) {
-			top := routeProjectSurface(cl, dragPoint{int32(px), int32(z0 + inset)})
-			bottom := routeProjectSurface(cl, dragPoint{int32(px), int32(z1 - inset)})
+			top, topDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(px), int32(z0 + inset)})
+			bottom, bottomDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(px), int32(z1 - inset)})
 			center := left.X + int32((px-x0)*boxScreenW/boxWorldW)
-			blitRouteLamp(cl, lamp, int(center)-lampW/2, int(top.Y)-lampW/2, lampW, viewW, viewH)
-			blitRouteLamp(cl, lamp, int(center)-lampW/2, int(bottom.Y)-lampW/2, lampW, viewW, viewH)
+			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, topDepth), int(center)-lampW/2, int(top.Y)-lampW/2, lampW, viewW, viewH)
+			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, bottomDepth), int(center)-lampW/2, int(bottom.Y)-lampW/2, lampW, viewW, viewH)
 		}
 		for _, pz := range routeLampRun(z0+inset, z1-inset, routeLampPitch) {
-			leftEdge := routeProjectSurface(cl, dragPoint{int32(x0 + inset), int32(pz)})
-			rightEdge := routeProjectSurface(cl, dragPoint{int32(x1 - inset), int32(pz)})
+			leftEdge, leftDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(x0 + inset), int32(pz)})
+			rightEdge, rightDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(x1 - inset), int32(pz)})
 			lx := left.X + int32(inset*boxScreenW/boxWorldW)
 			rx := left.X + int32((x1-x0-inset)*boxScreenW/boxWorldW)
-			blitRouteLamp(cl, lamp, int(lx)-lampW/2, int(leftEdge.Y)-lampW/2, lampW, viewW, viewH)
-			blitRouteLamp(cl, lamp, int(rx)-lampW/2, int(rightEdge.Y)-lampW/2, lampW, viewW, viewH)
+			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, leftDepth), int(lx)-lampW/2, int(leftEdge.Y)-lampW/2, lampW, viewW, viewH)
+			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, rightDepth), int(rx)-lampW/2, int(rightEdge.Y)-lampW/2, lampW, viewW, viewH)
 		}
 	}
 
-	// Crest: the owner's team colour, dead centre of the plate.
-	if len(deck.crest) > 0 {
-		crest := deck.crest[int(r.Owner)%len(deck.crest)]
-		if cur != nil && int(r.Owner) < len(cur.Players) {
-			if row := cur.Players[r.Owner]; row.Present && int(row.Logo) < len(deck.crest) {
-				crest = deck.crest[row.Logo]
+	// Crest: the owner's team colour, dead centre of the plate. It is part of the
+	// plate, so it is projected onto the ground the plate lies on and takes the
+	// same water colour at the same depth; only the lamps ride the surface.
+	if wade := routeDeckWade(cl, (x0+x1)/2, (z0+z1)/2); wade >= 0 && wade <= routeWadeSteps {
+		if ladder := deck.crest[wade]; len(ladder) > 0 {
+			crest := ladder[int(r.Owner)%len(ladder)]
+			if cur != nil && int(r.Owner) < len(cur.Players) {
+				if row := cur.Players[r.Owner]; row.Present && int(row.Logo) < len(ladder) {
+					crest = ladder[row.Logo]
+				}
+			}
+			if crest != nil {
+				mid := routeProjectGround(cl, dragPoint{int32((x0 + x1) / 2), int32((z0 + z1) / 2)})
+				cw := routeCrestSize * int(unit)
+				cl.UIBlitFrameScaledClipped(crest, int(mid.X)-cw/2, int(mid.Y)-cw/2, cw, cw, 0, 0, viewW, viewH)
 			}
 		}
-		if crest != nil {
-			mid := routeProjectSurface(cl, dragPoint{int32((x0 + x1) / 2), int32((z0 + z1) / 2)})
-			cw := routeCrestSize * int(unit)
-			cl.UIBlitFrameScaledClipped(crest, int(mid.X)-cw/2, int(mid.Y)-cw/2, cw, cw, 0, 0, viewW, viewH)
-		}
 	}
+	cl.SetGroundFloat(false)
 	return true
+}
+
+// routeEdgeShade is the signed level the plate's outline is folded through:
+// level -25 addresses PALETTE.SHD row 7, which lands mid grey at 123 [03 §4.3.2].
+const routeEdgeShade = -25
+
+// drawRouteDeckEdge darkens the first pixel of the plate along its four sides,
+// band by band, so the strip follows the ground the plate lies on instead of
+// being a screen rectangle around it.
+func drawRouteDeckEdge(cl *client.Client, left hud.QueuePoint, x0, z0, x1, z1, boxScreenW, boxWorldW int64, viewW, viewH int) {
+	if cl == nil || boxWorldW <= 0 {
+		return
+	}
+	step := int64(dragGroundStep)
+	if step < 1 {
+		step = 1
+	}
+	clip := func(x, y, w, h int) {
+		if w <= 0 || h <= 0 || x >= viewW || y >= viewH || x+w <= 0 || y+h <= 0 {
+			return
+		}
+		cl.UIShadeRect(routeDeckPal, x, y, w, h, routeEdgeShade)
+	}
+	for x := x0; x < x1; x += step {
+		xe := min(x+step, x1)
+		mid := (x + xe) / 2
+		sx0 := int(left.X + int32((x-x0)*boxScreenW/boxWorldW))
+		sx1 := int(left.X + int32((xe-x0)*boxScreenW/boxWorldW))
+		if sx1 <= sx0 {
+			continue
+		}
+		top := routeProjectGround(cl, dragPoint{int32(mid), int32(z0)})
+		bottom := routeProjectGround(cl, dragPoint{int32(mid), int32(z1 - 1)})
+		clip(sx0, int(top.Y), sx1-sx0, 1)
+		clip(sx0, int(bottom.Y)+1, sx1-sx0, 1)
+	}
+	for z := z0; z < z1; z += step {
+		ze := min(z+step, z1)
+		mid := (z + ze) / 2
+		t0 := routeProjectGround(cl, dragPoint{int32(x0), int32(z)})
+		t1 := routeProjectGround(cl, dragPoint{int32(x0), int32(ze)})
+		edgeLeft := routeProjectGround(cl, dragPoint{int32(x0), int32(mid)})
+		edgeRight := routeProjectGround(cl, dragPoint{int32(x1 - 1), int32(mid)})
+		h := int(t1.Y - t0.Y)
+		if h < 1 {
+			h = 1
+		}
+		clip(int(edgeLeft.X), int(t0.Y), 1, h)
+		clip(int(edgeRight.X)+1, int(t0.Y), 1, h)
+	}
+}
+
+// routeLampBreath is the breathing order over the lamp's brightness ladder:
+// up, hold, down, hold. Six steps of routeLampStepTicks make the cycle.
+var routeLampBreath = [6]int{0, 1, 2, 3, 2, 1}
+
+// routeLampRedRows is the red lamp's ladder, one PALETTE.SHD row per step,
+// brightest first. Rows 15 and above are near identity and the low rows darken
+// [03 §4.3.2], so the red step it down the table exactly as the green art's own
+// four frames step down.
+var routeLampRedRows = []int{31, 12, 9, 7}
+
+// routeLampGreenRows folds the bright green frame down the same way: row 15 and
+// above are identity, so the first step is the frame itself.
+var routeLampGreenRows = []int{15, 12, 9, 7}
+
+// routeLampFrame picks the step one lamp shows now: the breathing step, dropped
+// by routeLampSubmergedStep where the lamp stands over water.
+func routeLampFrame(steps []*formats.GAFFrame, tick uint32, depth numeric.Fixed) *formats.GAFFrame {
+	if len(steps) == 0 {
+		return nil
+	}
+	i := int((tick / routeLampStepTicks) % uint32(len(routeLampBreath)))
+	idx := routeLampBreath[i]
+	if depth > 0 {
+		idx += routeLampSubmergedStep
+	}
+	if idx >= len(steps) {
+		idx = len(steps) - 1
+	}
+	return steps[idx]
 }
 
 // blitRouteLamp stamps one lamp at a screen size, clipped to the view.
 func blitRouteLamp(cl *client.Client, lamp *formats.GAFFrame, x, y, size, viewW, viewH int) {
-	if x+size < 0 || y+size < 0 || x >= viewW || y >= viewH {
+	if lamp == nil || x+size < 0 || y+size < 0 || x >= viewW || y >= viewH {
 		return
 	}
 	cl.UIBlitFrameScaledClipped(lamp, x, y, size, size, 0, 0, viewW, viewH)
@@ -943,7 +1012,7 @@ func routeWadeK(i int) float64 {
 // each pixel's brightness relative to the plate keeps the pattern on the
 // palette's own blue ramp. Alpha and the transparent mask are carried
 // unchanged, so the plate keeps the exact shape it had on dry ground.
-func wadeDeckFrame(pal *palette.Tables, f *formats.GAFFrame, k float64) *formats.GAFFrame {
+func wadeDeckFrame(pal *palette.Tables, f *formats.GAFFrame, k float64, water [3]float64, contrast float64) *formats.GAFFrame {
 	if pal == nil || f == nil || len(f.Pixels) == 0 {
 		return nil
 	}
@@ -985,15 +1054,51 @@ func wadeDeckFrame(pal *palette.Tables, f *formats.GAFFrame, k float64) *formats
 			continue
 		}
 		rel := 1.0
-		if mean > 1 {
+		if mean > 1 && contrast > 0 {
 			// The plate's own contrast is a few percent after flattening, so the
 			// relative brightness is expanded before it rides the water colour;
 			// at its original scale every pixel quantises to one palette entry.
-			rel = clampFloat(1+(luma255(c[0], c[1], c[2])/mean-1)*routeWadeContrast, 0.55, 1.5)
+			rel = clampFloat(1+(luma255(c[0], c[1], c[2])/mean-1)*contrast, 0.55, 1.5)
 		}
-		r := float64(c[0])*(1-k) + float64(routeWaterR)*rel*k
-		g := float64(c[1])*(1-k) + float64(routeWaterG)*rel*k
-		b := float64(c[2])*(1-k) + float64(routeWaterB)*rel*k
+		r := float64(c[0])*(1-k) + water[0]*rel*k
+		g := float64(c[1])*(1-k) + water[1]*rel*k
+		b := float64(c[2])*(1-k) + water[2]*rel*k
+		out.Pixels[i] = nearestPalette(pal, r, g, b)
+		cache[index] = out.Pixels[i]
+	}
+	return &out
+}
+
+// wadeTintFrame folds a frame onto the water colour with no contrast push: the
+// plate's flat masonry needs its texture expanded to survive the fold at all,
+// while a badge already carries its own drawn contrast and only has to take the
+// water's colour at the depth it stands.
+func wadeTintFrame(pal *palette.Tables, f *formats.GAFFrame, k float64, water [3]float64) *formats.GAFFrame {
+	if pal == nil || f == nil || len(f.Pixels) == 0 {
+		return nil
+	}
+	out := *f
+	out.Pixels = make([]byte, len(f.Pixels))
+	if f.Transparent != nil {
+		out.Transparent = make([]bool, len(f.Transparent))
+		copy(out.Transparent, f.Transparent)
+	}
+	cache := make(map[byte]byte, 96)
+	for i, index := range f.Pixels {
+		if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+			continue
+		}
+		if mapped, ok := cache[index]; ok {
+			out.Pixels[i] = mapped
+			continue
+		}
+		c := pal.Base[index]
+		if c[3] == 0 {
+			continue
+		}
+		r := float64(c[0])*(1-k) + water[0]*k
+		g := float64(c[1])*(1-k) + water[1]*k
+		b := float64(c[2])*(1-k) + water[2]*k
 		out.Pixels[i] = nearestPalette(pal, r, g, b)
 		cache[index] = out.Pixels[i]
 	}
@@ -1014,24 +1119,50 @@ func clampFloat(v, lo, hi float64) float64 {
 	return v
 }
 
-func routeWaterColour(t *world.Terrain, pal *palette.Tables) (float64, float64, float64, bool) {
+// routeWaterDeepFallback is the colour a map with no sea gets: the navy the
+// plate took before any of this existed.
+func routeWaterDeepFallback() [3]float64 {
+	return [3]float64{routeWaterR, routeWaterG, routeWaterB}
+}
+
+// routeWaterDeepColour measures the one colour a flooded plate fades into: the
+// mean of the painted sea bed over the deepest cells of the map. Every step
+// blends the plate towards this single colour by how deep it stands, so a plate
+// on a shelf keeps most of its own tone and one over a trench takes the trench's
+// — the water colour is the far end of one line, never a per-band palette that
+// could land on a blue tile somewhere in the middle.
+//
+// The measured colour is greened if it comes out blue-dominant (b above g): a
+// sea bed can be painted anything, but a deck that turns blue reads as a hole,
+// and grey blended into green cannot produce blue, so the target itself is held
+// to that.
+func routeWaterDeepColour(t *world.Terrain, pal *palette.Tables) ([3]float64, bool) {
+	var out [3]float64
 	if t == nil || pal == nil || t.SeaLevel == 0 || len(t.TileSet) == 0 || len(t.TileIndices) == 0 || len(t.Plot) == 0 {
-		return 0, 0, 0, false
+		return out, false
 	}
 	cellW, cellH := int(t.CellW), int(t.CellH)
 	if cellW <= 0 || cellH <= 0 || len(t.Plot) < cellW*cellH {
-		return 0, 0, 0, false
+		return out, false
 	}
 	tileW, tileH := cellW/2, cellH/2
 	if tileW <= 0 || tileH <= 0 || len(t.TileIndices) < tileW*tileH {
-		return 0, 0, 0, false
+		return out, false
 	}
 	sea := int(t.SeaLevel)
-	var sr, sg, sb, sw float64
+	shore := int(routeWadeShore >> 16)
+	deep := int(routeWadeDeep >> 16)
+	if deep <= shore {
+		deep = shore + 1
+	}
+	// Only the deepest third of the flooded range is sampled, so a shelf's own
+	// colour cannot pull the far end of the blend towards the shore.
+	cut := shore + (deep-shore)*2/3
+	var sum [3]float64
+	var n int
 	for cz := 0; cz < cellH; cz++ {
 		for cx := 0; cx < cellW; cx++ {
-			depth := sea - int(t.Plot[cz*cellW+cx].Height())
-			if depth <= 0 {
+			if sea-int(t.Plot[cz*cellW+cx].Height()) < cut {
 				continue
 			}
 			wx, wz := cx*16+8, cz*16+8
@@ -1048,15 +1179,18 @@ func routeWaterColour(t *world.Terrain, pal *palette.Tables) (float64, float64, 
 			if c[3] == 0 {
 				continue
 			}
-			weight := float64(depth) * float64(depth)
-			sr += float64(c[0]) * weight
-			sg += float64(c[1]) * weight
-			sb += float64(c[2]) * weight
-			sw += weight
+			sum[0] += float64(c[0])
+			sum[1] += float64(c[1])
+			sum[2] += float64(c[2])
+			n++
 		}
 	}
-	if sw <= 0 {
-		return 0, 0, 0, false
+	if n == 0 {
+		return out, false
 	}
-	return sr / sw, sg / sw, sb / sw, true
+	out = [3]float64{sum[0] / float64(n), sum[1] / float64(n), sum[2] / float64(n)}
+	if out[2] > out[1] {
+		out[2] = out[1]
+	}
+	return out, true
 }

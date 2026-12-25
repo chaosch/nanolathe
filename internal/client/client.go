@@ -114,7 +114,13 @@ type Client struct {
 	// framebuffer bound into the recorded command take the record extent
 	// instead: the pass composes inside the world region, where a mark near the
 	// record edge must survive until the executor shrinks it (§16.3).
-	groundPass   bool
+	groundPass bool
+	// groundFloat keeps a blit issued inside the ground pass on the surface
+	// instead of feeding it to the water pass as seabed. A mark that reads as a
+	// buoy on the water (a berth lamp, a crest) must stay out of the refraction:
+	// the surface would otherwise tint and warp it with the seabed under it, and
+	// a marker that is dimmed by the very water it floats on stops reading.
+	groundFloat  bool
 	modelScratch modelScratch
 	// modelFrameSerial numbers composed frames. A retained lane's arenas record
 	// the serial of the last frame whose packets address them, so a second
@@ -916,6 +922,17 @@ func (c *Client) SetGroundMarkHook(hook func(*frame.Frame)) {
 		return
 	}
 	c.groundMarkHook = hook
+}
+
+// SetGroundFloat marks the blits issued from now on inside the ground pass as
+// surface art: the water pass leaves them alone, so they keep their colour and
+// their shape over a box that runs out into the sea. It is a bracket, not a
+// mode — the deck itself goes back to being seabed the moment it is cleared.
+func (c *Client) SetGroundFloat(on bool) {
+	if c == nil {
+		return
+	}
+	c.groundFloat = on
 }
 
 // RecordSize is the extent one recorded frame is projected against at the

@@ -416,7 +416,7 @@ func (c *Client) UIBlitFrameSourceRectScaledClipped(f *formats.GAFFrame, srcX, s
 	// refracts it exactly as it refracts the seabed decals beside it. Classic
 	// ignores the hint and keeps the recorded order.
 	c.emitSprite(drawlist.Sprite{
-		SubmergedGround: c.groundPass && c.enhanced,
+		SubmergedGround: c.groundPass && c.enhanced && !c.groundFloat,
 		Frame:           f,
 		Kind:            drawlist.BlitScaled,
 		Src:             drawlist.Rect{X: int32(srcX), Y: int32(srcY), W: int32(srcW), H: int32(srcH)},

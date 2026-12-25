@@ -367,11 +367,20 @@ func routeProjectGround(cl *client.Client, p dragPoint) hud.QueuePoint {
 // water, not stains on the sea bed, so anything drawn as a point on the box has
 // to float; only the deck itself is a dry-ground mark.
 func routeProjectSurface(cl *client.Client, p dragPoint) hud.QueuePoint {
+	pt, _ := routeProjectSurfaceDepth(cl, p)
+	return pt
+}
+
+// routeProjectSurfaceDepth is routeProjectSurface that also reports the water
+// over the point, so a caller can treat a floating mark differently under the
+// surface without projecting twice.
+func routeProjectSurfaceDepth(cl *client.Client, p dragPoint) (hud.QueuePoint, numeric.Fixed) {
 	pos := dragGroundPosition(cl, p)
-	if depth := cl.WaterDepthAt(pos.X, pos.Z); depth > 0 {
+	depth := cl.WaterDepthAt(pos.X, pos.Z)
+	if depth > 0 {
 		pos.Y += depth
 	}
-	return routeProject(cl, pos)
+	return routeProject(cl, pos), depth
 }
 
 // routeProject is the world-to-screen step the battle's own drag drawing uses,

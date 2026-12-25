@@ -57,9 +57,10 @@ const (
 // The panel's logical palette entries, the same semantic fields the rest of the
 // HUD draws its text and state with: white for the plate's hairlines and the
 // title, the resource bar's production green for an end that is on the ground,
-// its warning yellow for the end being drawn, the dim entry for an end that is
-// not, and the consumption red for the delete cross [07 §6]. Load and drop are
-// told apart by the arrows on the ground, not by two colours.
+// the gap's own warning yellow (logical 14, rgb 247,227,103) for the end being
+// drawn, white for an end that is not set, and the consumption red for the
+// delete cross [07 §6]. Load and drop are told apart by the lamps on the
+// ground, not by two colours.
 const (
 	routePanelInkFill   = 0
 	routePanelInkLine   = 15
@@ -363,10 +364,10 @@ func (b *battleSession) routePanelEye(c *client.Client, h *retailBattleHUD, x, y
 	}
 }
 
-// drawRoutePanelSlot paints one end of one line: green when the box is on the
-// ground, the rail grey and dashed-looking when it is not, amber while the
-// player is drawing it. Its x and y are framebuffer coordinates, already
-// offset by the panel origin.
+// drawRoutePanelSlot paints one end of one line: white while it is unset, green
+// once the box is on the ground, the gap's warning yellow while the player is
+// drawing it. Its x and y are framebuffer coordinates, already offset by the
+// panel origin.
 func (h *retailBattleHUD) drawRoutePanelSlot(c *client.Client, b *battleSession, r *routePanelRow, end int, x, y int) {
 	set, armed := false, false
 	idx := rowIndexOf(b, r)
