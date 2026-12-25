@@ -303,9 +303,20 @@ func (s *System) syncCarriedUnit(w *units.World, cargo *units.Unit) {
 	cargo.X, cargo.Y, cargo.Z = hangX, hangY, hangZ
 	if cargo.Def != nil && cargo.Def.Floater {
 		if s.Terrain != nil {
-			// max(hang.y, (waterline*65535 + seaLevel)<<16)
+			// max(hang.y, (seaLevel - waterline)<<16)
 			// [04 R-FAC-02 §2][04 R-AIR-01 §9].
-			floatY := numeric.Fixed((int64(cargo.Def.Waterline)*65535 + int64(s.Terrain.SeaLevel)) << 16)
+			//
+			// Retail authors this as `(waterline*65535 + seaLevel) << 16` and
+			// lets the 32-bit shift drop the high half: 65535 is -1 mod 65536,
+			// so the wrapped result is exactly `seaLevel - waterline` scaled to
+			// 16.16, which E002 of docs/BYTE_TACTICS_AUDIT.md records as the
+			// identity behind that expression. Evaluating it in 64-bit
+			// arithmetic keeps the high half instead, so one point of authored
+			// draft lifts the deck by 65535 world units -- a `floater` product
+			// on a factory pad goes to that height with the nanolathe target,
+			// and the beam is drawn straight up out of the map. Spell out the
+			// subtraction rather than relying on a wrap Go does not perform.
+			floatY := numeric.Fixed((int64(s.Terrain.SeaLevel) - int64(cargo.Def.Waterline)) << 16)
 			if cargo.Y < floatY {
 				cargo.Y = floatY
 			}
@@ -590,8 +601,8 @@ func (s *System) ExplainUnloadSite(w *units.World, cargoHandle pool.Handle, drop
 		ProfileResolved: true,
 	}
 	_, err = terrain.CheckPlacement(world.PlacementQuery{
-		Rect:   rect,
-		Rules:  rules,
+		Rect:  rect,
+		Rules: rules,
 		// The cargo is still aboard, so its own slot in the occupancy plane
 		// reads as a blocker standing exactly where the piece is about to be
 		// set down. Excluding it is [04 R-AIR-01 §10] item 1; passing zero did
