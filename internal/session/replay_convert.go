@@ -11,6 +11,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 )
 
 // The local command form → the single-player replay form
@@ -291,6 +292,19 @@ func (k *replayConversion) convert(c *HumanCommand) (SeatCommand, error) {
 		}
 		out.Kind = SeatInkText
 		out.InkText = InkTextPayload{Point: c.InkText.Point, Text: c.InkText.Text}
+	case HumanTransportRoute:
+		// The route command carries the same payload in both forms: the
+		// operation, the route it names, the load/drop rectangle quadruple,
+		// and the carrier's allocation reference when one arrives with it.
+		p := &c.TransportRoute
+		out.Kind = SeatTransportRoute
+		out.TransportRoute = TransportRoutePayload{Op: p.Op, RouteID: p.Route,
+			Load:   [4]numeric.Fixed{p.Load.X, p.Load.Z, p.Load.W, p.Load.H},
+			Drop:   [4]numeric.Fixed{p.Drop.X, p.Drop.Z, p.Drop.W, p.Drop.H},
+			Handle: uint16(p.Member.Handle), AllocSeq: p.Member.AllocSeq}
+	case HumanTransportOptions:
+		out.Kind = SeatTransportOptions
+		out.TransportOptions = TransportOptionsPayload{Mode: c.TransportMode}
 	case HumanFactoryBuild:
 		// A refused factory request records its product as written in the
 		// rejection's text, so only the canonical spelling is the same.

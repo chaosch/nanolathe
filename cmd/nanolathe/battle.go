@@ -27,7 +27,6 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/render"
 	"github.com/nanolathe-gg/nanolathe/internal/save"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
-	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/ui"
 	"github.com/nanolathe-gg/nanolathe/vfs"
@@ -308,21 +307,26 @@ type battleSession struct {
 	interfaceType         int
 	resourceQueueFeedback *resourceQueueFeedback // transient modern queue overlay; DESIGN_INTERFACE_HUD_INPUT §3.10
 	modernDrag            *battleCommandDrag     // modern command capture; DESIGN_INTERFACE_HUD_INPUT §3.11
-	// The two-box transport route gesture: the first box is held here until the
-	// second one completes the pair, then the pair travels as one kind 51
-	// creation. routeRoster is the carriers still waiting for the identity the
-	// table assigns, and routeKnown is every route this seat has seen published.
-	routeBox     [2][4]numeric.Fixed
-	routeHasBox  [2]bool
-	routeRoster  []orders.RouteMember
-	routeKnown   map[uint32]bool
-	// routeHold is the press-and-hold delete in flight. Presentation only: the
-	// delete itself is a command, and a dropped frame means the hold has not
-	// reached its threshold yet.
-	routeHold routeHold
-	resourceClick         *resourceClick         // modern resource gesture receipt; DESIGN_INTERFACE_HUD_INPUT §3.10
-	economyPanel          economyPanelState      // Enhanced resource explanation and pointer capture
-	smartMakers           smartMakersState       // local input assistance; never serialized
+	// The transport route list: the HUD panel owns the pairs, not the units the
+	// player happens to have selected (battle_route_panel.go). routeArmedRow is
+	// the line the next box gesture belongs to, routePendingRow the line waiting
+	// for the identity the table assigns to a creation it just sent, and
+	// routeKnown every route this seat has seen published.
+	routeRows        [routePanelRows]routePanelRow
+	routeArmed       bool
+	routeArmedRow    int
+	routeArmedEnd    int
+	routePendingRow  int
+	routePendingLeft int
+	routeKnown       map[uint32]bool
+	// routeHold is the press-and-hold erase in flight. Presentation only: the
+	// erase itself touches the list and, when both ends are gone, sends the
+	// delete command, and a dropped frame means the hold has not reached its
+	// threshold yet.
+	routeHold     routeHold
+	resourceClick *resourceClick    // modern resource gesture receipt; DESIGN_INTERFACE_HUD_INPUT §3.10
+	economyPanel  economyPanelState // Enhanced resource explanation and pointer capture
+	smartMakers   smartMakersState  // local input assistance; never serialized
 	// gammaSetting retains the direct battle's write-all value independently
 	// of the command's immediate display factor [07 R-CAM-01 §6].
 	gammaSetting int
@@ -810,6 +814,11 @@ func composeBattleEntryDetachedWithModels(sess *session.Session, cat *content.Ca
 		showRanges: cs.presentation.ShowRanges, modBuildPageSize: cs.buildMenuPageSize(),
 		millisSource: newMonotonicMillisSource(), battleUI: ui.NewProductionBattleState(),
 	}
+	// The route list starts with nothing armed and nothing waiting for an
+	// identity; a zero row index is a real line, so the two flags carry the
+	// difference (battle_route_panel.go).
+	b.clearRouteArm()
+	b.routePendingRow = -1
 	// A fresh battle — a load included — starts with fresh local interface
 	// state: the loaded session's references are a new namespace
 	// (battle_local_interface.go).
@@ -934,7 +943,10 @@ func installBattleClient(cl *client.Client, b *battleSession) {
 		// Both boxes of every visible route, drawn in the world pass on every
 		// composed frame. The HUD overlay is armed only for drags and ink, so a
 		// box drawn there appeared only while something else was being dragged.
-		drawTransportRoutes(cl, cur)
+		// The battle's own pass also skips the ends the route list has taken off
+		// the ground and paints the ends still being drawn, so a box shows up on
+		// the frame its own drag ends.
+		b.drawTransportRoutesVisible(cl, cur)
 	})
 	// The detail-art provider is installed with the terrain it belongs to and
 	// cleared by the SetTerrain(nil) of teardown (DESIGN_GPU_RENDERER §14.3).

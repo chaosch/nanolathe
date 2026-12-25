@@ -411,13 +411,18 @@ func (c *Client) UIBlitFrameSourceRectScaledClipped(f *formats.GAFFrame, srcX, s
 	if f == nil || w <= 0 || h <= 0 || srcW <= 0 || srcH <= 0 || f.Width == 0 || f.Height == 0 {
 		return
 	}
+	// A scaled blit issued by the host's ground pass is ground art: the
+	// Enhanced water pass takes it in its terrain input, so the surface
+	// refracts it exactly as it refracts the seabed decals beside it. Classic
+	// ignores the hint and keeps the recorded order.
 	c.emitSprite(drawlist.Sprite{
-		Frame:   f,
-		Kind:    drawlist.BlitScaled,
-		Src:     drawlist.Rect{X: int32(srcX), Y: int32(srcY), W: int32(srcW), H: int32(srcH)},
-		Dst:     drawlist.Rect{X: int32(x), Y: int32(y), W: int32(w), H: int32(h)},
-		HasClip: true,
-		Clip:    drawlist.Rect{X: int32(clipX), Y: int32(clipY), W: int32(clipW), H: int32(clipH)},
+		SubmergedGround: c.groundPass && c.enhanced,
+		Frame:           f,
+		Kind:            drawlist.BlitScaled,
+		Src:             drawlist.Rect{X: int32(srcX), Y: int32(srcY), W: int32(srcW), H: int32(srcH)},
+		Dst:             drawlist.Rect{X: int32(x), Y: int32(y), W: int32(w), H: int32(h)},
+		HasClip:         true,
+		Clip:            drawlist.Rect{X: int32(clipX), Y: int32(clipY), W: int32(clipW), H: int32(clipH)},
 	})
 }
 

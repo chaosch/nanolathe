@@ -518,6 +518,11 @@ func loadRetailBattleHUDForOwner(fs vfs.FSOps, sess *session.Session, cat *conte
 	}
 	h.minimapAnchor = hud.Rect{X1: 0, Y1: 0, X2: int32(camera.MinimapLongSide - 1), Y2: int32(camera.MinimapLongSide - 1)}
 	h.minimapAnchorOK = true
+	// The transport box skin is baked once per battle HUD: the two deck frames
+	// are flattened and the lamp and crest art is resolved here, so the ground
+	// draw path per frame is blits only (battle_transport_route_skin.go).
+	clearRouteDecks()
+	buildRouteDecks(fs, cat, pal, sess.World)
 	return h, nil
 }
 
@@ -1029,6 +1034,16 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 	// overlays remain later layers and may cover it transiently, without
 	// mutating the cached FINAL surface [03 §3.6][07 §6].
 	h.drawMinimap(c, b, cur)
+	// The transport route list sits in the rail directly under the radar, at
+	// the same 1x chrome scale and the same width, so it reads as part of the
+	// side rail rather than as a floating window (battle_route_panel.go). It is
+	// drawn after the radar because the radar pass repaints its whole canvas,
+	// and inside a chrome region of its own: the rail region has already been
+	// closed at this point, and a fill emitted outside one is world geometry
+	// that the camera would place somewhere over the map.
+	c.BeginChromeRegion(rail)
+	h.drawTransportPanel(c, b)
+	c.EndChromeRegion()
 	// The §6 slide strip's three readouts, drawn over the bottom strip while
 	// the slide is off its closed detent [07 R-HUD-04 §4]. It is composed
 	// after the footer and the minimap — retail paints those early and the

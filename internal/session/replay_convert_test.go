@@ -692,3 +692,61 @@ func TestReplaySeamRefusals(t *testing.T) {
 		t.Fatal("a nil session ran a recorded pump")
 	}
 }
+
+// The transport route command has a replay form: drawing a box, moving a line
+// or naming a carrier is recorded like any other command, so a single-player
+// recording that uses routes keeps running.
+func TestReplayConverterCarriesTheTransportRoute(t *testing.T) {
+	fs := replayFixtureFS(t)
+	s := replayFixtureBattle(t, fs, replayFixtureConfig(t, gameplay.Modern), false)
+	own := replayUnits(s, s.LocalOwner)[0]
+	rect := orders.RouteRect{X: numeric.Fixed(16) << 16, Z: numeric.Fixed(32) << 16, W: numeric.Fixed(48) << 16, H: numeric.Fixed(48) << 16}
+	drop := orders.RouteRect{X: numeric.Fixed(96) << 16, Z: numeric.Fixed(32) << 16, W: numeric.Fixed(48) << 16, H: numeric.Fixed(48) << 16}
+	u := s.Units.Unit(own)
+	out, err := s.replayCommand(HumanCommand{Kind: HumanTransportRoute,
+		TransportRoute: HumanTransportRouteCommand{Op: TransportRouteAdd, Load: rect, Drop: drop,
+			Member: orders.RouteMember{Handle: own, AllocSeq: u.AllocationSerial}}})
+	if err != nil {
+		t.Fatalf("the route command has no replay form: %v", err)
+	}
+	if out.Kind != SeatTransportRoute || out.TransportRoute.Op != TransportRouteAdd || out.TransportRoute.RouteID != 0 {
+		t.Fatalf("converted to kind %d op %d route %d", out.Kind, out.TransportRoute.Op, out.TransportRoute.RouteID)
+	}
+	if out.TransportRoute.Load != [4]numeric.Fixed{rect.X, rect.Z, rect.W, rect.H} {
+		t.Fatalf("load rectangles converted to %v", out.TransportRoute.Load)
+	}
+	if out.TransportRoute.Handle != uint16(own) || out.TransportRoute.AllocSeq != u.AllocationSerial {
+		t.Fatalf("carrier converted to %d/%d, want %d/%d", out.TransportRoute.Handle, out.TransportRoute.AllocSeq, own, u.AllocationSerial)
+	}
+	opt, err := s.replayCommand(HumanCommand{Kind: HumanTransportOptions, TransportMode: TransportLegFast})
+	if err != nil {
+		t.Fatalf("the leg switch has no replay form: %v", err)
+	}
+	if opt.Kind != SeatTransportOptions || opt.TransportOptions.Mode != TransportLegFast {
+		t.Fatalf("leg switch converted to kind %d mode %d", opt.Kind, opt.TransportOptions.Mode)
+	}
+}
+
+// A recording that draws a route keeps running: the tape holds the command and
+// the recorder never hears Failed.
+func TestRecordingKeepsRunningWhenTheRouteCommandIsUsed(t *testing.T) {
+	fs := replayFixtureFS(t)
+	s := replayFixtureBattle(t, fs, replayFixtureConfig(t, gameplay.Modern), false)
+	tape := &replayTape{t: t}
+	if err := s.SetReplayRecorder(tape); err != nil {
+		t.Fatal(err)
+	}
+	rect := orders.RouteRect{X: numeric.Fixed(16) << 16, Z: numeric.Fixed(16) << 16, W: numeric.Fixed(48) << 16, H: numeric.Fixed(48) << 16}
+	drop := orders.RouteRect{X: numeric.Fixed(96) << 16, Z: numeric.Fixed(16) << 16, W: numeric.Fixed(48) << 16, H: numeric.Fixed(48) << 16}
+	if err := s.EnqueueHumanCommand(HumanCommand{Kind: HumanTransportRoute,
+		TransportRoute: HumanTransportRouteCommand{Op: TransportRouteAdd, Load: rect, Drop: drop}}); err != nil {
+		t.Fatal(err)
+	}
+	s.ExecuteStep(StepPlan{run: true, ticks: 1})
+	if len(tape.failures) != 0 {
+		t.Fatalf("the recording stopped: %v", tape.failures[0])
+	}
+	if len(tape.commands) != 1 || tape.commands[0].command.Kind != SeatTransportRoute {
+		t.Fatalf("the tape holds %+v", tape.commands)
+	}
+}

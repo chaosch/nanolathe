@@ -760,8 +760,12 @@ func (r *Renderer) prepareWaterBed(list *drawlist.List) {
 		return
 	}
 	list.VisitSprites(func(sp drawlist.Sprite) {
+		// Feature art is the retail seabed case; the scaled blit is the host's
+		// ground pass (map decals, the transport-box deck), which is ground art
+		// for the same reason and has to be under the surface it is seen
+		// through.
 		if sp.SubmergedGround && sp.Frame != nil &&
-			(sp.Kind == drawlist.BlitFeatureNormal || sp.Kind == drawlist.BlitFeatureShadow) {
+			(sp.Kind == drawlist.BlitFeatureNormal || sp.Kind == drawlist.BlitFeatureShadow || sp.Kind == drawlist.BlitScaled) {
 			st.bedSprites = append(st.bedSprites, sp)
 		}
 	})

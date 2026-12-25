@@ -751,7 +751,27 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 	project := func(pos orders.ResolvePos) hud.QueuePoint { return b.dragProject(cl, pos) }
 	mark := func(pos orders.ResolvePos) { p := project(pos); cl.UIFrameRect(int(p.X)-3, int(p.Y)-3, 7, 7, green) }
 	if d.latch == input.LatchPickup || d.latch == input.LatchUnload {
-		b.dragBox(cl, d.start, d.end, green)
+		// The box the player is dragging is already the box the route will get,
+		// so the drag paints the plate itself: the lamp run is the berth scale,
+		// and seeing it move with the pointer is how the player decides how big
+		// the pair has to be before letting go. Green while a load box is being
+		// drawn, red for a drop box, matching the finished route. A box too thin
+		// to hold a plate, or a mount without the deck art, keeps the plain rim.
+		box := routeRectFromDrag(d.start, d.end)
+		var owner uint8
+		if b.sess != nil {
+			owner = b.sess.LocalOwner
+		}
+		r := committedframe.TransportRouteView{
+			Owner: owner,
+			Tick:  b.currentTick(),
+			LoadX: box[0], LoadZ: box[1], LoadW: box[2], LoadH: box[3],
+			DropX: box[0], DropZ: box[1], DropW: box[2], DropH: box[3],
+		}
+		load := d.latch == input.LatchPickup
+		if !drawRouteSkin(cl, presented, r, load) || box[2] < 2 || box[3] < 2 {
+			b.dragBox(cl, d.start, d.end, green)
+		}
 	} else if d.latch == input.LatchRepair || d.latch == input.LatchReclaim {
 		a, z := d.start, d.end
 		b.dragBox(cl, a, z, green)

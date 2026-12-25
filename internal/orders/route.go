@@ -99,9 +99,15 @@ type TransportRoute struct {
 // Limits. A battle cannot be made to allocate an unbounded table by a command
 // stream, and a corrupt save cannot make a load allocate one either.
 const (
-	// RouteMaxRoutes bounds the table. Eight per player covers the widest map
-	// a battle runs while still leaving the frame's read-only view small.
-	RouteMaxRoutes = 32
+	// RouteMaxRoutes bounds the table: eight seats times the eight routes one
+	// seat may hold, so a full house can never take another seat's room. The
+	// per-seat bound below is what actually stops a player; this one only
+	// caps the allocation a command stream or a save can ask for.
+	RouteMaxRoutes = 64
+	// RouteMaxPerOwner bounds one seat's routes. One pair of boxes is one
+	// route, and the panel lists eight of them, so a seat uses its whole list
+	// without touching another seat's share.
+	RouteMaxPerOwner = 8
 	// RouteMembersMax bounds one route's member list. A hull list longer than
 	// this is not a route, it is a second army.
 	RouteMembersMax = 16
@@ -162,7 +168,7 @@ func (t *RouteTable) Create(owner uint8, load, drop RouteRect) (uint32, error) {
 	if load.Empty() || drop.Empty() {
 		return 0, ErrRouteRect
 	}
-	if len(t.routes) >= RouteMaxRoutes {
+	if len(t.routes) >= RouteMaxRoutes || t.countOwned(owner) >= RouteMaxPerOwner {
 		return 0, ErrRouteLimit
 	}
 	if t.nextID < routeFirstID {
@@ -381,6 +387,19 @@ func (t *RouteTable) NextMember(id uint32) (RouteMember, bool) {
 	return m, true
 }
 
+// countOwned is how many routes one seat holds. The per-seat bound is checked
+// against this rather than against the table length, so a seat that fills its
+// list cannot be pushed out by the others filling theirs.
+func (t *RouteTable) countOwned(owner uint8) int {
+	count := 0
+	for i := range t.routes {
+		if t.routes[i].Owner == owner {
+			count++
+		}
+	}
+	return count
+}
+
 // Words appends the table to dst in a fixed order, for the authoritative
 // checksum and for the save: the identity counter, the route count, and then
 // per route the identity, owner, both rectangles, the cursor and the member
@@ -404,7 +423,7 @@ func (t *RouteTable) Words(dst []uint32) []uint32 {
 // was saved with. Members arrive separately through Assign, so a save whose
 // member list names a unit the bank did not restore simply has fewer members.
 func (t *RouteTable) RestoreRoute(r TransportRoute) error {
-	if len(t.routes) >= RouteMaxRoutes {
+	if len(t.routes) >= RouteMaxRoutes || t.countOwned(r.Owner) >= RouteMaxPerOwner {
 		return ErrRouteLimit
 	}
 	if r.ID == 0 {

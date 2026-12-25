@@ -547,3 +547,15 @@ func (c *Client) groundHeightUnder(x, z numeric.Fixed) numeric.Fixed {
 func (c *Client) GroundHeightAt(x, z numeric.Fixed) numeric.Fixed {
 	return c.groundHeightUnder(x, z)
 }
+
+// WaterDepthAt reports how far the presentation terrain's ground lies below its
+// sea level at a world point, in world units. A value of zero or less means the
+// point is dry (or the map has no sea at all), so a ground overlay can tell
+// whether the mark it is about to paint would be under water. It reads the same
+// immutable terrain the height sample reads, for the same reason [03 §2.3][I6].
+func (c *Client) WaterDepthAt(x, z numeric.Fixed) numeric.Fixed {
+	if c == nil || c.terrain == nil || c.terrain.SeaLevel == 0 {
+		return 0
+	}
+	return c.terrain.SeaLevelWorld() - c.groundHeightUnder(x, z)
+}

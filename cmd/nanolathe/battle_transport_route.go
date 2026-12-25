@@ -1,15 +1,17 @@
 // The two-box transport route gesture and its on-map view
 // [DESIGN_TRANSPORT_ROUTES §3, §9].
 //
-// The gesture is two rectangles: Load first, Unload second, in either order.
-// Each box is merely recorded when it is drawn; the pair travels to the session
-// as one kind 51 creation only once both exist, so a half-drawn route is never
-// published and a cancelled box leaves nothing behind.
+// The gesture is two rectangles, one per end of a route, in either order. Each
+// box is recorded on the line that owns it; the line lives in the HUD list
+// (battle_route_panel.go) and is what the player creates, so a half-drawn pair
+// stays on screen and in the list until the other end arrives or the player
+// takes it off the ground.
 //
-// The carriers are the units selected when the second box lands. The first of
-// them rides along on the creation because the table assigns the identity and
-// the client cannot name it yet; the rest follow as ordinary assignments on the
-// first frame that publishes the new route.
+// The carriers are whatever is selected when the pair completes. A creation
+// names one carrier per route, because the table hands out the identity and the
+// client cannot name it yet: a pair drawn with three hulls selected is three
+// routes over the same ground, which is exactly what the berth table spreads
+// along the edge.
 
 package main
 
@@ -18,6 +20,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/client"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/hud"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -25,8 +28,8 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 )
 
-// The two slots of the pair. The order they are drawn in does not matter; the
-// slot does, because Load and Unload are not interchangeable.
+// The two ends of a pair. The order they are drawn in does not matter; the end
+// does, because Load and Unload are not interchangeable.
 const (
 	routeBoxLoad = 0
 	routeBoxDrop = 1
@@ -49,46 +52,99 @@ func routeRectFromDrag(a, z dragPoint) [4]numeric.Fixed {
 	}
 }
 
-// serviceTransportRouteBox records one box of the pair and, once both are in,
-// hands the whole route to the command queue.
+// serviceTransportRouteBox records one end of the pair and moves the gesture on
+// to the other end. A pair that comes out complete is published at once.
+//
+// The line is the one the player armed in the list. A player who presses Load
+// or Unload on the map without touching the list lands on the first free line,
+// so the old keyboard route still works and still shows up in the list.
 func (b *battleSession) serviceTransportRouteBox(f *frame.Frame, latch input.Latch, a, z dragPoint) {
 	if b == nil || b.sess == nil {
 		return
 	}
-	slot := routeBoxLoad
+	end := routeBoxLoad
 	if latch == input.LatchUnload {
-		slot = routeBoxDrop
+		end = routeBoxDrop
 	}
 	r := routeRectFromDrag(a, z)
 	if r[2] <= 0 || r[3] <= 0 {
 		return
 	}
-	b.routeBox[slot] = r
-	b.routeHasBox[slot] = true
-	if b.routeHasBox[routeBoxLoad] && b.routeHasBox[routeBoxDrop] {
-		b.submitTransportRoute(f)
+	row := b.routeArmedRow
+	if !b.routeArmed || row < 0 || row >= len(b.routeRows) {
+		row = b.firstFreeRouteRow()
+		if row < 0 {
+			// Five lines are the list's whole height. A sixth drawn on the map
+			// would have nowhere to show, so it is refused with a reason rather
+			// than dropped silently.
+			if ring := b.messageRing(); ring != nil {
+				ring.PostSilent(i18n.T("No free route line"), 0, b.currentTick())
+			}
+			return
+		}
+	}
+	b.setRouteRowEnd(row, end, r)
+	if b.routeRows[row].hasLoad && b.routeRows[row].hasDrop {
+		b.submitRouteRow(f, row)
+		b.clearRouteArm()
+		b.resetOrderLatch()
+		return
+	}
+	// One end drawn: the gesture hands over to the other end of the same line,
+	// so the pair is two drags in a row without going back to the list.
+	other := routeBoxDrop
+	if end == routeBoxDrop {
+		other = routeBoxLoad
+	}
+	b.armRouteRow(row, other)
+}
+
+// setRouteRowEnd writes one end of one line. A line that already carries
+// published routes moves them onto the new rectangle instead of creating a
+// second pair over the same ground.
+func (b *battleSession) setRouteRowEnd(row, end int, r [4]numeric.Fixed) {
+	if b == nil || row < 0 || row >= len(b.routeRows) {
+		return
+	}
+	line := &b.routeRows[row]
+	if end == routeBoxLoad {
+		line.load = r
+		line.hasLoad = true
+		line.eraseLoad = false
+	} else {
+		line.drop = r
+		line.hasDrop = true
+		line.eraseDrop = false
+	}
+	if line.nids == 0 || !line.hasLoad || !line.hasDrop {
+		return
+	}
+	for i := 0; i < line.nids; i++ {
+		_ = b.enqueueHumanCommand(session.HumanCommand{
+			Kind: session.HumanTransportRoute,
+			TransportRoute: session.HumanTransportRouteCommand{
+				Op:    session.TransportRouteMove,
+				Route: line.ids[i],
+				Load:  orders.RouteRect{X: line.load[0], Z: line.load[1], W: line.load[2], H: line.load[3]},
+				Drop:  orders.RouteRect{X: line.drop[0], Z: line.drop[1], W: line.drop[2], H: line.drop[3]},
+			},
+		})
 	}
 }
 
-// submitTransportRoute publishes the completed pair. The roster comes from the
-// current selection: a route without carriers is legal and simply idles, so an
-// empty selection still creates the boxes the player just drew.
-func (b *battleSession) submitTransportRoute(f *frame.Frame) {
-	if b == nil || b.sess == nil {
+// submitRouteRow publishes a completed pair. One carrier, one route: three
+// hulls selected become three routes over the same ground, each with its own
+// berth, and the line counts all three.
+func (b *battleSession) submitRouteRow(f *frame.Frame, row int) {
+	if b == nil || b.sess == nil || row < 0 || row >= len(b.routeRows) {
 		return
 	}
-	load := b.routeBox[routeBoxLoad]
-	drop := b.routeBox[routeBoxDrop]
-	b.routeHasBox[routeBoxLoad] = false
-	b.routeHasBox[routeBoxDrop] = false
-
-	// One carrier, one route. Three hulls drawn on one pair of boxes get three
-	// routes over the same ground: each of them works its own entries, and the
-	// berth table spreads the three of them along the edge so the lines they
-	// sail do not overlap.
+	line := &b.routeRows[row]
+	load, drop := line.load, line.drop
 	roster := b.routeRosterFromSelection(f)
-	b.routeRoster = b.routeRoster[:0]
 	if len(roster) == 0 {
+		// A pair with no carrier is legal: it sits in the list, draws on the
+		// ground, and a hull can be pointed at it later.
 		roster = []orders.RouteMember{{}}
 	}
 	issued := 0
@@ -115,8 +171,10 @@ func (b *battleSession) submitTransportRoute(f *frame.Frame) {
 		}
 		return
 	}
+	b.routePendingRow = row
+	b.routePendingLeft = issued
 	if ring := b.messageRing(); ring != nil {
-		ring.PostSilent("Transport route created", 0, b.currentTick())
+		ring.PostSilent(i18n.T("Transport route created"), 0, b.currentTick())
 	}
 }
 
@@ -143,41 +201,6 @@ func (b *battleSession) routeRosterFromSelection(f *frame.Frame) []orders.RouteM
 	return out
 }
 
-// serviceTransportRouteRoster assigns the carriers a creation could not name.
-// The table hands out the identity, so the client learns it from the published
-// view: the first route this seat has not seen before and owns is the one the
-// pending roster belongs to.
-func (b *battleSession) serviceTransportRouteRoster(f *frame.Frame) {
-	if b == nil || b.sess == nil || f == nil {
-		return
-	}
-	if len(f.Routes) == 0 {
-		return
-	}
-	if b.routeKnown == nil {
-		b.routeKnown = make(map[uint32]bool, len(f.Routes))
-	}
-	viewer := int(b.sess.LocalOwner)
-	for _, v := range f.Routes {
-		if b.routeKnown[v.ID] {
-			continue
-		}
-		b.routeKnown[v.ID] = true
-		if int(v.Owner) != viewer || len(b.routeRoster) == 0 {
-			continue
-		}
-		for _, m := range b.routeRoster {
-			_ = b.enqueueHumanCommand(session.HumanCommand{
-				Kind: session.HumanTransportRoute,
-				TransportRoute: session.HumanTransportRouteCommand{
-					Op: session.TransportRouteAssign, Route: v.ID, Member: m,
-				},
-			})
-		}
-		b.routeRoster = b.routeRoster[:0]
-	}
-}
-
 // drawTransportRoutes draws both boxes of every route the alliance can see: the
 // load area in the owner's colour, the drop area in the same colour, so the two
 // ends of one route are told apart by the arrows and not by a legend.
@@ -194,9 +217,98 @@ func drawTransportRoutes(cl *client.Client, cur *frame.Frame) {
 	}
 }
 
-// drawRouteRect draws one rectangle: the rim only. The interior is left clear
-// because the units inside it are what the player is watching.
+// drawTransportRoutesVisible paints the pair each line holds: an end the
+// player has taken off the ground is left out, and an end drawn a moment ago is
+// already on screen, before the command that publishes or moves it has landed.
+// The line is the picture; a route with no line (an ally's, or one past the
+// list's five) falls back to its published geometry.
+//
+// The shared painter stays a free function so the preview film, which has no
+// battle session, draws every box it is given.
+func (b *battleSession) drawTransportRoutesVisible(cl *client.Client, cur *frame.Frame) {
+	if b == nil || cl == nil || cur == nil {
+		return
+	}
+	owner := uint8(0)
+	if b.sess != nil {
+		owner = b.sess.LocalOwner
+	}
+	// One pair per line, however many hulls stand on it: three carriers on one
+	// line are three routes over the same ground and one picture.
+	var shown [routePanelRows]bool
+	for _, v := range cur.Routes {
+		line := b.routeRowForID(v.ID)
+		if line == nil {
+			drawRouteRect(cl, cur, v, true)
+			drawRouteRect(cl, cur, v, false)
+			continue
+		}
+		if row := rowIndexOf(b, line); row >= 0 && shown[row] {
+			continue
+		} else if row >= 0 {
+			shown[row] = true
+		}
+		if !line.eraseLoad {
+			if line.hasLoad {
+				v.LoadX, v.LoadZ, v.LoadW, v.LoadH = line.load[0], line.load[1], line.load[2], line.load[3]
+			}
+			drawRouteRect(cl, cur, v, true)
+		}
+		if !line.eraseDrop {
+			if line.hasDrop {
+				v.DropX, v.DropZ, v.DropW, v.DropH = line.drop[0], line.drop[1], line.drop[2], line.drop[3]
+			}
+			drawRouteRect(cl, cur, v, false)
+		}
+	}
+	// Pairs still in the list and not yet published: they are on screen from
+	// the moment their own drag ends, so the player sees the first end at once
+	// and never has to draw a second one to find out where the first went.
+	for i := range b.routeRows {
+		line := &b.routeRows[i]
+		if line.nids > 0 {
+			continue
+		}
+		if line.hasLoad && !line.eraseLoad {
+			drawRouteRect(cl, cur, frame.TransportRouteView{
+				Owner: owner,
+				LoadX: line.load[0], LoadZ: line.load[1], LoadW: line.load[2], LoadH: line.load[3],
+			}, true)
+		}
+		if line.hasDrop && !line.eraseDrop {
+			drawRouteRect(cl, cur, frame.TransportRouteView{
+				Owner: owner,
+				DropX: line.drop[0], DropZ: line.drop[1], DropW: line.drop[2], DropH: line.drop[3],
+			}, false)
+		}
+	}
+}
+
+// routeRowForID finds the list line one published route belongs to.
+func (b *battleSession) routeRowForID(id uint32) *routePanelRow {
+	if b == nil || id == 0 {
+		return nil
+	}
+	for i := range b.routeRows {
+		line := &b.routeRows[i]
+		for j := 0; j < line.nids; j++ {
+			if line.ids[j] == id {
+				return line
+			}
+		}
+	}
+	return nil
+}
+
+// drawRouteRect draws one rectangle: the side's deck plate, a lamp run on the
+// edges and the owner's crest in the middle, so the box reads as prepared
+// ground instead of an outline. The interior stays visible because the units on
+// it are what the player is watching. A mount without the deck art falls back to
+// the plain four-pixel rim.
 func drawRouteRect(cl *client.Client, cur *frame.Frame, r frame.TransportRouteView, load bool) {
+	if drawRouteSkin(cl, cur, r, load) {
+		return
+	}
 	x, z, w, h := r.DropX, r.DropZ, r.DropW, r.DropH
 	if load {
 		x, z, w, h = r.LoadX, r.LoadZ, r.LoadW, r.LoadH
@@ -214,61 +326,6 @@ func drawRouteRect(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 	routeLineWeight(cl, dragPoint{x1, z0}, dragPoint{x1, z1}, color, 1)
 	routeLineWeight(cl, dragPoint{x1, z1}, dragPoint{x0, z1}, color, 1)
 	routeLineWeight(cl, dragPoint{x0, z1}, dragPoint{x0, z0}, color, 1)
-	routeArrows(cl, load, x0, z0, x1, z1, color)
-}
-
-// The arrow geometry is the layer's own: a head small enough to sit between
-// tile spacings, lifted off the rim so the outline stays readable under it, and
-// a shaft capped so a large box does not grow an arrow that reads as an edge.
-const (
-	routeArrowWing  = int32(11)
-	routeArrowInset = int32(6)
-	routeArrowRod   = int32(44)
-	routeArrowHalf  = int32(2)
-)
-
-// routeArrow paints one head: an optional shaft from sx,sz along dir, and the
-// two wings at its tip. dir is a unit step on one of the four axes.
-func routeArrow(cl *client.Client, sx, sz, dirX, dirZ, length int32, color uint8) {
-	ex, ez := sx+dirX*length, sz+dirZ*length
-	if length > 0 {
-		routeLineWeight(cl, dragPoint{sx, sz}, dragPoint{ex, ez}, color, routeArrowHalf)
-	}
-	w := routeArrowWing
-	routeLineWeight(cl, dragPoint{ex - dirX*w + dirZ*w/2, ez - dirZ*w - dirX*w/2}, dragPoint{ex, ez}, color, routeArrowHalf)
-	routeLineWeight(cl, dragPoint{ex - dirX*w - dirZ*w/2, ez - dirZ*w + dirX*w/2}, dragPoint{ex, ez}, color, routeArrowHalf)
-}
-
-// routeArrows marks what the rectangle does: four heads, one per side, each with
-// a shaft -- inward for a load box (units go in), outward for a drop box (units
-// come out). A fan of small heads read as noise; direction is the only thing the
-// player has to recognise.
-func routeArrows(cl *client.Client, load bool, x0, z0, x1, z1 int32, color uint8) {
-	w, h := x1-x0, z1-z0
-	rod := w
-	if h < rod {
-		rod = h
-	}
-	rod /= 4
-	if rod > routeArrowRod {
-		rod = routeArrowRod
-	}
-	if rod < routeArrowWing+4 {
-		rod = routeArrowWing + 4
-	}
-	midX, midZ := (x0+x1)/2, (z0+z1)/2
-	if load {
-		routeArrow(cl, midX, z0, 0, 1, rod, color)
-		routeArrow(cl, midX, z1, 0, -1, rod, color)
-		routeArrow(cl, x0, midZ, 1, 0, rod, color)
-		routeArrow(cl, x1, midZ, -1, 0, rod, color)
-		return
-	}
-	const inset = routeArrowInset
-	routeArrow(cl, midX, z0-inset+rod, 0, -1, rod, color)
-	routeArrow(cl, midX, z1+inset-rod, 0, 1, rod, color)
-	routeArrow(cl, x0-inset+rod, midZ, -1, 0, rod, color)
-	routeArrow(cl, x1+inset-rod, midZ, 1, 0, rod, color)
 }
 
 // routeLineWeight is the battle's drag line drawn without the battle: the edge
@@ -303,6 +360,18 @@ func routeProjectGround(cl *client.Client, p dragPoint) hud.QueuePoint {
 	pos := dragGroundPosition(cl, p)
 	x, y := cl.WorldToScreenPx(pos.X, pos.Y, pos.Z)
 	return hud.QueuePoint{X: x - camera.OriginX, Y: y - camera.OriginY}
+}
+
+// routeProjectSurface is routeProjectGround with the ground lifted to the sea
+// surface wherever it lies under water. A sea box's lamps are berth marks on the
+// water, not stains on the sea bed, so anything drawn as a point on the box has
+// to float; only the deck itself is a dry-ground mark.
+func routeProjectSurface(cl *client.Client, p dragPoint) hud.QueuePoint {
+	pos := dragGroundPosition(cl, p)
+	if depth := cl.WaterDepthAt(pos.X, pos.Z); depth > 0 {
+		pos.Y += depth
+	}
+	return routeProject(cl, pos)
 }
 
 // routeProject is the world-to-screen step the battle's own drag drawing uses,
@@ -350,23 +419,26 @@ func (b *battleSession) submitTransportMode(fast bool) {
 	})
 }
 
-// The hold that deletes a route: 600 ms at the simulation's 30 ticks per second,
-// and a pointer that may drift six pixels before the press stops being a hold.
+// The hold that takes a box off the ground: 600 ms at the simulation's 30 ticks
+// per second, and a pointer that may drift six pixels before the press stops
+// being a hold.
 const (
 	routeHoldTicks = 18
 	routeHoldSlop  = 6
 )
 
-// routeHold is the press-and-hold delete in flight.
+// routeHold is the press-and-hold erase in flight.
 type routeHold struct {
 	active bool
-	// fired records that this press already deleted its route, so the release
-	// does not also send the retail right-click order.
+	// fired records that this press already erased its box, so the release does
+	// not also send the retail right-click order.
 	fired bool
-	owner uint8
-	id    uint32
-	x, y  int32
-	tick  uint32
+	// row is the list line the press landed on, end which of its two boxes.
+	row  int
+	end  int
+	id   uint32
+	x, y int32
+	tick uint32
 }
 
 // routeViewHolds reports whether a world position falls inside one rectangle of
@@ -446,7 +518,7 @@ func (b *battleSession) joinTransportRouteAt(cl *client.Client, x, y int32, queu
 	}
 	if v.Owner != b.sess.LocalOwner {
 		if ring := b.messageRing(); ring != nil {
-			ring.PostSilent("That route belongs to an ally", 0, b.currentTick())
+			ring.PostSilent(i18n.T("That route belongs to an ally"), 0, b.currentTick())
 		}
 		return true
 	}
@@ -466,32 +538,114 @@ func (b *battleSession) joinTransportRouteAt(cl *client.Client, x, y int32, queu
 		}
 	}
 	if ring := b.messageRing(); ring != nil {
-		ring.PostSilent("Transport route joined", 0, b.currentTick())
+		ring.PostSilent(i18n.T("Transport route joined"), 0, b.currentTick())
 	}
 	return true
 }
 
-// removeTransportRoute deletes a route and, with it, the carriers working it.
-func (b *battleSession) removeTransportRoute(hold routeHold) {
-	if b == nil || b.sess == nil {
+// removeRouteByID deletes one published route and, with it, the carrier working
+// it.
+func (b *battleSession) removeRouteByID(id uint32) {
+	if b == nil || b.sess == nil || id == 0 {
 		return
 	}
 	if err := b.enqueueHumanCommand(session.HumanCommand{
 		Kind:           session.HumanTransportRoute,
-		TransportRoute: session.HumanTransportRouteCommand{Op: session.TransportRouteRemove, Route: hold.id},
+		TransportRoute: session.HumanTransportRouteCommand{Op: session.TransportRouteRemove, Route: id},
 	}); err != nil {
 		if ring := b.messageRing(); ring != nil {
 			ring.PostSilent(err.Error(), 0, b.currentTick())
 		}
-		return
-	}
-	if ring := b.messageRing(); ring != nil {
-		ring.PostSilent("Transport route deleted", 0, b.currentTick())
 	}
 }
 
-// serviceTransportRouteHold owns the right button while it is held over a
-// route. A press that lands on a route takes the press away from the idle
+// rowBoxAt reports the list line and end whose drawn box covers a world
+// position. A box on screen is its own right-press target from the moment its
+// drag ends, so it comes off the ground the same way a finished route does.
+func (b *battleSession) rowBoxAt(x, z numeric.Fixed) (int, int, bool) {
+	if b == nil {
+		return -1, -1, false
+	}
+	for i := range b.routeRows {
+		line := &b.routeRows[i]
+		if line.hasLoad && !line.eraseLoad && routeRectHolds(line.load, x, z) {
+			return i, routeBoxLoad, true
+		}
+		if line.hasDrop && !line.eraseDrop && routeRectHolds(line.drop, x, z) {
+			return i, routeBoxDrop, true
+		}
+	}
+	return -1, -1, false
+}
+
+// routeRectHolds is the inclusive hit test for one stored rectangle.
+func routeRectHolds(r [4]numeric.Fixed, x, z numeric.Fixed) bool {
+	if r[2] <= 0 || r[3] <= 0 {
+		return false
+	}
+	return x >= r[0] && x <= r[0]+r[2] && z >= r[1] && z <= r[1]+r[3]
+}
+
+// eraseRowEnd takes one end of one line off the ground. The routes on the pair
+// keep running on the end that is left: a box is only a picture of where the
+// hull works, and drawing one side wrong is no reason to give up the line. Both
+// ends gone is the pair gone, and that is when the routes themselves go.
+func (b *battleSession) eraseRowEnd(row, end int) {
+	if b == nil || row < 0 || row >= len(b.routeRows) {
+		return
+	}
+	line := &b.routeRows[row]
+	if end == routeBoxLoad {
+		if !line.hasLoad {
+			return
+		}
+		line.eraseLoad = true
+		line.hasLoad = false
+	} else {
+		if !line.hasDrop {
+			return
+		}
+		line.eraseDrop = true
+		line.hasDrop = false
+	}
+	if line.eraseLoad && line.eraseDrop {
+		b.deleteRouteRow(row)
+		return
+	}
+	if b.routeArmed && b.routeArmedRow == row {
+		b.clearRouteArm()
+	}
+	if ring := b.messageRing(); ring != nil {
+		ring.PostSilent(i18n.T("Transport box erased"), 0, b.currentTick())
+	}
+}
+
+// routeClickFallback replays the idle-viewport right click for a press that a
+// box or a line had taken and then handed back. It mirrors the contextual-order
+// branch of the ordinary right click: Type 1 orders the selection to the cell,
+// the other interface type drops the selection, and an armed latch, build
+// product, placement or cheat ghost keeps the click it already owns.
+func (b *battleSession) routeClickFallback(x, y int32, modifiers input.Modifiers) {
+	if b.classifyPointer(x, y) != battlePointerViewport {
+		return
+	}
+	state := &b.battleState().Input
+	if state.Latch != input.LatchNormal || state.BuildDef != "" || b.battleState().PlacementArmed() || b.cheatPlacementArmed() {
+		return
+	}
+	if b.interfaceTypeRightClick() {
+		if b.hasSelection() {
+			b.orderSelected(1, x, y, modifiers.Shift)
+		}
+		return
+	}
+	if b.hasSelection() {
+		_ = b.enqueueSelectionCommand(session.HumanCommand{Kind: session.HumanSelectionClear})
+	}
+}
+
+// serviceTransportRouteHold owns the right button while it is held over a box.
+// A press that lands on a box or a route takes the press away from the idle
 // contextual order; a release before the threshold hands it back, so a short
 // right click still moves the selection.
 func (b *battleSession) serviceTransportRouteHold(cl *client.Client, mouse input.MouseState, modifiers input.Modifiers, f *frame.Frame) bool {
@@ -503,21 +657,33 @@ func (b *battleSession) serviceTransportRouteHold(cl *client.Client, mouse input
 		dx := int32(mouse.X) - hold.x
 		dy := int32(mouse.Y) - hold.y
 		if dx*dx+dy*dy > routeHoldSlop*routeHoldSlop {
+			fired := hold.fired
 			hold.active = false
+			if !fired {
+				// The press was already taken off the idle path, so a right-drag
+				// that started on a box still owes the order it would have sent;
+				// it lands under the pointer because that is where the drag end
+				// would have been.
+				b.routeClickFallback(int32(mouse.X), int32(mouse.Y), modifiers)
+			}
 			return false
 		}
 		if !mouse.Held(input.MouseButtonRight) {
 			short := !hold.fired
+			px, py := hold.x, hold.y
 			hold.active = false
-			if short && b.interfaceTypeRightClick() && b.hasSelection() {
-				b.orderSelected(1, int32(mouse.X), int32(mouse.Y), modifiers.Shift)
+			if short {
+				// A press that never became an erase hands the whole click back,
+				// in both interface types and with or without a selection, from
+				// the cell it was pressed on.
+				b.routeClickFallback(px, py, modifiers)
 			}
 			return true
 		}
 		if !hold.fired {
 			if tick := b.currentTick(); tick >= hold.tick+routeHoldTicks {
 				hold.fired = true
-				b.removeTransportRoute(*hold)
+				b.eraseRowEnd(hold.row, hold.end)
 				hold.active = false
 			}
 		}
@@ -541,10 +707,29 @@ func (b *battleSession) serviceTransportRouteHold(cl *client.Client, mouse input
 		return false
 	}
 	wx, _, wz := b.cursorWorld(mx, my)
-	v, _, hit := b.transportRouteAt(f, wx, wz)
+	// A box this list owns answers first, drawn or published: the same long
+	// press takes either one off the ground.
+	if row, end, ok := b.rowBoxAt(wx, wz); ok {
+		*hold = routeHold{active: true, row: row, end: end, x: mx, y: my, tick: b.currentTick()}
+		return true
+	}
+	v, load, hit := b.transportRouteAt(f, wx, wz)
 	if !hit {
 		return false
 	}
-	*hold = routeHold{active: true, owner: v.Owner, id: v.ID, x: mx, y: my, tick: b.currentTick()}
+	row := -1
+	if line := b.routeRowForID(v.ID); line != nil {
+		row = rowIndexOf(b, line)
+	}
+	if row < 0 {
+		// An ally's route, or one this list has not adopted: nothing to erase in
+		// the list, so the press stays with the ordinary right click.
+		return false
+	}
+	end := routeBoxDrop
+	if load {
+		end = routeBoxLoad
+	}
+	*hold = routeHold{active: true, row: row, end: end, id: v.ID, x: mx, y: my, tick: b.currentTick()}
 	return true
 }

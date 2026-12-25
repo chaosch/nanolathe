@@ -203,10 +203,15 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 	b.updateResourceQueueFeedback(cl)
-	// The roster a creation could not name is assigned as soon as the frame
-	// publishes the identity the table handed out.
+	// The routes a creation could not name land on the line that issued them
+	// as soon as the frame publishes the identity the table handed out.
 	if f, ok := b.currentSnapshot(); ok && f != nil {
-		b.serviceTransportRouteRoster(f)
+		b.syncRouteRows(f)
+	}
+	// The list is chrome: its own buttons take the press before the world does,
+	// so a click on a line never also becomes a map selection or an order.
+	if b.serviceTransportPanelPointer(mouse, mx, my) {
+		return
 	}
 	// The route delete owns the right button only while it is held over a
 	// published route; an ordinary right press never reaches it.
