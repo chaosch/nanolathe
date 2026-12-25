@@ -60,6 +60,11 @@ func (b *battleSession) cheatGhostArrowColor(c *client.Client) uint8 {
 // The ghost keeps its own derived site instead of borrowing the mobile-build
 // input words: those are keyed by a live builder (commitBuild resolves one)
 // and a cheat spawn has no builder at all.
+//
+// A committed click does not retire it. One typed line stays armed until the
+// player cancels it with a right click or Escape, so the ghost is a placement
+// mode rather than a single shot and every accepted press places another copy
+// at the site the pointer holds at that moment.
 type cheatPlacement struct {
 	// key is the line's unit token exactly as typed; the catalog lookup is
 	// case-insensitive, so the request keeps the player's spelling.
@@ -147,8 +152,10 @@ func (b *battleSession) armCheatPlacement(key string) bool {
 	return true
 }
 
-// disarmCheatPlacement retires the ghost; every exit path (click, cancel,
-// battle teardown) goes through here so nothing outlives its check.
+// disarmCheatPlacement retires the ghost; every exit path (right click, Escape,
+// a product pick, a replacement line, battle teardown) goes through here so
+// nothing outlives its check. A committed click is not one of them: the mode
+// stays up for the next placement.
 func (b *battleSession) disarmCheatPlacement() {
 	if b == nil {
 		return
@@ -211,7 +218,9 @@ func (b *battleSession) updateCheatPlacement(mx, my int32) {
 
 // commitCheatPlacement sends the validated site as an ordinary spawn request:
 // the footprint's centre and the site height, exactly the pair the build path
-// stores, so the unit lands on the box the player aimed with.
+// stores, so the unit lands on the box the player aimed with. The ghost itself
+// is left alone: the caller keeps it armed so the next press places another
+// copy, and the site it carries is re-resolved under the pointer every frame.
 func (b *battleSession) commitCheatPlacement() bool {
 	p := b.cheatPlace
 	if p == nil || !p.ok {

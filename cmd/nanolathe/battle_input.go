@@ -292,6 +292,19 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	// It stays a no-op with no selection; the cursor's relationship colour does
 	// not grant an actor or bypass command validation [07 R-CAM-01 §5].
 	if mouse.Pressed(input.MouseButtonRight) {
+		// The right click is how the player puts a standing spawn ghost down, so
+		// the cancel answers before every other right-click consumer. The Type 1
+		// contextual order below returns on the viewport whether or not anything
+		// is selected, and a spawn ghost writes no BuildDef, so a cancel left
+		// behind it would never run in the default interface: the press meant to
+		// retire the ghost would order the selection instead and the ghost would
+		// stay on the pointer.
+		if b.cheatPlacementArmed() {
+			b.disarmCheatPlacement()
+			b.battleState().Input.HUDCaptured = false
+			b.battleState().Input.PlaceCaptured = false
+			return
+		}
 		// A factory product button is the one right-click exception: it
 		// subtracts the modifier-selected batch from the matching tail node
 		// [R-P0-11]; Alt extends this to twenty (DESIGN_INTERFACE_HUD_INPUT §5).
@@ -303,13 +316,6 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 			if b.hasSelection() {
 				b.orderSelected(1, mx, my, pointerModifiers.Shift)
 			}
-			return
-		}
-		if b.cheatPlacementArmed() {
-			// Right click cancels the cheat ghost before affecting selection,
-			// the precedence the armed build placement below keeps [07 §9].
-			b.disarmCheatPlacement()
-			b.battleState().Input.HUDCaptured = false
 			return
 		}
 		if b.battleState().PlacementArmed() {
@@ -369,8 +375,11 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	}
 	// The platform has already classified this event with the native
 	// timestamp/rectangle policy. The optional host rule consumes that exact
-	// record over an own unit and emits a normal selection replacement.
-	if b.handleCommunityDoubleClick(in, mx, my) {
+	// record over an own unit and emits a normal selection replacement. The
+	// spawn ghost owns the left button, so a repeat click over an own unit is
+	// another placement and never this rule's double click: the two read the
+	// same press, and the ghost reaches it first.
+	if !b.cheatPlacementArmed() && b.handleCommunityDoubleClick(in, mx, my) {
 		b.disarmPlacement()
 		return
 	}
@@ -399,7 +408,14 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 				return
 			}
 			b.playUICue(cl, "oktobuild")
-			b.disarmCheatPlacement()
+			// The press places one unit and the ghost stays on the pointer: one
+			// typed line keeps placing until the player cancels it with a right
+			// click or Escape. The captured bit is therefore released with the
+			// button instead of being left standing, because the branch that
+			// would clear it never runs while the ghost owns the pointer.
+		}
+		if !mouse.Held(input.MouseButtonLeft) {
+			b.battleState().Input.PlaceCaptured = false
 		}
 		return
 	}

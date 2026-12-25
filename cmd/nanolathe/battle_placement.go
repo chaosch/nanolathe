@@ -85,6 +85,10 @@ func (b *battleSession) armPlacement(def *content.UnitDef) {
 	if def == nil {
 		return
 	}
+	// A product pick puts a standing spawn ghost down: the two compete for the
+	// same left click, and a ghost that outlived the pick would place a cheat
+	// unit where the player aimed a building.
+	b.disarmCheatPlacement()
 	_, footX, footZ := b.communityPlacementGeometry(def)
 	b.battleState().ArmPlacement(def.CanonicalKey, footX, footZ)
 	b.battleState().Input.Latch = input.LatchMobileBuild

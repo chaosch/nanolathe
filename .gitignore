@@ -7979,3 +7979,13 @@ __pycache__/
 /pkg/mod/golang.org/x/tools@v0.49.0/README.md
 /pkg/sumdb/sum.golang.org/latest
 .idea
+/tools/chinese.json
+/internal/internal.txt
+/nanolathe-transport-one-implementation.patch
+/nanolathe-transport-one-move-per-run.patch
+/tools/ofl-fonts/output/normal-cjk.json
+/tools/ofl-fonts/output/small-cjk.json
+/tools/ofl-fonts/output/tiny-cjk.json
+/tools/ofl-fonts/output/tiny-cjk.png
+/tools/ofl-fonts/ZLabsDiamondPix_16px_MD_SC.ttf
+/tools/ofl-fonts/input/ZLabsRoundPix_16px_MD_CN.ttf

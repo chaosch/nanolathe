@@ -6,6 +6,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/construction"
 	"github.com/nanolathe-gg/nanolathe/internal/input"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
@@ -100,10 +101,20 @@ func TestCheatPlacementRejectsOffMapSite(t *testing.T) {
 	}
 }
 
-// A left click on an admitted site spawns the unit and retires the ghost; the
-// build placement latch and the cheat ghost never own the same press.
-func TestCheatPlacementClickSpawnsThroughHandleInput(t *testing.T) {
+// A left click on an admitted site spawns the unit and leaves the ghost armed,
+// so one typed line keeps placing; a right click is what puts the mode down and
+// the clicks after it place nothing. The build placement latch and the cheat
+// ghost never own the same press.
+func TestCheatPlacementClickPlacesRepeatedlyUntilCancel(t *testing.T) {
 	d := newTalkHistoryDriver(t)
+	// The press that retires the mode is checked under the Type 1 interface, the
+	// one whose right press is a contextual order: it answers on the viewport
+	// whether or not anything is selected, so a cancel that sat behind it would
+	// never run.
+	d.b.interfaceType = settings.InterfaceTypeRightClick
+	if d.b.shell != nil {
+		d.b.shell.interfaceType = settings.InterfaceTypeRightClick
+	}
 	d.b.cl.Input().Mouse.SetPosition(320, 200)
 	d.step(historyKey(input.KeyEnter))
 	d.step(historyPaste("+armfav"))
@@ -121,9 +132,18 @@ func TestCheatPlacementClickSpawnsThroughHandleInput(t *testing.T) {
 	d.b.viewerStep(0, d.b.cl)
 	in.Mouse.SetButton(input.MouseButtonLeft, false)
 	d.b.viewerStep(0, d.b.cl)
-	if d.b.cheatPlacementArmed() {
-		t.Fatal("the click did not retire the ghost")
+	if !d.b.cheatPlacementArmed() {
+		t.Fatal("the click retired the ghost instead of leaving the mode armed")
 	}
+	if armed := d.b.battleState().Input.PlaceCaptured; armed {
+		t.Fatal("the placement bit outlived the button")
+	}
+	// The pointer has not moved, so the second press places a second copy of the
+	// same unit at the same site: the mode is still up.
+	in.Mouse.SetButton(input.MouseButtonLeft, true)
+	d.b.viewerStep(0, d.b.cl)
+	in.Mouse.SetButton(input.MouseButtonLeft, false)
+	d.b.viewerStep(0, d.b.cl)
 	pending := d.b.sess.PendingHumanCommands()
 	spawns := 0
 	for _, command := range pending {
@@ -134,9 +154,36 @@ func TestCheatPlacementClickSpawnsThroughHandleInput(t *testing.T) {
 			}
 		}
 	}
-	if spawns != 1 {
+	if spawns != 2 {
 		t.Fatalf("spawn requests = %d, all = %+v", spawns, pending)
 	}
+	// The right click retires the mode whatever the interface type does with a
+	// right press, and the click after it places nothing.
+	in.Mouse.SetButton(input.MouseButtonRight, true)
+	d.b.viewerStep(0, d.b.cl)
+	in.Mouse.SetButton(input.MouseButtonRight, false)
+	d.b.viewerStep(0, d.b.cl)
+	if d.b.cheatPlacementArmed() {
+		t.Fatal("the right click did not retire the ghost")
+	}
+	in.Mouse.SetButton(input.MouseButtonLeft, true)
+	d.b.viewerStep(0, d.b.cl)
+	in.Mouse.SetButton(input.MouseButtonLeft, false)
+	d.b.viewerStep(0, d.b.cl)
+	if got := countCheatSpawns(d.b.sess.PendingHumanCommands()); got != 2 {
+		t.Fatalf("spawn requests after the cancel = %d, want 2", got)
+	}
+}
+
+// countCheatSpawns counts the spawn requests a driver has queued so far.
+func countCheatSpawns(pending []session.HumanCommand) int {
+	count := 0
+	for _, command := range pending {
+		if command.Kind == session.HumanSpawn {
+			count++
+		}
+	}
+	return count
 }
 
 // Arming the ghost drops an armed build placement, and the two never share the
@@ -160,6 +207,15 @@ func TestCheatPlacementDropsBuildPlacement(t *testing.T) {
 	b.disarmCheatPlacement()
 	if b.armCheatPlacement("nosuchunit") || b.cheatPlacementArmed() {
 		t.Fatal("an unknown name armed the ghost")
+	}
+	// The pick clears the standing ghost in the other direction too, so a mode
+	// the player left up cannot place a unit over the building they just chose.
+	if !b.armCheatPlacement("armfav") {
+		t.Fatal("cheat placement did not arm")
+	}
+	b.armPlacement(product)
+	if b.cheatPlacementArmed() {
+		t.Fatal("the spawn ghost survived the product pick")
 	}
 }
 
@@ -218,8 +274,11 @@ func TestCheatPlacementRotationKeyTurnsGhostAndLandsTurned(t *testing.T) {
 	d.b.viewerStep(0, d.b.cl)
 	in.Mouse.SetButton(input.MouseButtonLeft, false)
 	d.b.viewerStep(0, d.b.cl)
-	if d.b.cheatPlacementArmed() {
-		t.Fatal("the click did not retire the ghost")
+	if !d.b.cheatPlacementArmed() {
+		t.Fatal("the click retired the ghost instead of leaving the mode armed")
+	}
+	if got := d.b.cheatPlacementFacing(); got != turned {
+		t.Fatalf("the ghost lost its turn after placing: %d, want %d", got, turned)
 	}
 	for _, command := range d.b.sess.PendingHumanCommands() {
 		if command.Kind == session.HumanSpawn && command.Spawn.Facing != uint8(turned) {
