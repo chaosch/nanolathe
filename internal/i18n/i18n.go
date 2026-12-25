@@ -276,40 +276,78 @@ func fill(translation string, parts []string) string {
 	})
 }
 
-// load reads a language's catalog: the locale folder first, the embedded copy
-// as the per-file fallback. A malformed external file degrades to embedded
-// rather than making the language unusable.
+// load reads a language's catalog: the embedded copy, with the locale folder's
+// file laid over it entry by entry. The folder therefore never has to repeat a
+// shipped translation: it carries only the strings it retranslates, and every
+// key it leaves out keeps the embedded one. A malformed external file degrades
+// to embedded rather than making the language unusable.
 func load(code string) (*catalog, error) {
 	dir := selectLocalesFolder(code)
 
 	source := "embedded"
-	data, err := locales.ReadFile("locales/" + code + ".json")
+	entries, embeddedErr := readEmbeddedCatalog(code)
+	if entries == nil {
+		entries = make(map[string]string)
+	}
 	if dir != "" {
 		filename := filepath.Join(dir, code+".json")
 		if ext, readErr := os.ReadFile(filename); readErr == nil {
-			data, err, source = ext, nil, "external"
-		}
-	}
-
-	var entries map[string]string
-	if err == nil {
-		if perr := json.Unmarshal(data, &entries); perr != nil {
-			note("lang=%s catalog=%s: %v", code, source, perr)
-			entries, err, source = nil, nil, "embedded"
-			data, err = locales.ReadFile("locales/" + code + ".json")
-			if err == nil {
-				if perr := json.Unmarshal(data, &entries); perr != nil {
-					return nil, fmt.Errorf("nanolathe: language %q catalog: logical path i18n/locales/%s.json, providers searched [embedded], expected a JSON object of strings: %w", code, code, perr)
+			var over map[string]string
+			if perr := json.Unmarshal(ext, &over); perr != nil {
+				// The folder's file is broken, so the language keeps what ships:
+				// a half-written edit must not blank the catalog.
+				note("lang=%s catalog=external %s: %v", code, filename, perr)
+			} else {
+				if embeddedErr == nil {
+					source = "embedded+external"
+				} else {
+					// No embedded copy at all: the folder is this language's
+					// only source, which is how a new code is added.
+					source = "external"
 				}
+				entries = mergeEntries(entries, over)
+				embeddedErr = nil
 			}
 		}
 	}
-
-	if err != nil {
-		return nil, fmt.Errorf("nanolathe: language %q: logical path i18n/locales/%s.json, providers searched [embedded], expected a translation catalog", code, code)
+	if embeddedErr != nil {
+		return nil, embeddedErr
 	}
 	note("lang=%s catalog=%s", code, source)
 	return build(code, entries), nil
+}
+
+// readEmbeddedCatalog reads the shipped catalog of a code. The two errors keep
+// the wording the load path has always reported, because a broken embedded
+// catalog is a build defect the operator reads verbatim.
+func readEmbeddedCatalog(code string) (map[string]string, error) {
+	data, err := locales.ReadFile("locales/" + code + ".json")
+	if err != nil {
+		return nil, fmt.Errorf("nanolathe: language %q: logical path i18n/locales/%s.json, providers searched [embedded], expected a translation catalog", code, code)
+	}
+	var entries map[string]string
+	if perr := json.Unmarshal(data, &entries); perr != nil {
+		return nil, fmt.Errorf("nanolathe: language %q catalog: logical path i18n/locales/%s.json, providers searched [embedded], expected a JSON object of strings: %w", code, code, perr)
+	}
+	return entries, nil
+}
+
+// mergeEntries lays an external catalog over the embedded one: the folder wins
+// on every key it translates, and an empty value is an unfinished line rather
+// than a deletion, so the shipped string stays. Nothing is mutated in place, so
+// the same embedded map can seed the next load.
+func mergeEntries(embedded, external map[string]string) map[string]string {
+	merged := make(map[string]string, len(embedded)+len(external))
+	for k, v := range embedded {
+		merged[k] = v
+	}
+	for k, v := range external {
+		if v == "" {
+			continue
+		}
+		merged[k] = v
+	}
+	return merged
 }
 
 // build compiles a catalog's entries: exact strings and {} patterns.

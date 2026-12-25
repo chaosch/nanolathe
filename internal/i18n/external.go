@@ -46,13 +46,11 @@ func DirExists(path string) (bool, error) {
 	return info.IsDir(), nil
 }
 
-// ScanExternalLocales scans the locales root and updates Languages: an
-// external folder overrides the embedded entry of the same code, and a code
-// with no embedded entry becomes a new language. The embedded data stays as
-// the per-file fallback, so a folder without every file is still usable.
-// ScanExternalLocales scans the locales root and updates Languages: a folder
-// of the same code overrides the embedded entry, an unknown code becomes a new
-// language. cjk is a build capability, so external metadata never sets it.
+// ScanExternalLocales scans the locales root and updates Languages: a folder of
+// the same code points that language at the folder, whose catalog file is then
+// merged over the embedded one key by key (load), and an unknown code becomes a
+// new language whose folder is its only source. cjk is a build capability, so
+// external metadata never sets it.
 func ScanExternalLocales() error {
 	scanNotes = nil
 
