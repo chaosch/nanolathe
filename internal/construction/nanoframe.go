@@ -58,6 +58,17 @@ func (s *Service) validatePlacement(self pool.Handle, rect world.FootprintRect, 
 	if err != nil {
 		return world.PlacementResult{}, err
 	}
+	// Modern extractor overbuild: a larger extractor may be placed on top of a
+	// smaller completed one of the same player. The owning player comes from
+	// the producer identity (the factory at an exit, the builder at a site);
+	// without one no yard mark is waived and the retail answer stands.
+	var admitYard func(uint16) bool
+	if s.World != nil && def != nil && def.ExtractsMetal > 0 {
+		if u := s.World.Unit(self); u != nil {
+			owner := int(u.Owner)
+			admitYard = func(occupant uint16) bool { return s.OverbuildAdmits(def, owner, occupant) }
+		}
+	}
 	return s.Terrain.CheckPlacement(world.PlacementQuery{
 		Rect:                  rect,
 		Yard:                  yard,
@@ -65,6 +76,7 @@ func (s *Service) validatePlacement(self pool.Handle, rect world.FootprintRect, 
 		Self:                  0,
 		Mobile:                def != nil && def.BMCode != 0,
 		SkipTerrainAggregates: skipAggregates,
+		AdmitStructureYard:    admitYard,
 	})
 }
 

@@ -9,6 +9,7 @@ package construction
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/nanolathe-gg/nanolathe/internal/content"
@@ -99,6 +100,32 @@ func (s *Service) reservePlacementOriented(product pool.Handle, def *content.Uni
 	if building && len(yard) != int(rect.Width()*rect.Depth()) {
 		return fmt.Errorf("construction: building yard length %d != footprint %d", len(yard), rect.Width()*rect.Depth())
 	}
+	// Modern extractor overbuild: a larger extractor of the same player may
+	// cover a completed smaller one, and the covered extractor keeps working
+	// until the cover finishes. Its cells therefore stay with the old identity
+	// for the whole build and only the completion pass frees them.
+	var overbuilt []pool.Handle
+	if building && s.World != nil && def.ExtractsMetal > 0 {
+		owner := -1
+		if u := s.World.Unit(product); u != nil {
+			owner = int(u.Owner)
+		}
+		for z := rect.MinZ(); z < rect.MaxZ(); z++ {
+			for x := rect.MinX(); x < rect.MaxX(); x++ {
+				cell := s.Terrain.PlotAt(x, z)
+				if cell == nil {
+					continue
+				}
+				h := pool.Handle(cell.OccupantA())
+				if h == 0 || h == product || slices.Contains(overbuilt, h) {
+					continue
+				}
+				if s.OverbuildAdmits(def, owner, uint16(h)) {
+					overbuilt = append(overbuilt, h)
+				}
+			}
+		}
+	}
 	for z := rect.MinZ(); z < rect.MaxZ(); z++ {
 		for x := rect.MinX(); x < rect.MaxX(); x++ {
 			cell := s.Terrain.PlotAt(x, z)
@@ -114,7 +141,7 @@ func (s *Service) reservePlacementOriented(product pool.Handle, def *content.Uni
 			// air word [04 R-COLL-01 §4]; testing it here would let an
 			// aircraft parked over its own plant's exit refuse every later
 			// product.
-			if cell.OccupantA() != 0 && cell.OccupantA() != id {
+			if occ := cell.OccupantA(); occ != 0 && occ != id && !slices.Contains(overbuilt, pool.Handle(occ)) {
 				return fmt.Errorf("construction: placement cell %d,%d occupied", x, z)
 			}
 		}
@@ -134,7 +161,11 @@ func (s *Service) reservePlacementOriented(product pool.Handle, def *content.Uni
 		// one pass that selects by yard byte, and it reads the unit's live
 		// port-18 state [04 §4.7].
 		s.recordPlacementOriented(product, def, rect, yard)
-		s.stampBuilding(product, placementRecord{rect: rect, def: def, yard: yard}, open)
+		record := placementRecord{rect: rect, def: def, yard: yard, overbuilt: overbuilt}
+		if len(overbuilt) > 0 {
+			s.placements[product] = record
+		}
+		s.stampBuilding(product, record, open)
 		return nil
 	}
 	s.recordPlacement(product, def, rect)
@@ -173,6 +204,18 @@ func (s *Service) retirePlacement(product pool.Handle) {
 		if u := s.World.Unit(product); u != nil {
 			open = u.YardOpen
 		}
+	}
+	// Modern extractor overbuild: the covered extractors leave the map at
+	// completion, which is the moment the cover takes their cells for good.
+	if len(record.overbuilt) > 0 {
+		for _, h := range record.overbuilt {
+			s.ReleasePlacement(h)
+			if s.World != nil {
+				s.World.FreeImmediate(h)
+			}
+		}
+		record.overbuilt = nil
+		s.placements[product] = record
 	}
 	s.stampBuilding(product, record, open)
 }
@@ -255,6 +298,12 @@ func (s *Service) stampBuilding(product pool.Handle, record placementRecord, ope
 			if cell == nil {
 				continue
 			}
+			// A covered extractor keeps every one of its cells, mark included,
+			// until the completion pass frees it: the nanoframe grows over a
+			// working extractor instead of taking its ground words away.
+			if occ := cell.OccupantA(); occ != 0 && occ != id && slices.Contains(record.overbuilt, pool.Handle(occ)) {
+				continue
+			}
 			y := yard[int((z-record.rect.MinZ())*record.rect.Width()+(x-record.rect.MinX()))]
 			if y.Selects(open) {
 				// The building class takes the same per-cell overlap protocol
@@ -335,9 +384,45 @@ func (s *Service) RegisterBuildingPlacement(u *units.Unit) error {
 		return err
 	}
 	record := placementRecord{rect: placement.Rect(), def: u.Def, yard: geometry.Yard}
+	// Modern extractor overbuild removes the covered extractors before the
+	// stamp, so the overlap protocol never arbitrates two building identities
+	// over the same cells [04 R-COLL-01 §4].
+	s.evictOverbuiltExtractors(u, record.rect)
 	s.recordPlacementOriented(u.Handle, u.Def, record.rect, geometry.Yard)
 	s.stampBuilding(u.Handle, record, u.YardOpen)
 	return nil
+}
+
+// evictOverbuiltExtractors removes the completed metal extractors the Modern
+// overbuild exception let this building cover. It runs before the stamp and
+// frees the covered units silently: no explosion, no wreck, no death hook, and
+// the stamp that follows takes the cells. Every candidate is decided by the
+// same rule the placement gate used, so a cover the gate did not admit can
+// never evict anything here.
+func (s *Service) evictOverbuiltExtractors(u *units.Unit, rect world.FootprintRect) {
+	if s == nil || s.World == nil || s.Terrain == nil || u == nil || u.Def == nil || u.Def.ExtractsMetal <= 0 {
+		return
+	}
+	var covered []pool.Handle
+	for z := rect.MinZ(); z < rect.MaxZ(); z++ {
+		for x := rect.MinX(); x < rect.MaxX(); x++ {
+			cell := s.Terrain.PlotAt(x, z)
+			if cell == nil {
+				continue
+			}
+			h := pool.Handle(cell.OccupantA())
+			if h == 0 || h == u.Handle || slices.Contains(covered, h) {
+				continue
+			}
+			if s.OverbuildAdmits(u.Def, int(u.Owner), uint16(h)) {
+				covered = append(covered, h)
+			}
+		}
+	}
+	for _, h := range covered {
+		s.ReleasePlacement(h)
+		s.World.FreeImmediate(h)
+	}
 }
 
 // RestoreBuildingPlacement reconstructs the derived yard owner from the

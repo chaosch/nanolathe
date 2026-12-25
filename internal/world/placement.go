@@ -607,6 +607,12 @@ type PlacementQuery struct {
 	// AdmitOccupant is a command-preview exception supplied by the owning
 	// construction rules. Allocation leaves it nil and still requires clearance.
 	AdmitOccupant func(uint16) bool
+	// AdmitStructureYard is the Modern extractor-overbuild exception: a non-nil
+	// callback may waive the completed-building yard mark on a cell whose ground
+	// occupant is the named identity, which is how a larger metal extractor
+	// covers a smaller one. Nil keeps retail's unconditional rejection. A zero
+	// occupant (a mark with no identity behind it) is never admitted.
+	AdmitStructureYard func(uint16) bool
 	// Viewer is the blocker's fourth argument: the player record the human
 	// build-cursor preview passes [04 R-P0-08-B §1]. A nil value is retail's
 	// NULL player, which every other caller passes — the computer player's
@@ -880,7 +886,12 @@ func (t *Terrain) placementGates(q PlacementQuery) (PlacementResult, placementRe
 			// [04 R-P0-08-B §1]. The visibility half of the old description is
 			// the blocker's known-site gate, applied once above.
 			if occupancyApplies && yard&0x01 != 0 && cell.StructureYard() {
-				return PlacementResult{}, placementRefusal{reason: refuseStructureYard, cx: cx, cz: cz}
+				// The Modern extractor-overbuild exception waives this mark for
+				// the identity the rules admit, and only for a live one: an
+				// unowned mark cannot be attributed and keeps the retail answer.
+				if occ := cell.OccupantA(); occ == 0 || q.AdmitStructureYard == nil || !q.AdmitStructureYard(uint16(occ)) {
+					return PlacementResult{}, placementRefusal{reason: refuseStructureYard, cx: cx, cz: cz}
+				}
 			}
 			if occupancyApplies && yard&0x06 != 0 {
 				// The occupancy test reads the cell's GROUND word only:
@@ -893,7 +904,13 @@ func (t *Terrain) placementGates(q PlacementQuery) (PlacementResult, placementRe
 				// products hold the air word over the exit rectangle and every
 				// later product's placement is refused (construction's
 				// four-aircraft liveness run stalls at two).
-				if occ := cell.OccupantA(); occ != 0 && uint16(occ) != q.Self && !admit(uint16(occ)) {
+				// The extractor-overbuild exception admits the same covered
+				// identity here: a completed building's yard-selected cells
+				// carry its ground occupancy word as well as the yard mark, so
+				// waiving only the mark would still refuse the cover at this
+				// gate.
+				if occ := cell.OccupantA(); occ != 0 && uint16(occ) != q.Self && !admit(uint16(occ)) &&
+					(q.AdmitStructureYard == nil || !q.AdmitStructureYard(uint16(occ))) {
 					return PlacementResult{}, placementRefusal{reason: refuseOccupant, cx: cx, cz: cz}
 				}
 				// The same test on the other half of the split ground word.
@@ -903,8 +920,17 @@ func (t *Terrain) placementGates(q PlacementQuery) (PlacementResult, placementRe
 				// identity, so a unit standing on the rectangle rejects it —
 				// the builder that issued the order included
 				// [04 R-COLL-01 §2][04 R-COLL-01 §6].
+				// The mover grid holds the same identity the ground word does:
+				// a building stamp writes its cells into the movement ground
+				// plane as well as into the plot word [04 R-COLL-01 §4], so a
+				// completed building's yard cells read back here as a "mover".
+				// The extractor-overbuild exception therefore has to waive this
+				// gate with the same hook the two gates above use — otherwise
+				// the cover is admitted by the occupancy word and refused one
+				// line later by its own mirror in the mover grid.
 				if t.Movers() != nil {
-					if occ := t.Movers().CellOccupant(cx, cz); occ != 0 && occ != q.Self && !admit(occ) {
+					if occ := t.Movers().CellOccupant(cx, cz); occ != 0 && occ != q.Self && !admit(occ) &&
+						(q.AdmitStructureYard == nil || !q.AdmitStructureYard(occ)) {
 						return PlacementResult{}, placementRefusal{reason: refuseMover, cx: cx, cz: cz}
 					}
 				}

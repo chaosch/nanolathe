@@ -34,6 +34,32 @@ type ModernRules struct{ CommunityRules }
 // the Modern yielding policy (DESIGN_COMMUNITY_PATCH §11).
 func (*ModernRules) BlockedSiteLimit(*Service) uint32 { return 10 }
 
+// OverbuildExtractors admits the Modern extractor-overbuild exception: the
+// covering definition and the covered unit must both extract metal, belong to
+// the same player, and the covering footprint must be at least as large on
+// both axes. An equal-size cover is admitted as a replacement — the same
+// extractor rebuilt on its own deposit — while a cover narrower on either axis
+// keeps the retail yard-mark rejection. Waiving the mark is all this decides;
+// the covered unit is removed when the cover is stamped.
+func (*ModernRules) OverbuildExtractors(q ExtractorOverbuild) bool {
+	if q.CoveringDef == nil || q.Covered == nil {
+		return false
+	}
+	covered := q.Covered
+	if !covered.Alive || covered.Dying || covered.Def == nil || covered.Def.BMCode != 0 {
+		return false
+	}
+	if q.CoveringDef.ExtractsMetal <= 0 || covered.Def.ExtractsMetal <= 0 {
+		return false
+	}
+	if int(covered.Owner) != q.CoveringOwner {
+		return false
+	}
+	coverX, coverZ := q.CoveringDef.FootprintX, q.CoveringDef.FootprintZ
+	oldX, oldZ := covered.Def.FootprintX, covered.Def.FootprintZ
+	return coverX >= oldX && coverZ >= oldZ
+}
+
 // YieldObstruction asks idle same-owner movers standing in the clearance
 // rectangle to walk to a locally proven free footprint. Selection, the
 // bounded cardinal search and the destination legality rules live in the two

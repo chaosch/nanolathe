@@ -174,22 +174,49 @@ func (s *Session) previewPlacement(cx, cz int32, def *content.UnitDef, footX, fo
 		}
 	}
 	var admit func(uint16) bool
+	var admitYard func(uint16) bool
+	if s.Build != nil && def.ExtractsMetal > 0 {
+		// The build cursor answers the same Modern extractor-overbuild
+		// exception the site commit will apply, so a legal cover is not drawn
+		// red. The owner is the one the commit will use: the builder the
+		// command page names when it names one, otherwise the seat this session
+		// issues commands for. Binding the owner to the builder identity alone
+		// made a cursor without one read as a foreign player's cover, which
+		// refused the ghost while the site itself was legal — the click never
+		// reached construction, so the overbuild could not be ordered at all.
+		owner := int(s.commandIssuer())
+		if builder := s.humanUnit(self); builder != nil {
+			owner = int(builder.Owner)
+		}
+		admitYard = func(occupant uint16) bool { return s.Build.OverbuildAdmits(def, owner, occupant) }
+	}
 	if viewer != nil && s.Build != nil && s.Units != nil {
-		builder := s.humanUnit(self)
-		if builder != nil {
-			admit = func(occupant uint16) bool {
-				return s.Build.AdmitSiteOccupant(builder, s.Units.Unit(pool.Handle(occupant)))
+		// The site commit resolves the occupant exception against the issuing
+		// seat, so the cursor must do the same: a command page with no builder
+		// handle used to leave the exception unbound, and every cursor over a
+		// same-player mover then read as illegal while the commit would have
+		// been admitted — the click never reached construction.
+		owner := int(s.commandIssuer())
+		var builder *units.Unit
+		if u := s.humanUnit(self); u != nil {
+			builder = u
+			owner = int(u.Owner)
+		}
+		admit = func(occupant uint16) bool {
+			held := s.Units.Unit(pool.Handle(occupant))
+			if builder != nil {
+				return s.Build.AdmitSiteOccupant(builder, held)
 			}
+			return s.Build.AdmitSiteOccupantForOwner(owner, held)
 		}
 	}
-	result, err := s.World.CheckPlacement(world.PlacementQuery{Rect: rect, Yard: yard, Rules: rules, Self: uint16(self), Mobile: def.BMCode != 0, Viewer: viewer, AdmitOccupant: admit})
+	result, err := s.World.CheckPlacement(world.PlacementQuery{Rect: rect, Yard: yard, Rules: rules, Self: uint16(self), Mobile: def.BMCode != 0, Viewer: viewer, AdmitOccupant: admit, AdmitStructureYard: admitYard})
 	if err != nil {
 		result = world.PlacementResult{Rect: rect, SiteHeight: s.World.SiteHeight(cx, cz, yard, int(footX), int(footZ), def.Waterline)}
 	}
 	return result, err
 }
 
-// publishSnapshot publishes one immutable frame after every completed sub-tick [PLAN_03 C15].
 func (s *Session) publishSnapshot(tick uint32) { s.publishFrame(tick, false) }
 
 // publishPausedSnapshot replaces the committed view of the tick that already

@@ -472,6 +472,12 @@ func (s *Service) mobilePlacementVisit(builder *units.Unit, node *orders.Node, t
 		// first blocked visit with the counter above 10 notifies "Target
 		// area was blocked" and abandons the order (code 8, remove).
 		// Do not request another clearance move on the terminal give-up visit.
+		// The blocked-site twin of the factory's admission diagnostic. Retail
+		// fixes one caption for every refusing gate, so without this record the
+		// only way to tell a yard mark from an occupant, a feature, a slope or a
+		// depth is to re-run the query by hand; the capture's
+		// construction-admissions.json names the gate and its cell instead.
+		s.recordAdmission(tick, builder, def.UnitName, rect, AdmissionBlockedTransiently, err)
 		limit := s.rules().BlockedSiteLimit(s)
 		if node.Param3 <= limit {
 			s.yieldConstructionSite(builder, rect, tick)
@@ -484,7 +490,7 @@ func (s *Service) mobilePlacementVisit(builder *units.Unit, node *orders.Node, t
 		// slot's static speech and replay the cue every retry.
 		if text != "" {
 			s.notifyStatus(text)
-			s.raiseStatus(builder, statusCant, text)
+			s.raiseStatus(builder, statusCant, siteBlockedCaption(text, err))
 		}
 		return code
 	}
@@ -856,3 +862,20 @@ func (s *Service) handleState4(factory *units.Unit, node *orders.Node, tick uint
 //     that walk's construction-side arm.
 //
 // Both are Established.
+
+// siteBlockedCaption appends the placement validator's own wording to the
+// retail blocked-site caption. The caption is verbatim retail and identical
+// for every refusing gate, so a site refused by a yard mark, an alien
+// occupant, a feature, a slope or a depth reads the same; the suffix is what
+// makes the refusing gate visible at the status line the moment the order is
+// retried. The caption itself, the notification path and every queue
+// transition stay retail's.
+func siteBlockedCaption(text string, err error) string {
+	if err == nil {
+		return text
+	}
+	if reason := err.Error(); reason != "" {
+		return text + ": " + reason
+	}
+	return text
+}

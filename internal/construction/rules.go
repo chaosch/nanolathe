@@ -2,6 +2,7 @@ package construction
 
 import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
+	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
 )
@@ -31,6 +32,11 @@ type Rules interface {
 	// AdmitSiteOccupants owns CP-CON-1's command/preview placement exception.
 	// The allocator still requires the site to be physically clear.
 	AdmitSiteOccupants(SiteOccupantRequest) bool
+	// OverbuildExtractors owns the Modern metal-extractor overbuild exception:
+	// a completed extractor may be covered by a larger extractor of the same
+	// player, and the covered unit is removed when the cover is stamped. Retail
+	// and Community keep the unconditional yard-mark rejection.
+	OverbuildExtractors(ExtractorOverbuild) bool
 	// BlockedSiteLimit is the largest counter value which still takes another
 	// 30-tick wait at a blocked mobile construction site.
 	BlockedSiteLimit(*Service) uint32
@@ -77,7 +83,24 @@ type CommunityRules struct{ StrictRules }
 type SiteOccupantRequest struct {
 	Builder  *units.Unit
 	Occupant *units.Unit
+	// Owner is the issuing player when the command page names no builder. The
+	// build cursor reaches the placement boundary with a null builder handle
+	// whenever no unit owns the page, and the same-owner test still needs an
+	// owner to compare against; Builder, when present, takes precedence.
+	// OwnerSet distinguishes "player 0" from "no owner supplied".
+	Owner    int
+	OwnerSet bool
 	Enabled  bool
+}
+
+// ExtractorOverbuild is one cover-or-reject decision for the Modern
+// metal-extractor overbuild exception. The covering side is described by its
+// compiled definition and owner because the building does not exist yet at the
+// placement boundary; the covered side is the completed unit holding the cells.
+type ExtractorOverbuild struct {
+	CoveringDef   *content.UnitDef
+	CoveringOwner int
+	Covered       *units.Unit
 }
 
 // YieldObstruction does nothing under Strict 3.1: retail issues no clearance
@@ -93,6 +116,10 @@ func (StrictRules) FinalizeResurrection(*Service, ResurrectionFinalization) bool
 // AdmitSiteOccupants keeps retail's occupied-site rejection.
 func (StrictRules) AdmitSiteOccupants(SiteOccupantRequest) bool { return false }
 
+// OverbuildExtractors keeps retail: a completed building's yard mark always
+// rejects a covering footprint, extractor or not.
+func (StrictRules) OverbuildExtractors(ExtractorOverbuild) bool { return false }
+
 // BlockedSiteLimit keeps retail's waits while counter <= 10.
 func (StrictRules) BlockedSiteLimit(*Service) uint32 { return 10 }
 
@@ -104,8 +131,24 @@ func (StrictRules) KickoutEnabled(*Service) bool { return false }
 // restriction is Nanolathe's settled Q2 policy; the source itself admits own
 // buildings too [DESIGN_COMMUNITY_PATCH §4.3, §11].
 func (CommunityRules) AdmitSiteOccupants(q SiteOccupantRequest) bool {
-	return q.Enabled && q.Builder != nil && q.Occupant != nil && q.Occupant.Alive && !q.Occupant.Dying &&
-		q.Occupant.Def != nil && q.Occupant.Def.BMCode != 0 && q.Builder.Owner == q.Occupant.Owner
+	return q.Enabled && siteOccupantAdmitted(q)
+}
+
+// siteOccupantAdmitted is the body of the CP-CON-1 placement half, separated
+// from the feature gate: the Community rule set applies it only while the
+// patch switch is on, and the Modern rule set owns it unconditionally.
+func siteOccupantAdmitted(q SiteOccupantRequest) bool {
+	owner := 0
+	switch {
+	case q.Builder != nil:
+		owner = int(q.Builder.Owner)
+	case q.OwnerSet:
+		owner = q.Owner
+	default:
+		return false
+	}
+	return q.Occupant != nil && q.Occupant.Alive && !q.Occupant.Dying &&
+		q.Occupant.Def != nil && q.Occupant.Def.BMCode != 0 && int(q.Occupant.Owner) == owner
 }
 
 // BlockedSiteLimit applies the patch's replacement operand only when the
@@ -140,6 +183,45 @@ func (s *Service) AdmitSiteOccupant(builder, occupant *units.Unit) bool {
 	return s.rules().AdmitSiteOccupants(SiteOccupantRequest{
 		Builder: builder, Occupant: occupant,
 		Enabled: s != nil && s.Community.ConstructionKickout,
+	})
+}
+
+// AdmitSiteOccupantForOwner is AdmitSiteOccupant for a caller that knows the
+// issuing player but not a builder unit — the build cursor, whose command page
+// carries no builder handle whenever no unit owns the page. Binding the
+// exception to the builder identity alone refused every cursor over a cell a
+// same-player mover happened to stand on, so a legal site never turned green
+// and the click was swallowed with it.
+func (s *Service) AdmitSiteOccupantForOwner(owner int, occupant *units.Unit) bool {
+	return s.rules().AdmitSiteOccupants(SiteOccupantRequest{
+		Owner: owner, OwnerSet: true, Occupant: occupant,
+		Enabled: s != nil && s.Community.ConstructionKickout,
+	})
+}
+
+// OverbuildAdmits is the placement-boundary projection of the Modern
+// extractor-overbuild exception. coveringDef and coveringOwner describe the
+// building about to be stamped; occupant is the ground-word identity holding
+// the cell (the raw uint16 the yard-mark gate reads). It waives the yard mark
+// only; terrain, feature and allocation checks still run.
+//
+// The definition predicate is the engine's own: ExtractsMetal > 0 is what the
+// creation sampler and the economy settlement test ([05 R-PROD-01 §1, §6]).
+// There is no separate "metal-snapping building" class to consult — the loose
+// alternatives in the tree (MakesMetal, the METAL/EXTRACTOR category, the
+// unread community mexSnap switch) either include metal makers or are display
+// classification. A per-cell terrain test is not usable either: the plot's
+// metal byte is written only by SeedFeatureMetalDeposits for indestructible
+// metal features, and everywhere else it holds ApplySchema's uniform value, so
+// "this footprint sits on metal" would be false on every ordinary map.
+func (s *Service) OverbuildAdmits(coveringDef *content.UnitDef, coveringOwner int, occupant uint16) bool {
+	if s == nil || s.World == nil || coveringDef == nil || occupant == 0 {
+		return false
+	}
+	return s.rules().OverbuildExtractors(ExtractorOverbuild{
+		CoveringDef:   coveringDef,
+		CoveringOwner: coveringOwner,
+		Covered:       s.World.Unit(pool.Handle(occupant)),
 	})
 }
 

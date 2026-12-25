@@ -6,6 +6,7 @@ package construction
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/nanolathe-gg/nanolathe/internal/combat"
 	"github.com/nanolathe-gg/nanolathe/internal/community"
@@ -349,6 +350,11 @@ type placementRecord struct {
 	rect world.FootprintRect
 	def  *content.UnitDef
 	yard []world.YardCell // creation-derived orientation; nil for mobile units
+	// overbuilt holds the completed extractors a Modern overbuild is covering.
+	// Their cells keep the old identity through the whole build, so the
+	// nanoframe never stamps over a working extractor; the completion pass
+	// releases and frees them, then restamps the full footprint.
+	overbuilt []pool.Handle
 }
 
 // queueForUnit is the construction-owned queue admission point. Factory
@@ -796,6 +802,19 @@ func (s *Service) recordAdmission(tick uint32, builder *units.Unit, product stri
 	reason := ""
 	if err != nil {
 		reason = err.Error()
+	}
+	// A development-only echo of the refusal: the diagnostic ring is only
+	// readable through a capture, and a refusal that never reaches the status
+	// line (a silent retry, or a caller with no status slot) would otherwise
+	// leave no trace outside the game. Off unless the variable is set.
+	if err != nil && os.Getenv("NANOLATHE_DEBUG_PLACEMENT") != "" {
+		var handle pool.Handle
+		if builder != nil {
+			handle = builder.Handle
+		}
+		fmt.Fprintf(os.Stderr, "placement refused: builder=%d product=%s rectangle=[%d,%d)-[%d,%d) reason=%v\n",
+			handle, content.CanonicalKey(product), footprint.MinX(), footprint.MinZ(),
+			footprint.MaxX(), footprint.MaxZ(), err)
 	}
 	s.appendAdmission(AdmissionDiagnostic{
 		Tick: tick, Builder: builder.Handle, BuilderIdentity: s.debugBuilderIdentity(builder),
