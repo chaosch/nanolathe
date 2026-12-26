@@ -5171,7 +5171,7 @@ NOWEAPON links are omitted. Equal radii retain their separate weapon-slot labels
 Placement draws no build-distance or interception-coverage rings, and its sensor
 rings sit behind their own switch (below) rather than following the weapon one.
 
-The Effects page's **Placement weapon rings** switch stores
+The **Placement weapon rings** switch on the Gameplay page stores
 `presentation.placementWeaponRanges` (default on), through ordinary host settings,
 mod recommendations and presets. A mod config's `content.presentation.show_ranges`
 (default false) seeds the shell or direct battle when no explicit Modern

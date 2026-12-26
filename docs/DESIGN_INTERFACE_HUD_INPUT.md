@@ -5461,9 +5461,11 @@ the adaptive sidebar require Enhanced. The Sidebar card's placement does not
 change its saved preferences or the Graphics & effects preset scope.
 Resolution offers monitor-derived presets
 and editable dimensions through the host transaction in DESIGN_PRESENTATION_CLIENT
-§2.1. Effects holds Enhanced's own looks, the player
-switches of DESIGN_GPU_RENDERER §30, plus Commander arrival (§36) and Placement
-weapon rings (§20), both default on and independent of gameplay mode. Their
+§2.1. Effects holds Enhanced's own looks and the player
+switches of DESIGN_GPU_RENDERER §30, plus Commander arrival (§36). Gameplay
+holds the transport card, the fog's memory of seen structures and the two
+placement guides — weapon rings (§20) and sensor rings — all default on and
+independent of gameplay mode. Their
 previews use the existing opening recorder and prospective-building ghost/range
 pass on a quiet Greenhaven skirmish; their compare renders each treatment on and
 off without touching authoritative state. The placement example moves the

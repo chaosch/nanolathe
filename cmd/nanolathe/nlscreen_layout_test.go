@@ -215,7 +215,9 @@ func TestNLScreenCompactCardTextStaysInColumn(t *testing.T) {
 			s.src = nlSource{mod: "TA: Escalation", base: s.draft, rec: s.draft}
 			s.src.base.pres.PlacementWeaponRanges = 1 - s.draft.pres.PlacementWeaponRanges
 			for _, page := range s.pages() {
-				if page.key == "effects" || page.key == "mutators" {
+				// The placement rings card lives on Gameplay now; the
+				// restrictions tally it is measured against stays on Mutators.
+				if page.key == "gameplay" || page.key == "mutators" {
 					s.drawCarousel(screen, page, 0, 1)
 				}
 			}

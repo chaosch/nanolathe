@@ -664,43 +664,6 @@ func (s *nlScreen) graphicsCards() []nlCard {
 			scene: func(*nlDraft, int) string { return "armor" },
 			demo:  "fullscreen",
 		},
-		{
-			key: "fogmemory", label: "Fog memory", pics: []string{"armrad", "armarad"}, kind: nlStepper,
-			steps: []string{"OFF", "1 min", "10 min", "1 hour", "Forever"},
-			get: func(d *nlDraft) int {
-				if d.fogMemory == 0 {
-					return 0
-				}
-				return d.fogMemoryWindow + 1
-			},
-			set: func(d *nlDraft, v int) {
-				if v == 0 {
-					d.fogMemory = 0
-					return
-				}
-				d.fogMemory, d.fogMemoryWindow = 1, v-1
-			},
-			desc: func(d *nlDraft, v int) string {
-				switch v {
-				case 0:
-					return "Enemy structures vanish from explored fog as soon as your sight leaves them."
-				case 2:
-					return "Ghosts you have seen fade ten minutes after your sight leaves."
-				case 3:
-					return "Ghosts you have seen fade an hour after your sight leaves."
-				case 4:
-					return "Ghosts stay until the battle ends. Still presentation only."
-				}
-				return "Ghosts you have seen fade a minute after your sight leaves."
-			},
-			scene: func(*nlDraft, int) string { return "fogMemory" },
-			render: func(_ *nlDraft, v int, r *nlRender) {
-				r.fogMemory = -1
-				if v != 0 {
-					r.fogMemory = 1
-				}
-			},
-		},
 	}
 }
 
@@ -775,26 +738,6 @@ func (s *nlScreen) effectCards() []nlCard {
 			},
 			scene:   func(*nlDraft, int) string { return "arrival" },
 			render:  func(_ *nlDraft, v int, r *nlRender) { r.arrival = v != 0 },
-			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
-		},
-		{key: "placementWeaponRanges", label: "Placement weapon rings", pics: []string{"armllt", "corllt"}, kind: nlSwitch, steps: []string{"Off", "On"},
-			get: func(d *nlDraft) int { return onOff(d.pres.PlacementWeaponRanges != 0) },
-			set: func(d *nlDraft, v int) { d.pres.PlacementWeaponRanges = v },
-			desc: func(*nlDraft, int) string {
-				return "Weapon range rings around a building site while you place it. Off hides the automatic guide; Shift with +showranges still shows it."
-			},
-			scene:   func(*nlDraft, int) string { return "placement" },
-			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRanges = v != 0 },
-			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
-		},
-		{key: "placementRadarRanges", label: "Placement sensor rings", pics: []string{"armrad", "corrad"}, kind: nlSwitch, steps: []string{"Off", "On"},
-			get: func(d *nlDraft) int { return onOff(d.pres.PlacementRadarRanges != 0) },
-			set: func(d *nlDraft, v int) { d.pres.PlacementRadarRanges = v },
-			desc: func(*nlDraft, int) string {
-				return "Radar, radar-jam, sonar and sonar-jam rings around a building site, so a radar tower's coverage shows before you commit it. Separate from the weapon rings."
-			},
-			scene:   func(*nlDraft, int) string { return "placementRadar" },
-			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRadar = v != 0 },
 			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
 		},
 		s.groupCard("water", "Water", []string{"armsub", "corsub", "armship"}, "naval",
@@ -1052,32 +995,92 @@ func (s *nlScreen) gameplayCards() []nlCard {
 	// compare would put the same crossing beside itself, so it has no compare
 	// side and the compare button never appears for it.
 	transport := s.groupCard("transport", "Transport", nil, "transport",
-			"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Retail plays the hull's own pickup and drop animations, one piece at a time and one hand-off per arm swing. Fast load/unload gathers everything inside the boarding radius in one go and sets the whole hold down in one batch, playing the arm animation once per batch; neither branch skips the placement check, so a piece with no free cell stays aboard and the route says why.",
-			nlPart{
-				key: "transportroutes", label: "Transport routes", sub: "L and U draw a load box and a drop box",
-				steps: []string{"Off", "On"},
-				get:   func(d *nlDraft) int { return onOff(d.transport.Routes()) },
-				set:   func(d *nlDraft, v int) { d.transport.NoRoutes = v == 0 },
-				copy:  func(to, from *nlDraft) { to.transport.NoRoutes = from.transport.NoRoutes },
+		"Transport routes draw a load box and a drop box with L and U, and the carriers you order onto them run between the two. Retail plays the hull's own pickup and drop animations, one piece at a time and one hand-off per arm swing. Fast load/unload gathers everything inside the boarding radius in one go and sets the whole hold down in one batch, playing the arm animation once per batch; neither branch skips the placement check, so a piece with no free cell stays aboard and the route says why.",
+		nlPart{
+			key: "transportroutes", label: "Transport routes", sub: "L and U draw a load box and a drop box",
+			steps: []string{"Off", "On"},
+			get:   func(d *nlDraft) int { return onOff(d.transport.Routes()) },
+			set:   func(d *nlDraft, v int) { d.transport.NoRoutes = v == 0 },
+			copy:  func(to, from *nlDraft) { to.transport.NoRoutes = from.transport.NoRoutes },
+		},
+		nlPart{
+			key: "transportfast", label: "Fast load/unload", sub: "Retail plays the hull's own arms",
+			steps: []string{"Retail", "Fast"},
+			get:   func(d *nlDraft) int { return onOff(d.transport.Direct()) },
+			set: func(d *nlDraft, v int) {
+				d.transport.Mode = settings.TransportDirect
+				if v == 0 {
+					d.transport.Mode = settings.TransportRetail
+				}
 			},
-			nlPart{
-				key: "transportfast", label: "Fast load/unload", sub: "Retail plays the hull's own arms",
-				steps: []string{"Retail", "Fast"},
-				get:   func(d *nlDraft) int { return onOff(d.transport.Direct()) },
-				set: func(d *nlDraft, v int) {
-					d.transport.Mode = settings.TransportDirect
-					if v == 0 {
-						d.transport.Mode = settings.TransportRetail
-					}
-				},
-				copy: func(to, from *nlDraft) { to.transport.Mode = from.transport.Mode },
-			},
-		)
+			copy: func(to, from *nlDraft) { to.transport.Mode = from.transport.Mode },
+		},
+	)
 	transport.compare = nil
 	return []nlCard{
 		// No stills: the panel runs a live route, and a thumbnail of one
 		// guessed hull would be a second, quieter guess at the same thing.
 		transport,
+		// The three that are about what the battlefield shows while you play,
+		// rather than about how it is drawn: the fog's memory of what you have
+		// seen, and the range guide a building site carries while you place it.
+		{
+			key: "fogmemory", label: "Fog memory", pics: []string{"armrad", "armarad"}, kind: nlStepper,
+			steps: []string{"OFF", "1 min", "10 min", "1 hour", "Forever"},
+			get: func(d *nlDraft) int {
+				if d.fogMemory == 0 {
+					return 0
+				}
+				return d.fogMemoryWindow + 1
+			},
+			set: func(d *nlDraft, v int) {
+				if v == 0 {
+					d.fogMemory = 0
+					return
+				}
+				d.fogMemory, d.fogMemoryWindow = 1, v-1
+			},
+			desc: func(d *nlDraft, v int) string {
+				switch v {
+				case 0:
+					return "Enemy structures vanish from explored fog as soon as your sight leaves them."
+				case 2:
+					return "Ghosts you have seen fade ten minutes after your sight leaves."
+				case 3:
+					return "Ghosts you have seen fade an hour after your sight leaves."
+				case 4:
+					return "Ghosts stay until the battle ends. Still presentation only."
+				}
+				return "Ghosts you have seen fade a minute after your sight leaves."
+			},
+			scene: func(*nlDraft, int) string { return "fogMemory" },
+			render: func(_ *nlDraft, v int, r *nlRender) {
+				r.fogMemory = -1
+				if v != 0 {
+					r.fogMemory = 1
+				}
+			},
+		},
+		{key: "placementWeaponRanges", label: "Placement weapon rings", pics: []string{"armllt", "corllt"}, kind: nlSwitch, steps: []string{"Off", "On"},
+			get: func(d *nlDraft) int { return onOff(d.pres.PlacementWeaponRanges != 0) },
+			set: func(d *nlDraft, v int) { d.pres.PlacementWeaponRanges = v },
+			desc: func(*nlDraft, int) string {
+				return "Weapon range rings around a building site while you place it. Off hides the automatic guide; Shift with +showranges still shows it."
+			},
+			scene:   func(*nlDraft, int) string { return "placement" },
+			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRanges = v != 0 },
+			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
+		},
+		{key: "placementRadarRanges", label: "Placement sensor rings", pics: []string{"armrad", "corrad"}, kind: nlSwitch, steps: []string{"Off", "On"},
+			get: func(d *nlDraft) int { return onOff(d.pres.PlacementRadarRanges != 0) },
+			set: func(d *nlDraft, v int) { d.pres.PlacementRadarRanges = v },
+			desc: func(*nlDraft, int) string {
+				return "Radar, radar-jam, sonar and sonar-jam rings around a building site, so a radar tower's coverage shows before you commit it. Separate from the weapon rings."
+			},
+			scene:   func(*nlDraft, int) string { return "placementRadar" },
+			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRadar = v != 0 },
+			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
+		},
 	}
 }
 
