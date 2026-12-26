@@ -208,12 +208,7 @@ func (s *Service) retirePlacement(product pool.Handle) {
 	// Modern extractor overbuild: the covered extractors leave the map at
 	// completion, which is the moment the cover takes their cells for good.
 	if len(record.overbuilt) > 0 {
-		for _, h := range record.overbuilt {
-			s.ReleasePlacement(h)
-			if s.World != nil {
-				s.World.FreeImmediate(h)
-			}
-		}
+		s.releaseOverbuiltExtractors(record.overbuilt)
 		record.overbuilt = nil
 		s.placements[product] = record
 	}
@@ -384,24 +379,36 @@ func (s *Service) RegisterBuildingPlacement(u *units.Unit) error {
 		return err
 	}
 	record := placementRecord{rect: placement.Rect(), def: u.Def, yard: geometry.Yard}
-	// Modern extractor overbuild removes the covered extractors before the
-	// stamp, so the overlap protocol never arbitrates two building identities
-	// over the same cells [04 R-COLL-01 §4].
-	s.evictOverbuiltExtractors(u, record.rect)
+	// Modern extractor overbuild: this is the nanoframe's creation stamp, so a
+	// covered extractor keeps its cells and keeps producing for the whole build
+	// and only completion frees it. The record carries the covered identities
+	// and stampBuilding leaves their cells alone; deleting them here would take
+	// the smaller extractor off the map the moment the frame lands. A unit that
+	// is already finished (scenario, save, cheat creation) has no build period,
+	// so it takes the cells at once, which is the retail answer for a cover
+	// that never had a nanoframe.
+	record.overbuilt = s.coveredExtractors(u, record.rect)
+	if len(record.overbuilt) > 0 && u.Remaining == 0 {
+		s.releaseOverbuiltExtractors(record.overbuilt)
+		record.overbuilt = nil
+	}
 	s.recordPlacementOriented(u.Handle, u.Def, record.rect, geometry.Yard)
+	if len(record.overbuilt) > 0 {
+		s.placements[u.Handle] = record
+	}
 	s.stampBuilding(u.Handle, record, u.YardOpen)
 	return nil
 }
 
-// evictOverbuiltExtractors removes the completed metal extractors the Modern
-// overbuild exception let this building cover. It runs before the stamp and
-// frees the covered units silently: no explosion, no wreck, no death hook, and
-// the stamp that follows takes the cells. Every candidate is decided by the
-// same rule the placement gate used, so a cover the gate did not admit can
-// never evict anything here.
-func (s *Service) evictOverbuiltExtractors(u *units.Unit, rect world.FootprintRect) {
+// coveredExtractors lists the completed metal extractors the Modern overbuild
+// exception lets this building cover. Every candidate is decided by the same
+// rule the placement gate used, so a cover the gate did not admit can never
+// name anything here. The caller owns the disposal decision: a cover that has
+// a build period keeps them alive until completion, and one that is already
+// complete takes their cells at once.
+func (s *Service) coveredExtractors(u *units.Unit, rect world.FootprintRect) []pool.Handle {
 	if s == nil || s.World == nil || s.Terrain == nil || u == nil || u.Def == nil || u.Def.ExtractsMetal <= 0 {
-		return
+		return nil
 	}
 	var covered []pool.Handle
 	for z := rect.MinZ(); z < rect.MaxZ(); z++ {
@@ -419,9 +426,20 @@ func (s *Service) evictOverbuiltExtractors(u *units.Unit, rect world.FootprintRe
 			}
 		}
 	}
+	return covered
+}
+
+// releaseOverbuiltExtractors frees covered extractors silently: no explosion,
+// no wreck, no death hook, and the stamp that follows takes the cells.
+func (s *Service) releaseOverbuiltExtractors(covered []pool.Handle) {
+	if s == nil || len(covered) == 0 {
+		return
+	}
 	for _, h := range covered {
 		s.ReleasePlacement(h)
-		s.World.FreeImmediate(h)
+		if s.World != nil {
+			s.World.FreeImmediate(h)
+		}
 	}
 }
 

@@ -148,12 +148,12 @@ func TestCheckpointModernBindingsVectorsAndPurity(t *testing.T) {
 		if err := f.register(); err != nil {
 			t.Fatal(err)
 		}
-		// Independent 459-byte empty manager layout: Controller at 151,
-		// Ext at 196, table-1 Factory ref at 197, Planner at 263.
-		want := make([]byte, 459)
-		want[151], want[197], want[263] = 1, 1, 3
+		// Independent 460-byte empty manager layout: Controller at 152,
+		// Ext at 197, table-1 Factory ref at 198, Planner at 264.
+		want := make([]byte, 460)
+		want[152], want[198], want[264] = 1, 1, 3
 		if present {
-			want[196] = 1
+			want[197] = 1
 		}
 		if got := aiCheckpointBytes(t, f.m, f.c); !bytes.Equal(got, want) {
 			t.Fatalf("present %v manager vector\ngot  %x\nwant %x", present, got, want)

@@ -46,6 +46,9 @@ var shippedConfigs = []shippedConfig{
 			f.AIDifficultyIncome, f.AIStockpileProducts, f.TargetLockRelease, f.AIApplianceEnergy, f.AIBuilderStopThreshold = true, true, true, true, true
 			f.WorkingWeaponsAutonomous, f.AttackSingleSlotTake, f.MapFeatureOwnerEleven, f.ResurrectionTextFix = true, true, true, true
 		},
+		// The engine table gained the metal extractor overbuild switch after
+		// the migration, and the config inherits the base table's default.
+		added:     func(f *community.Features) { f.MexOverbuild = true },
 		unitLimit: 1500, searchEntries: 66650,
 		wantDigest: "66b6f1efeb8b8c5c7f9416c45fddf1d45ee7978d7d168f80850eef11c724189a",
 		detect:     []string{"downloadP", "gamedatP", "guiP", "unitpicsP", "weaponP"},
@@ -64,6 +67,7 @@ var shippedConfigs = []shippedConfig{
 		added: func(f *community.Features) {
 			f.AIDifficultyReversed = true
 			f.AntinukeCircularCoverage = false
+			f.MexOverbuild = true
 		},
 		unitLimit: 1000, searchEntries: 66650,
 		wantDigest: "d398864376254306cf03d54645a25f08b5803c9bd0727da8b3c999d9690c3ff9",
@@ -76,6 +80,7 @@ var shippedConfigs = []shippedConfig{
 			f.HealTimeBitmask = true
 			f.AIBuilderPlacementLimit = 127
 		},
+		added:     func(f *community.Features) { f.MexOverbuild = true },
 		unitLimit: 1500, searchEntries: 66650,
 		wantDigest: "cba3a909d8c0356cc795cced3f562164648b43a0e31d059c4d5c856592a661e0",
 		detect:     []string{"ZBuildMenu", "ZGameDat", "ZGui", "ZI", "ZUnitPic", "ZUnits", "ZWeapon"},
@@ -84,6 +89,7 @@ var shippedConfigs = []shippedConfig{
 	{
 		dir: "mayhem-11.3.0", id: "mayhem", table: "mayhem",
 		legacy:    func(*community.Features) {},
+		added:     func(f *community.Features) { f.MexOverbuild = true },
 		unitLimit: 1500, searchEntries: 66650,
 		wantDigest: "43e268190cff408e56fa700146d155d2a04272e1604d340d0e430ad9583a5dc3",
 		detect:     []string{"downloadsM", "guiM", "unitpicM", "weaponM"},

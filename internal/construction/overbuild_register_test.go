@@ -50,6 +50,9 @@ func TestModernOverbuildEvictsCoveredExtractor(t *testing.T) {
 	terrain := completedOccupancyTerrain(16, 16)
 	svc := NewService(terrain, cat, w, nil)
 	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
 
 	at := numeric.FixedFromInt(96)
 	smallH, err := w.Create(small, 1, at, 0, at)
@@ -131,6 +134,9 @@ func TestModernOverbuildPlacementGate(t *testing.T) {
 	terrain := completedOccupancyTerrain(16, 16)
 	svc := NewService(terrain, cat, w, nil)
 	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
 
 	at := numeric.FixedFromInt(96)
 	smallH, err := w.Create(small, 1, at, 0, at)
@@ -183,6 +189,9 @@ func TestModernOverbuildKeepsCoveredExtractorUntilCompletion(t *testing.T) {
 	terrain := completedOccupancyTerrain(16, 16)
 	svc := NewService(terrain, cat, w, nil)
 	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
 
 	at := numeric.FixedFromInt(96)
 	smallH, err := w.Create(small, 1, at, 0, at)
@@ -264,6 +273,9 @@ func TestModernOverbuildThroughFactoryAllocation(t *testing.T) {
 	terrain := completedOccupancyTerrain(20, 20)
 	svc := NewService(terrain, cat, w, nil)
 	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
 
 	at := numeric.FixedFromInt(96)
 	smallH, err := w.Create(small, 1, at, 0, at)
@@ -332,6 +344,9 @@ func TestModernOverbuildEqualFootprintReplacesInPlace(t *testing.T) {
 	terrain := completedOccupancyTerrain(20, 20)
 	svc := NewService(terrain, cat, w, nil)
 	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
 
 	at := numeric.FixedFromInt(96)
 	oldH, err := w.Create(old, 1, at, 0, at)
@@ -405,6 +420,9 @@ func TestModernOverbuildThroughMobileBuilderSite(t *testing.T) {
 	terrain := completedOccupancyTerrain(20, 20)
 	svc := NewService(terrain, cat, w, &economy.Service{})
 	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
 
 	at := numeric.FixedFromInt(96)
 	smallH, err := w.Create(small, 1, at, 0, at)
@@ -448,5 +466,84 @@ func TestModernOverbuildThroughMobileBuilderSite(t *testing.T) {
 	}
 	if w.Unit(smallH) == nil {
 		t.Fatal("covered extractor left the map when the frame was placed")
+	}
+}
+
+// TestModernOverbuildNanoframeRegistrationKeepsCoveredExtractor locks the
+// creation stamp of a nanoframe: every unit creation runs the session's COB
+// binder, which registers the building placement before the construction
+// service ever reserves it. The covered extractor therefore has to survive
+// that registration — it used to be freed there, so the smaller extractor
+// disappeared the moment the frame landed, long before completion.
+func TestModernOverbuildNanoframeRegistrationKeepsCoveredExtractor(t *testing.T) {
+	small := overbuildMexDef("testmex", 3, 0.001)
+	large := overbuildMexDef("testmoho", 5, 0.003)
+	cat := &content.Catalog{Units: map[string]*content.UnitDef{}}
+	cat.Units[small.CanonicalKey] = small
+	cat.Units[large.CanonicalKey] = large
+	w := newConstructionFixtureWorld(8, cat)
+	terrain := completedOccupancyTerrain(20, 20)
+	svc := NewService(terrain, cat, w, nil)
+	svc.Rules = &ModernRules{}
+	// The player-facing switch gates the Modern geometry, and the mainline
+	// table ships it on.
+	svc.Community.MexOverbuild = true
+
+	at := numeric.FixedFromInt(96)
+	smallH, err := w.Create(small, 1, at, 0, at)
+	if err != nil {
+		t.Fatalf("create covered extractor: %v", err)
+	}
+	if err := svc.RegisterBuildingPlacement(w.Unit(smallH)); err != nil {
+		t.Fatalf("register covered extractor: %v", err)
+	}
+	smallRect, ok := svc.PlacementForProduct(smallH)
+	if !ok {
+		t.Fatal("covered extractor registered no rectangle")
+	}
+
+	frameH, err := w.Create(large, 1, at, 0, at)
+	if err != nil {
+		t.Fatalf("create covering nanoframe: %v", err)
+	}
+	frame := w.Unit(frameH)
+	// A nanoframe is the unfinished form: one whole construction fraction left.
+	frame.Remaining = 1
+	frame.Health = 0
+	if err := svc.RegisterBuildingPlacement(frame); err != nil {
+		t.Fatalf("register covering nanoframe: %v", err)
+	}
+
+	if w.Unit(smallH) == nil {
+		t.Fatal("covered extractor was freed at nanoframe registration")
+	}
+	for z := smallRect.MinZ(); z < smallRect.MaxZ(); z++ {
+		for x := smallRect.MinX(); x < smallRect.MaxX(); x++ {
+			cell := terrain.PlotAt(x, z)
+			if cell.OccupantA() != int16(smallH) || !cell.StructureYard() {
+				t.Fatalf("covered cell %d,%d lost its extractor at registration: occupant=%d yard=%v",
+					x, z, cell.OccupantA(), cell.StructureYard())
+			}
+		}
+	}
+	if got := terrain.PlotAt(0, 0); got != nil && got.OccupantA() == int16(frameH) {
+		t.Fatal("nanoframe stamped outside its footprint")
+	}
+
+	// Completion is the pass that frees it and takes the whole footprint.
+	svc.applyCompletionPosture(frame)
+	if w.Unit(smallH) != nil {
+		t.Fatal("covered extractor survived completion")
+	}
+	frameRect, ok := svc.PlacementForProduct(frameH)
+	if !ok {
+		t.Fatal("covering extractor registered no rectangle")
+	}
+	for z := frameRect.MinZ(); z < frameRect.MaxZ(); z++ {
+		for x := frameRect.MinX(); x < frameRect.MaxX(); x++ {
+			if got := terrain.PlotAt(x, z).OccupantA(); got != int16(frameH) {
+				t.Fatalf("cell %d,%d occupant=%d after completion, want %d", x, z, got, frameH)
+			}
+		}
 	}
 }

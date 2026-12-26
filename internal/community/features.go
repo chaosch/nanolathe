@@ -43,8 +43,14 @@ type Features struct {
 	SchemaUnits              bool `json:"schemaUnits"`
 	AirCorpseFall            bool `json:"airCorpseFall"`
 	ScriptPorts              bool `json:"scriptPorts"`
-	MexSnap                  bool `json:"mexSnap"`
-	WreckSnap                bool `json:"wreckSnap"`
+	// MexOverbuild lets a metal extractor be rebuilt over another completed
+	// extractor of the same player when its footprint covers the old one on
+	// both axes; the covered extractor keeps its cells and its production for
+	// the whole build and leaves when the cover completes. Modern's own
+	// policy; the retail answer is a yard-mark refusal.
+	MexOverbuild bool `json:"mexOverbuild,omitempty"`
+	MexSnap      bool `json:"mexSnap"`
+	WreckSnap    bool `json:"wreckSnap"`
 
 	// The ProTA 4.8 package switches are historical behaviours of that
 	// package's engine loader, not of any tdraw build profile

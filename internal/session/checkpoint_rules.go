@@ -170,7 +170,7 @@ func (s *Session) validateCheckpointRuleBindings(c checkpointRuleContext) error 
 		want := community.Features{
 			ConstructionKickout: f.ConstructionKickout, StructureRotation: f.StructureRotation,
 			ResurrectionFinalization: f.ResurrectionFinalization, RepairRate: f.RepairRate,
-			HealTimeBitmask: f.HealTimeBitmask,
+			HealTimeBitmask: f.HealTimeBitmask, MexOverbuild: f.MexOverbuild,
 		}
 		if s.Build.Community != want {
 			return checkpointRuleBindingError("session.Build.Community")

@@ -15,7 +15,7 @@ func TestMainlineTableIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := prota.Digest(), "936c51eec9338d1ea3e8edcfd27682bf423644433a8224d384730e350de0ca81"; got != want {
+	if got, want := prota.Digest(), "8941a90048d854b4fd34f718ea46d3cd1ba4a280eb9430206cd73752a5c26ba2"; got != want {
 		t.Fatalf("Table(%q).Digest() = %s, want %s", Mainline, got, want)
 	}
 	if !prota.AreaDamageOverflow || !prota.GridClaimTieBreak || prota.OffMapAircraftMarginTiles != 1 {
@@ -185,7 +185,7 @@ func TestResolveDefaultsToMainlineAndDigestStable(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Resolve(false) = %+v, want mainline %+v", got, want)
 	}
-	const wantDigest = "936c51eec9338d1ea3e8edcfd27682bf423644433a8224d384730e350de0ca81"
+	const wantDigest = "8941a90048d854b4fd34f718ea46d3cd1ba4a280eb9430206cd73752a5c26ba2"
 	firstDigest := got.Digest()
 	secondDigest := got.Digest()
 	if firstDigest != secondDigest {

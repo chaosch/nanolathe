@@ -17,8 +17,9 @@ import (
 // content: the version-1 rooms recorded before seats had names or rooms had
 // rule sets, plus field 16's empty count. Field 9 carries the base content
 // caps, so these digests moved when the caps were raised to 128 MiB and
-// 8 MiB (docs/DESIGN_CONTENT_VFS.md §5 "Content profiles"); a client built
-// before that change disagrees at Ready.
+// 8 MiB (docs/DESIGN_CONTENT_VFS.md §5 "Content profiles"), and again when
+// the community feature matrix gained the metal extractor overbuild row; a
+// client built before either change disagrees at Ready.
 func TestOnlineUnnamedRoomsAreLocked(t *testing.T) {
 	survivalRoom := onlineTestSetup(true, 0, 0)
 	survivalRoom.Computers = []OnlineComputer{{Side: 1, Color: 4, Kind: ai.ControllerModern, Difficulty: 1}}
@@ -27,9 +28,9 @@ func TestOnlineUnnamedRoomsAreLocked(t *testing.T) {
 		setup OnlineMatchSetup
 		want  string
 	}{
-		{"two teams", onlineTestSetup(false, 1, 2), "96a21b864ed2cb514b42917d358688a1bfa9b8d67943a732db04a54f71a3bcf8"},
-		{"two humans and two computers", onlineComputerTestSetup(false), "ff76c0f47f9a7db34364e563479ee9ccd73576183304ad88e8a0465c1899704b"},
-		{"Survival with a computer survivor", survivalRoom, "bbf3b73db6faef1bb1f81c0b34ed35ade257861419968340ee4944ec7a8f0a27"},
+		{"two teams", onlineTestSetup(false, 1, 2), "e466f2cf378dfc72a4212e893f1d5820ed3d802741f4720405507a7baebd2c57"},
+		{"two humans and two computers", onlineComputerTestSetup(false), "0859ac21fc6be39a7e96b1b72b85c221d9d75c33e09c5a36dc96a84b2806cbb2"},
+		{"Survival with a computer survivor", survivalRoom, "c10b04b066ecdcdda3491efc982d6e74121fda93d6ad2ad228fb3c0bb8a5dea8"},
 	} {
 		digest := resolveMatch(t, onlineTestRequest(t, tc.setup)).Digest()
 		if got := hex.EncodeToString(digest[:]); got != tc.want {

@@ -47,6 +47,7 @@ type Overrides struct {
 	SchemaUnits              *bool `json:"schemaUnits,omitempty"`
 	AirCorpseFall            *bool `json:"airCorpseFall,omitempty"`
 	ScriptPorts              *bool `json:"scriptPorts,omitempty"`
+	MexOverbuild             *bool `json:"mexOverbuild,omitempty"`
 	MexSnap                  *bool `json:"mexSnap,omitempty"`
 	WreckSnap                *bool `json:"wreckSnap,omitempty"`
 
@@ -163,6 +164,7 @@ func apply(base Features, o Overrides, logicalPath string) (Features, error) {
 	applyBool(&base.SchemaUnits, o.SchemaUnits)
 	applyBool(&base.AirCorpseFall, o.AirCorpseFall)
 	applyBool(&base.ScriptPorts, o.ScriptPorts)
+	applyBool(&base.MexOverbuild, o.MexOverbuild)
 	applyBool(&base.MexSnap, o.MexSnap)
 	applyBool(&base.WreckSnap, o.WreckSnap)
 	applyBool(&base.AIDifficultyIncome, o.AIDifficultyIncome)
@@ -380,6 +382,8 @@ func boolField(o *Overrides, name string) **bool {
 		return &o.AirCorpseFall
 	case "scriptPorts":
 		return &o.ScriptPorts
+	case "mexOverbuild":
+		return &o.MexOverbuild
 	case "mexSnap":
 		return &o.MexSnap
 	case "wreckSnap":

@@ -1,5 +1,7 @@
 package main
 
+import "github.com/nanolathe-gg/nanolathe/internal/gameplay"
+
 func nlCardValueText(c nlCard, d *nlDraft) string {
 	if c.valueText != nil {
 		return c.valueText(d)
@@ -35,6 +37,13 @@ func (s *nlScreen) cardUnavailable(c nlCard) string {
 		// value and waits, greyed, for the parent switch.
 		if s.draft.transport.NoRoutes {
 			return "Enable Transport routes first."
+		}
+	}
+	if c.key == "mexoverbuild" {
+		// The rule is the modern rule set's; the switch keeps its value under
+		// the other two sets and waits, greyed, for Modern.
+		if s.draft.gameplay != gameplay.Modern {
+			return "Modern rules only."
 		}
 	}
 	if c.key == "unitlimit" {

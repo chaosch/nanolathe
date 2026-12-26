@@ -40,6 +40,10 @@ func coverableSite(t *testing.T, rules construction.Rules, cat *content.Catalog,
 	}
 	build := construction.NewService(terrain, cat, w, nil)
 	build.Rules = rules
+	// The mainline feature table ships the exception on, and a session that
+	// resolves no other declaration gets it from there; the fixture states it
+	// for the same reason, so Modern exercises the rule it is named for.
+	build.Community.MexOverbuild = true
 	at := numeric.FixedFromInt(96)
 	h, err := w.Create(small, 1, at, 0, at)
 	if err != nil {

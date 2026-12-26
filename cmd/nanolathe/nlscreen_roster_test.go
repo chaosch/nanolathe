@@ -376,3 +376,60 @@ func TestNLPlacementPresetsArmTheGuide(t *testing.T) {
 		t.Fatal("the sensor card does not ask for the tightest radar")
 	}
 }
+
+// The preview's battle runs a clone of the authored catalogue the roster picks
+// from, so staging has to take every definition from the battle's own records:
+// a definition from the authored catalogue is refused as not finalized.
+func TestNLPreviewMexOverbuildStagesFromBattleCatalog(t *testing.T) {
+	cat := nlRenamedCatalog()
+	small := &content.UnitDef{UnitName: "ArmSmallMex", Name: "ArmSmallMex", Side: "FIRST", FootprintX: 3, FootprintZ: 3, MaxDamage: 800, BuildCostMetal: 50, BuildTime: 300, SightDistance: 120, MinWaterDepth: -10000, MaxWaterDepth: 0, MaxSlope: 255, ExtractsMetal: 1}
+	big := &content.UnitDef{UnitName: "ArmBigMex", Name: "ArmBigMex", Side: "FIRST", FootprintX: 5, FootprintZ: 5, MaxDamage: 1600, BuildCostMetal: 200, BuildTime: 900, SightDistance: 120, MinWaterDepth: -10000, MaxWaterDepth: 0, MaxSlope: 255, ExtractsMetal: 2}
+	cat.Units[content.CanonicalKey(small.UnitName)] = small
+	cat.Units[content.CanonicalKey(big.UnitName)] = big
+	if menu := cat.BuildMenus["corehumanbuilder"]; menu != nil {
+		menu.Buttons = append(menu.Buttons, small.UnitName, big.UnitName)
+	}
+	// A finalized catalogue is what the world gate checks membership against.
+	cat.Hash = "nl-preview-mex-test"
+	sess := nlRosterSession(cat.Clone())
+	st, err := stageNLPreviewFixture(nlPresets["mexoverbuild"], sess, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.previewLimit(); got != "" {
+		t.Fatalf("scene reported %q", got)
+	}
+	var extractors, constructors int
+	for _, u := range sess.Units.Iter() {
+		if u == nil || !u.Alive {
+			continue
+		}
+		if u.Def.ExtractsMetal > 0 {
+			extractors++
+		}
+		if u.Def.Builder {
+			constructors++
+		}
+	}
+	if extractors == 0 || constructors == 0 {
+		t.Fatalf("staged %d extractors and %d constructors", extractors, constructors)
+	}
+}
+
+// The transport card shows the retail Hulk's unit picture; a pack that renames
+// the hull falls back to its own carrier rather than to a land unit.
+func TestNLTransportCardPicPrefersHulk(t *testing.T) {
+	cat := nlRenamedCatalog()
+	cat.Hash = "nl-preview-pic-test"
+	hulk := &content.UnitDef{UnitName: "ARMTSHIP", Name: "ARMTSHIP", Side: "FIRST", FootprintX: 4, FootprintZ: 4, MaxDamage: 900, BuildCostMetal: 500, BuildTime: 3000, SightDistance: 200, MinWaterDepth: 0, MaxWaterDepth: 10000, MaxSlope: 255, BMCode: 1, CanMove: true, MaxVelocity: 65536, MovementClass: "ground", Floater: true, TransportCapacity: 20}
+	carrier := &content.UnitDef{UnitName: "ArmCarrier", Name: "ArmCarrier", Side: "FIRST", FootprintX: 3, FootprintZ: 3, MaxDamage: 700, BuildCostMetal: 400, BuildTime: 2600, SightDistance: 200, MinWaterDepth: 0, MaxWaterDepth: 10000, MaxSlope: 255, BMCode: 1, CanMove: true, MaxVelocity: 65536, MovementClass: "ground", Floater: true, TransportCapacity: 8}
+	cat.Units[content.CanonicalKey(hulk.UnitName)] = hulk
+	cat.Units[content.CanonicalKey(carrier.UnitName)] = carrier
+	if got := nlTransportKey(newNLRoster(cat, nil)); got != "armtship" {
+		t.Fatalf("transport card shows %q", got)
+	}
+	delete(cat.Units, "armtship")
+	if got := nlTransportKey(newNLRoster(cat, nil)); got != "armcarrier" {
+		t.Fatalf("renamed content shows %q", got)
+	}
+}

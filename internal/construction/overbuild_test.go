@@ -30,6 +30,9 @@ func coverQuery(covering, covered *content.UnitDef, coveredOwner uint8) Extracto
 		CoveringDef:   covering,
 		CoveringOwner: 1,
 		Covered:       coveredMex(covered, coveredOwner),
+		// The player-facing switch gates the Modern geometry; the table case
+		// exercises the decision itself, so it stands in as switched on.
+		Enabled: true,
 	}
 }
 

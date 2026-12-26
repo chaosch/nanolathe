@@ -37,6 +37,7 @@ var mainline = Features{
 	Veterancy:                true,
 	SchemaUnits:              true,
 	ScriptPorts:              true,
+	MexOverbuild:             true,
 	MexSnap:                  true,
 	WreckSnap:                true,
 

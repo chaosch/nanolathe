@@ -234,6 +234,9 @@ func settingsOf(base settings.Settings, d nlDraft) settings.Settings {
 	out.SwitchAlt = onOff(d.switchAlt)
 	out.InterfaceType = d.interfaceType
 	out.Transport = d.transport
+	// The overbuild card owns one row of the player's feature declarations, so
+	// a preset saved from the draft keeps the whole block as stored.
+	out.GameplayFeatures = d.features
 	if d.keys != nil {
 		out.KeyBindings = keyBindingsSetting(d.keys)
 	}

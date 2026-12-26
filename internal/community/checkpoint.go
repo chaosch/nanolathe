@@ -46,6 +46,8 @@ func (f Features) WriteCheckpoint(e *checkpoint.Encoder) error {
 	e.Bool(f.HealTimeBitmask)
 	e.Field("community.Features.MapFeatureOwnerEleven")
 	e.Bool(f.MapFeatureOwnerEleven)
+	e.Field("community.Features.MexOverbuild")
+	e.Bool(f.MexOverbuild)
 	e.Field("community.Features.MexSnap")
 	e.Bool(f.MexSnap)
 	e.Field("community.Features.MexSnapRadius")

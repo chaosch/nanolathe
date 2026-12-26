@@ -93,6 +93,18 @@ var nlPresets = map[string]nlPreset{
 		loop:  240,
 		stage: nlStageTransport,
 	},
+	// mexoverbuild is the extractor overbuild card's own scene: a small
+	// extractor working its patch with constructors beside it, who either
+	// raise the larger extractor over it (rule on) or demolish it first (rule
+	// off). The loop covers the whole build, so the old extractor is seen
+	// working under the nanoframe and leaving when the cover completes.
+	"mexoverbuild": {
+		scene:  film.Scene{Kind: "battle", Map: "Greenhaven", Seed: 7, PreTicks: 60},
+		camera: still(0, 0, 1.5),
+		loop:   150,
+		topUp:  true,
+		stage:  nlStageMexOverbuild,
+	},
 	// glow is laser towers and lightning holding off waves of attackers
 	// while constructors build behind them: beams, bolts, flame and the nano
 	// spray, on dark crystal where a halo reads.
@@ -1913,4 +1925,204 @@ func nlStageFogMemory(st *nlStage) {
 		filmOrder(s, scout, 9, nlFixed(rx), nlFixed(wz))
 	}
 	st.at(30, back)
+}
+
+// ------------------------------------------------------------ mex overbuild
+
+// nlMexOverbuildPreview is the overbuild card's switch as the scene stages
+// it: the draft's value, not the saved file, so flipping the card restages
+// the scene instead of leaving the last staged one on screen. Nothing stored
+// yet means the shipped default, which is on.
+var nlMexOverbuildPreview atomic.Value
+
+func nlSetMexOverbuildPreview(v int) { nlMexOverbuildPreview.Store(v != 0) }
+
+func nlMexOverbuildOption() bool {
+	on, ok := nlMexOverbuildPreview.Load().(bool)
+	return !ok || on
+}
+
+// nlMexOverbuildFingerprint names the switch in the scene key: the two values
+// tell different stories, so a scene staged under one is not the scene staged
+// under the other.
+func nlMexOverbuildFingerprint(v int) string {
+	if v == 0 {
+		return "mex-overbuild-off"
+	}
+	return "mex-overbuild-on"
+}
+
+// The scene's beats, in ticks from the lead-in's first tick, which is 1: the
+// picture appears after the preset's lead-in, the small extractor comes down
+// a moment later when the rule is off, and the cover is ordered once that
+// explosion has cleared. The cover is ordered well inside the loop so the
+// viewer sees the nanoframe rise, the old extractor keep turning under it and
+// then leave.
+const (
+	nlMexOverbuildClearAt = 72
+	nlMexOverbuildCoverAt = 120
+)
+
+// nlExtractorPair is the viewing side's smallest and largest metal extractor,
+// in the roles the roster already recognises: the card stages whatever the
+// content calls its two extractors rather than a stock pair by name, so a
+// pack's own hulls are the ones on screen.
+func (st *nlStage) extractorPair() (small, big string) {
+	r := st.roster
+	if r == nil || r.cat == nil {
+		return "", ""
+	}
+	smallArea, bigArea := 0, 0
+	for _, name := range r.keys {
+		u, ok := r.cat.Unit(name)
+		if !ok || !r.fits(u, nlExtractor) || !r.inFaction(u, 0) {
+			continue
+		}
+		area := int(u.FootprintX) * int(u.FootprintZ)
+		if small == "" || area < smallArea {
+			small, smallArea = name, area
+		}
+		if big == "" || area > bigArea {
+			big, bigArea = name, area
+		}
+	}
+	return small, big
+}
+
+// nlOverbuildBuilders is the viewing side's constructors whose own menu
+// offers the larger extractor, smallest footprint first: the scene stages the
+// first two, so the cover completes inside the loop, and each of them is a
+// builder the content itself lets raise that extractor.
+func (st *nlStage) nlOverbuildBuilders(big string) []string {
+	r := st.roster
+	if r == nil || r.cat == nil || big == "" {
+		return nil
+	}
+	want := content.CanonicalKey(big)
+	var out []string
+	for _, name := range r.keys {
+		u, ok := r.cat.Unit(name)
+		if !ok || !r.fits(u, nlConstructor) || !r.inFaction(u, 0) {
+			continue
+		}
+		if !slices.Contains(r.products(u), want) {
+			continue
+		}
+		out = append(out, name)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		ua, uok := r.cat.Unit(a)
+		ub, bok := r.cat.Unit(b)
+		if !uok || !bok {
+			return 0
+		}
+		return int(ua.FootprintX)*int(ua.FootprintZ) - int(ub.FootprintX)*int(ub.FootprintZ)
+	})
+	return out
+}
+
+// nlMetalNear is the middle of the metal patch nearest (x, z) among the map's
+// own indestructible features, or (x, z) where the map lays none down: the
+// card is about a patch, so the extractor stands on one where the map has it.
+func nlMetalNear(s *session.Session, x, z, radius int32) (int32, int32) {
+	if s.Features == nil {
+		return x, z
+	}
+	var best *features.Instance
+	bestD := int64(radius) * int64(radius)
+	for _, f := range s.Features.Instances() {
+		if f == nil || f.Def == nil || f.Def.Metal <= 0 || f.Def.Reclaimable {
+			continue
+		}
+		fx := int64(f.CX)*16 + int64(max(f.Def.FootprintX, 1))*8
+		fz := int64(f.CZ)*16 + int64(max(f.Def.FootprintZ, 1))*8
+		d := (fx-int64(x))*(fx-int64(x)) + (fz-int64(z))*(fz-int64(z))
+		if d <= bestD {
+			best, bestD = f, d
+		}
+	}
+	if best == nil {
+		return x, z
+	}
+	return int32(int64(best.CX)*16 + int64(max(best.Def.FootprintX, 1))*8), int32(int64(best.CZ)*16 + int64(max(best.Def.FootprintZ, 1))*8)
+}
+
+// nlStageMexOverbuild stages the card's own rule: an extractor working its
+// patch with constructors standing beside it. With the rule on they raise the
+// larger extractor straight over it through the ordinary mobile build order,
+// so the scene runs the real placement, the real nanoframe and the real
+// completion; with the rule off the same patch has to be bare first, so the
+// scene demolishes the small extractor and builds on the empty ground.
+func nlStageMexOverbuild(st *nlStage) {
+	s := st.s
+	smallKey, bigKey := st.extractorPair()
+	if smallKey == "" || bigKey == "" {
+		st.limit("This content has no pair of metal extractors to show.")
+		return
+	}
+	// Every staged unit comes from the battle's own catalogue: the preview
+	// runs a clone of the authored one the roster picks from, and a definition
+	// from the authored record is refused as not the finalized one the battle
+	// owns.
+	small, ok := s.Catalog.Unit(smallKey)
+	if !ok {
+		st.limit("This content has no pair of metal extractors to show.")
+		return
+	}
+	big, ok := s.Catalog.Unit(bigKey)
+	if !ok {
+		st.limit("This content has no pair of metal extractors to show.")
+		return
+	}
+	builderKeys := st.nlOverbuildBuilders(bigKey)
+	if len(builderKeys) == 0 {
+		st.limit("This content has no constructor that builds the larger extractor.")
+		return
+	}
+	mx, mz := nlMetalNear(s, st.cx, st.cz, 2000)
+	nlClear(s, mx-150, mz-150, mx+150, mz+150)
+	st.requireUnit(small.UnitName)
+	st.requireUnit(big.UnitName)
+	mex := st.unit(smallKey, s.LocalOwner, mx, mz, 3)
+	if mex == nil {
+		st.limit("The map has no open ground for an extractor in this frame.")
+		return
+	}
+	sx, sz := int32(mex.X.Int()), int32(mex.Z.Int())
+	st.cx, st.cz = sx, sz
+	// The crew stands west of the patch, inside the nanolathe's reach, so both
+	// arms are on the work from the first tick.
+	var crew []*units.Unit
+	for i, key := range builderKeys {
+		if i >= 2 {
+			break
+		}
+		def, ok := s.Catalog.Unit(key)
+		if !ok {
+			continue
+		}
+		st.requireUnit(def.UnitName)
+		gx := int32(small.FootprintX+def.FootprintX)*8 + 18
+		u := st.unit(key, s.LocalOwner, sx-gx, sz+int32(i)*44, 6)
+		if u == nil {
+			continue
+		}
+		nlHold(u)
+		crew = append(crew, u)
+	}
+	if len(crew) == 0 {
+		st.limit("The constructors could not be staged beside the patch.")
+		return
+	}
+	cover := func(s *session.Session, _ int) {
+		for _, b := range crew {
+			st.queueBuild(b, bigKey, sx, sz)
+		}
+	}
+	if nlMexOverbuildOption() {
+		st.at(nlMexOverbuildCoverAt, cover)
+	} else {
+		st.at(nlMexOverbuildClearAt, func(s *session.Session, _ int) { nlKill(s, mex, false) })
+		st.at(nlMexOverbuildCoverAt, cover)
+	}
 }

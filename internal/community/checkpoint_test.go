@@ -19,7 +19,7 @@ func TestCheckpointResolvedFeaturesVector(t *testing.T) {
 	// of false fields, and full signed 64-bit host integers, even for values
 	// that an ordinary profile does not select (DESIGN_MULTIPLAYER §16.3.13).
 	const vector = "01" + "0000000000010000" + "0001" + "01" + "000000000000000000" +
-		"feffffffffffffff" + "0000000000000000" + "0000000000" +
+		"feffffffffffffff" + "0000000000000000" + "000000000000" +
 		"0000000000000000000000000000000000000000000000000000000000000000" +
 		"00" + "0000000000000000" + "00" +
 		"01fdffffffffffffff0000000000020000" +
@@ -49,7 +49,7 @@ func TestCheckpointRetainsAIDifficultyReversed(t *testing.T) {
 	}
 	// Appliance byte, placement i64, stop-threshold byte and income byte
 	// precede the retained reversal byte; false still occupies its position.
-	want := make([]byte, 144)
+	want := make([]byte, 145)
 	if got := write(Features{}); !bytes.Equal(got, want) {
 		t.Fatalf("zero table = %x, want %x", got, want)
 	}

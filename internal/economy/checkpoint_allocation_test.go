@@ -46,17 +46,17 @@ func (w *economyCheckpointFailAt) Write(p []byte) (int, error) {
 
 func TestCheckpointEconomyDenseErrorPaths(t *testing.T) {
 	// Authored byte offsets: the nil-binding/zero-table service prefix plus
-	// ten 203-byte players ends at 2193, then each physical row is 48 bytes.
+	// ten 204-byte players ends at 2203, then each physical row is 48 bytes.
 	for _, tc := range []struct {
 		offset int
 		path   string
 	}{
-		{2241, "Archived[0].Production"}, {2245, "Archived[0].Requested"},
-		{2249, "Archived[1].Production"}, {2253, "Archived[1].Requested"},
-		{2257, "Buckets[0].Accepted"}, {2261, "Buckets[0].Carry"},
-		{2265, "Buckets[0].Production"}, {2269, "Buckets[0].Requested"},
-		{2273, "Buckets[1].Accepted"}, {2277, "Buckets[1].Carry"},
-		{2281, "Buckets[1].Production"}, {2285, "Buckets[1].Requested"},
+		{2242, "Archived[0].Production"}, {2246, "Archived[0].Requested"},
+		{2250, "Archived[1].Production"}, {2254, "Archived[1].Requested"},
+		{2258, "Buckets[0].Accepted"}, {2262, "Buckets[0].Carry"},
+		{2266, "Buckets[0].Production"}, {2270, "Buckets[0].Requested"},
+		{2274, "Buckets[1].Accepted"}, {2278, "Buckets[1].Carry"},
+		{2282, "Buckets[1].Production"}, {2286, "Buckets[1].Requested"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			s := &Service{unitBuckets: make([]UnitEconomy, 2)}

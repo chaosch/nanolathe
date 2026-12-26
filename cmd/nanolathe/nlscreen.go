@@ -291,6 +291,9 @@ func (s *nlScreen) bindShell(g *gameShell) {
 	// The route preview stages under the card's own switches, which start from
 	// the saved preference.
 	nlSetTransportPreview(s.draft.transport)
+	// The overbuild scene stages the rule the card shows, starting from the
+	// saved preference the way the route preview starts from its switches.
+	nlSetMexOverbuildPreview(nlMexOverbuildValue(s.draft.features))
 	s.revealContent(s.draft.mod)
 	s.touched = map[string]bool{}
 	s.retainLanguageChoice(g)
@@ -387,6 +390,7 @@ func (s *nlScreen) snapshot(g *gameShell) nlDraft {
 		addons:        nlAddonsText(g.cs.addonSelection),
 		language:      languageIndex(),
 		transport:     g.transport,
+		features:      g.gameplayFeatures,
 	}
 	if d.glowStrength < 0 {
 		d.glowStrength = settings.DefaultGlowStrength
@@ -524,6 +528,11 @@ func (s *nlScreen) setCardDraft(c nlCard, next nlDraft) {
 		// the switch at once instead of waiting for Apply.
 		nlSetTransportPreview(s.draft.transport)
 	}
+	if c.key == "mexoverbuild" {
+		// The cover scene stages the rule as the card has it, so flipping the
+		// switch restages at once.
+		nlSetMexOverbuildPreview(nlMexOverbuildValue(s.draft.features))
+	}
 	if g := s.shell(); g != nil {
 		g.playMenuCue("SmallButton")
 	}
@@ -635,6 +644,15 @@ func (s *nlScreen) applyDraft(g *gameShell, draft nlDraft, touched map[string]bo
 	// records it and the save below writes it to the settings file.
 	if touched["transport"] {
 		g.setTransportOptions(next.transport)
+	}
+	// The overbuild card writes the player's own declaration of the feature:
+	// the rule set still decides the geometry and the ownership, the switch
+	// only says whether the rule runs at all. It writes the whole block the
+	// draft holds, so an untouched row stays exactly as it was stored. The
+	// save below files it under GameplayFeatures with the player's other
+	// feature choices.
+	if touched["mexoverbuild"] {
+		g.gameplayFeatures = next.features
 	}
 	// The keyboard: the draft map as edited, over whatever profile the
 	// preset above selected, since the profile bar already showed it.
@@ -1247,6 +1265,11 @@ func (s *nlScreen) plan(card nlCard, v int) (nlSceneKey, nlRender, *nlRender) {
 		w, h = int(float64(w)*f)&^1, int(float64(h)*f)&^1
 	}
 	key := nlSceneKey{preset: preset, gameplay: d.gameplay, w: w, h: h, transport: nlTransportFingerprint(d.transport)}
+	if preset == "mexoverbuild" {
+		// The overbuild scene tells a different story either way, so the
+		// switch is part of what makes the scene the scene.
+		key.overbuild = nlMexOverbuildFingerprint(nlMexOverbuildValue(d.features))
+	}
 	if card.usesMutators {
 		key.mutators = s.ui.mutatorKey(d.mutators)
 	}

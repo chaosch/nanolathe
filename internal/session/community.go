@@ -70,7 +70,7 @@ func (s *Session) projectCommunity() {
 		s.Build.Community = community.Features{
 			ConstructionKickout: f.ConstructionKickout, StructureRotation: f.StructureRotation,
 			ResurrectionFinalization: f.ResurrectionFinalization, RepairRate: f.RepairRate,
-			HealTimeBitmask: f.HealTimeBitmask,
+			HealTimeBitmask: f.HealTimeBitmask, MexOverbuild: f.MexOverbuild,
 		}
 		s.Build.PrepareRepairBanks(s.Units)
 		if s.Build.OrderBinding != nil {

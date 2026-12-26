@@ -72,8 +72,24 @@ func resolveNLPicNames(fs vfs.FSOps, cat *content.Catalog, cards []nlPicRequest,
 			}
 		}
 		var list []string
+		if c.key == "transport" {
+			// The transport card shows the retail Hulk's picture, the hull the
+			// route panel's own arm animation belongs to; a pack that renames
+			// it falls back to its own carrier.
+			if key := nlTransportKey(r); key != "" {
+				list = append(list, key)
+			}
+		}
+		if c.key == "mexoverbuild" {
+			// The overbuild card shows the extractor its rule rebuilds: the
+			// largest one this content has, because a mod renames and resizes
+			// its own extractors and a fixed name would show nothing there.
+			if key := largestExtractorKey(r); key != "" {
+				list = append(list, key)
+			}
+		}
 		for _, preferred := range c.pics {
-			if name := r.resolve(preferred); name != "" {
+			if name := r.resolve(preferred); name != "" && (len(list) == 0 || !strings.EqualFold(list[0], name)) {
 				list = append(list, name)
 			}
 		}
@@ -96,6 +112,46 @@ func resolveNLPicNames(fs vfs.FSOps, cat *content.Catalog, cards []nlPicRequest,
 		}
 	}
 	return names
+}
+
+// nlTransportKey names the hull the transport card shows: the retail Hulk
+// (ARMTSHIP) when the content still carries it, otherwise this content's own
+// largest carrier, so a pack that renames the Hulk still shows a hull that
+// carries units.
+func nlTransportKey(r *nlRoster) string {
+	if r == nil || r.cat == nil {
+		return ""
+	}
+	if u, ok := r.cat.Unit("armtship"); ok && u != nil && !u.IsFeature && !u.DiscoveryOnly {
+		return "armtship"
+	}
+	best, bestCapacity := "", int32(0)
+	for _, key := range r.keys {
+		u, ok := r.cat.Unit(key)
+		if !ok || u == nil || u.IsFeature || u.DiscoveryOnly || u.BMCode == 0 || u.TransportCapacity <= 0 {
+			continue
+		}
+		if u.TransportCapacity > bestCapacity {
+			best, bestCapacity = key, u.TransportCapacity
+		}
+	}
+	return best
+}
+
+// largestExtractorKey is the running content's largest land metal extractor,
+// keyed as the catalogue keys it, or empty when the content has none.
+func largestExtractorKey(r *nlRoster) string {
+	best, bestArea := "", int32(0)
+	for _, key := range r.keys {
+		u, ok := r.cat.Unit(key)
+		if !ok || !r.fits(u, nlExtractor) {
+			continue
+		}
+		if area := u.FootprintX * u.FootprintZ; area > bestArea {
+			best, bestArea = key, area
+		}
+	}
+	return best
 }
 
 // order lists every name once, cards first in catalogue order.

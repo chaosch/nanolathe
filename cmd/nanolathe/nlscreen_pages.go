@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nanolathe-gg/nanolathe/internal/community"
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/film"
 	"github.com/nanolathe-gg/nanolathe/internal/gameplay"
@@ -57,6 +58,12 @@ type nlDraft struct {
 	// The card keeps both values whole, so a choice made while the routes are
 	// off survives switching them back on.
 	transport settings.TransportOptions
+	// features is the player's own declaration of the community feature set
+	// (settings.GameplayFeatures) as the draft holds it whole: the overbuild
+	// card writes one row of it, and a card nobody touched keeps the stored
+	// value, nil included, so a preset saved from the draft declares nothing
+	// the player did not choose.
+	features community.Overrides
 }
 
 type nlKind int
@@ -142,6 +149,21 @@ func onOff(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+// nlMexOverbuildValue is the card's value for a set of feature overrides: the
+// mainline table's answer under every declaration the settings carry, so a
+// setting nobody touched shows the value the shipped table gives it.
+func nlMexOverbuildValue(o community.Overrides) int {
+	f, err := community.Resolve(false, o)
+	if err != nil {
+		table, tableErr := community.Table(community.Mainline)
+		if tableErr != nil {
+			return 1
+		}
+		f = table
+	}
+	return onOff(f.MexOverbuild)
 }
 
 // pages is the catalogue, built once and kept: Update, Draw and the change
@@ -1017,9 +1039,43 @@ func (s *nlScreen) gameplayCards() []nlCard {
 		},
 	)
 	transport.compare = nil
+	// The overbuild card is one switch and two stories: on, the cover goes up
+	// over a working extractor and the old one leaves when it completes; off,
+	// the patch has to be empty first, so the scene takes the small one down
+	// and builds on the bare ground.
+	mexoverbuild := nlCard{
+		key:   "mexoverbuild",
+		label: "Mex overbuild",
+		// No fixed portrait: the content's largest metal extractor supplies
+		// it (nlscreen_ui_pics.go), so a mod's own extractor shows through.
+		kind:  nlSwitch,
+		steps: []string{"Off", "On"},
+		get:   func(d *nlDraft) int { return nlMexOverbuildValue(d.features) },
+		set: func(d *nlDraft, v int) {
+			on := v != 0
+			d.features.MexOverbuild = &on
+		},
+		copy: func(to, from *nlDraft) { to.features.MexOverbuild = from.features.MexOverbuild },
+		desc: func(*nlDraft, int) string {
+			return "Metal extractors get rebuilt in place. With this on, a larger extractor may be laid straight over a working one: the cover rises round it, the old extractor keeps turning and keeps paying out for the whole build, and it leaves the moment the new structure completes. With it off, the covered extractor has to be gone first, so a patch like that is refused until you clear it."
+		},
+		details: func(*nlDraft, int) []string {
+			return []string{
+				"Modern rules only.",
+				"Both structures extract metal.",
+				"One player owns both of them.",
+				"The new footprint covers the old on both axes.",
+				"Equal footprints rebuild in place.",
+				"The covered extractor pays out until the cover completes.",
+			}
+		},
+		scene: func(*nlDraft, int) string { return "mexoverbuild" },
+	}
 	return []nlCard{
-		// No stills: the panel runs a live route, and a thumbnail of one
-		// guessed hull would be a second, quieter guess at the same thing.
+		// The portrait is the retail Hulk's unit picture, the hull the route
+		// panel's arm animation belongs to; nlscreen_ui_pics.go resolves it
+		// from the running content, so a pack that renames the Hulk shows its
+		// own carrier instead.
 		transport,
 		// The three that are about what the battlefield shows while you play,
 		// rather than about how it is drawn: the fog's memory of what you have
@@ -1081,6 +1137,9 @@ func (s *nlScreen) gameplayCards() []nlCard {
 			render:  func(_ *nlDraft, v int, r *nlRender) { r.placementRadar = v != 0 },
 			compare: func(_ *nlDraft, v int) (int, bool) { return 1 - v, true }, enhanced: true,
 		},
+		// The overbuild card sits with the placement guides: it changes what a
+		// building site may cover, so a player reading the ranges meets it last.
+		mexoverbuild,
 	}
 }
 

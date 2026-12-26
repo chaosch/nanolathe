@@ -101,6 +101,10 @@ type ExtractorOverbuild struct {
 	CoveringDef   *content.UnitDef
 	CoveringOwner int
 	Covered       *units.Unit
+	// Enabled is the running session's gameplay preference for the exception
+	// (community.Features.MexOverbuild). The rule set decides the geometry and
+	// the ownership; the player decides whether the exception runs at all.
+	Enabled bool
 }
 
 // YieldObstruction does nothing under Strict 3.1: retail issues no clearance
@@ -222,6 +226,7 @@ func (s *Service) OverbuildAdmits(coveringDef *content.UnitDef, coveringOwner in
 		CoveringDef:   coveringDef,
 		CoveringOwner: coveringOwner,
 		Covered:       s.World.Unit(pool.Handle(occupant)),
+		Enabled:       s.Community.MexOverbuild,
 	})
 }
 

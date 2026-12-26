@@ -42,6 +42,9 @@ func (*ModernRules) BlockedSiteLimit(*Service) uint32 { return 10 }
 // keeps the retail yard-mark rejection. Waiving the mark is all this decides;
 // the covered unit is removed when the cover is stamped.
 func (*ModernRules) OverbuildExtractors(q ExtractorOverbuild) bool {
+	if !q.Enabled {
+		return false
+	}
 	if q.CoveringDef == nil || q.Covered == nil {
 		return false
 	}

@@ -210,7 +210,9 @@ func TestDecodeMatchConfigRefusesHostileFields(t *testing.T) {
 // writer. version1 is the SHA-256 of the version-1 encoding recorded before
 // the primitives moved; version 2 is those bytes followed by field 16's
 // count, one zero byte when the room names no content, and its identity is
-// recorded under the version-2 domain (§8.6).
+// recorded under the version-2 domain (§8.6). The vectors moved when the
+// community feature matrix gained the metal extractor overbuild row: every
+// seat agrees that matrix, so a client without the row disagrees at Ready.
 func TestMatchConfigEncodingIsUnchangedBySharedPrimitives(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -219,8 +221,8 @@ func TestMatchConfigEncodingIsUnchangedBySharedPrimitives(t *testing.T) {
 		version1 string
 		digest   string
 	}{
-		{"skirmish", validMatchRequest(t), 1149, "3a7a322d0faed979d9b29735ef3b2f31a9d85e2fa315f7fd823252ff005aedd7", "d772688c2bb9173e0b585d24fff11e31e75805076f3979bde585e40b3fa55e4d"},
-		{"Survival", validSurvivalRequest(t), 1183, "a468914062cd58c07cf9042d340cbd31e43dd4bdee7030827eec98ff2c001751", "4b060da555e50888b705d5794ad6490b728e68e8d0ca70e243c8dfd8ce1e5d22"},
+		{"skirmish", validMatchRequest(t), 1169, "c7f7d47c9256fd1322208f375e3699bee0868645713fb8b60f82e366fdba4a55", "d0aca8275fd9f69b9b8398aadffa09821abc8af50fe14c8da38719eb5745670e"},
+		{"Survival", validSurvivalRequest(t), 1203, "2523caa9aac74a84f08ff484ff53e36236b3fa98b7dd5caee6d752990cbb6c9d", "16265853e127ea61c3fbc2f7158155b599a109a3b48fd094607bf49e1d1e9afb"},
 	} {
 		config := resolveMatch(t, c.request)
 		payload := encodeMatchForTest(t, config)

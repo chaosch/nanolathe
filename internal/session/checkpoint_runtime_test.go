@@ -78,7 +78,7 @@ func TestCheckpointRuntimeVector(t *testing.T) {
 	zero := func(n int) string { return strings.Repeat("00", n) }
 	want := runtimeCheckpointHex(t,
 		"03 ffffffff feffffff 78563412", // boundary, campaign, tick
-		"01 ffffffffffffffff", zero(135), "01 09", "00 0200000000000000", zero(135), "01000000 67 2381 feff 02 03",
+		"01 ffffffffffffffff", zero(136), "01 09", "00 0200000000000000", zero(136), "01000000 67 2381 feff 02 03",
 		zero(52),                                          // Meteor: 3 bools, eleven i32/u32, absent weapon, empty name
 		zero(24),                                          // twelve raw factors
 		"ffffffffffffffff", zero(24), "aa", zero(9), "bb", // Progress

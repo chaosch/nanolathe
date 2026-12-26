@@ -44,6 +44,10 @@ type nlSceneKey struct {
 	// the fast leg both change what the staged battle does, so a scene staged
 	// under one is not the scene staged under the other.
 	transport string
+	// overbuild is the extractor overbuild card's switch, for the one scene
+	// that stages the rule: the two values stage different stories, so a
+	// scene staged under one is not the scene staged under the other.
+	overbuild string
 	w, h      int
 	// paired stages a twin of the scene under twinMutators beside it, for a
 	// mutator compare: same map, seed and lead-in, differing only in the
