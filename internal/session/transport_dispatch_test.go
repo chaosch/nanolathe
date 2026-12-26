@@ -135,24 +135,25 @@ func TestDispatchIdlesWhenTheBoxIsEmpty(t *testing.T) {
 	}
 }
 
-// A carrier already working is not interrupted, and a carrier whose cargo is
-// full goes to unload instead of trying to load more.
-func TestDispatchUnloadsAFullCarrier(t *testing.T) {
+// A carrier already carrying is not "full": retail's count gate lives on the
+// path where the engine performs the attach, and a ground carrier's deck is its
+// script's, so a hold of three keeps taking what the box still offers.
+func TestDispatchCarrierWithCargoKeepsLoading(t *testing.T) {
 	s, carrierDef, cargoDef := dispatchFixture(t)
 	truck, _ := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(40), 0)
 	one, _ := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(40), numeric.FixedFromInt(8))
-	// Pretend the script already attached three units: at capacity, nothing
-	// in the box may be loaded any more.
+	// Pretend the script already attached three units: nothing in the engine
+	// counts them, so the box is still the only thing that ends the pass.
 	s.Units.Unit(truck).Attachment.Cargo = []pool.Handle{one, one, one}
 	id, _ := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
 	_ = s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial})
 	s.stepTransportRoutes(1)
 	q := orders.QueueForUnit(s.Units.Unit(truck))
 	if q == nil || q.LenPrimary() != 1 {
-		t.Fatalf("full carrier queue: %v", q)
+		t.Fatalf("carrying carrier queue: %v", q)
 	}
-	if got := q.PrimaryAt(0).ID; got != orders.Lookup(routeUnloadOrder) {
-		t.Fatalf("full carrier job = %d, want Ground_Unload", got)
+	if got := q.PrimaryAt(0).ID; got != orders.Lookup(routePickupOrder) {
+		t.Fatalf("carrying carrier job = %d, want Ground_Pickup", got)
 	}
 }
 // The two legs differ in cadence, not in the queue they leave behind: the
@@ -198,12 +199,13 @@ func TestDispatchLegsDifferInCadenceNotInGates(t *testing.T) {
 	}
 }
 
-// A fast carrier whose hold is full heads for the drop box instead of loading:
-// the load box still has pieces, but none of them fit.
-func TestDispatchFastLegDropsTheWholeHoldAtOnce(t *testing.T) {
+// A fast carrier whose hold is not empty and whose box is dry heads for the
+// drop box: there is nothing left to lift, and the engine keeps no count that
+// would have sent it looking for more.
+func TestDispatchFastLegDropsTheHoldWhenTheBoxIsDry(t *testing.T) {
 	s, carrierDef, cargoDef := dispatchFixture(t)
 	truck, _ := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(40), 0)
-	one, _ := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(40), numeric.FixedFromInt(8))
+	one, _ := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(300), numeric.FixedFromInt(300))
 	s.Units.Unit(truck).Attachment.Cargo = []pool.Handle{one, one, one}
 	s.setTransportLeg(TransportLegFast)
 	id, _ := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))

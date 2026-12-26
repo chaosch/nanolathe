@@ -323,7 +323,7 @@ func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, l
 		// drawn for; a carrier picked up here would then fight the hull that
 		// holds it for the same berth, which is what "the aircraft chases the
 		// ship" looks like from outside.
-		if c.Def != nil && c.Def.CanLoad && c.Def.TransportCapacity > 0 {
+		if c.Def != nil && c.Def.CanLoad {
 			return
 		}
 		// Two tests, and both have to pass. The arm decides what the hull can
@@ -390,7 +390,7 @@ func (s *Session) routeCrowdedByCarrier(c, carrier *units.Unit) bool {
 		if crowded || other == nil || other == carrier || other == c || other.Dying || other.Def == nil {
 			return
 		}
-		if !other.Def.CanLoad || other.Def.TransportCapacity <= 0 {
+		if !other.Def.CanLoad {
 			return
 		}
 		dx := int64(other.X) - int64(c.X)

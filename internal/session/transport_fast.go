@@ -72,33 +72,25 @@ const (
 	routeHoldTimeout uint32 = 30 * 30
 )
 
-// routeHoldOpen reports whether a hull's hold can take another piece at all,
-// as the two gates that decide it: gate 3 of admission counts cargo entries
-// against the holder's capacity, and the air load executor refuses any carrier
-// that already has a cargo head [04 §10.2]. The stock Atlas is the extreme
-// case -- capacity 1, so the count gate alone would do -- but every flying
-// carrier is capped at one piece per trip by the empty-list gate whatever its
-// capacity reads.
-func routeHoldOpen(w *units.World, u *units.Unit) bool {
+// routeHoldOpen reports whether a hull's hold can take another piece at all.
+//
+// Only one gate remains, and it is the air load executor's: a flying carrier
+// must present an EMPTY cargo list, so every aircraft is capped at one piece
+// per trip whatever its `transportcapacity` reads [04 §10.2]. There is no
+// engine capacity test for anything else -- a ground carrier's load is the
+// carrier script's own business, since `Ground_Pickup` fires the
+// `TransportPickup` callback and the COB attach commit tests only liveness and
+// ownership [04 R-AIR-01 §9][04 R-COB-03 §5]. Stock CORTSHIP authors
+// `transportcapacity=5` and carries seven or eight cormist for exactly that
+// reason: the deck is the script's.
+func routeHoldOpen(u *units.Unit) bool {
 	if u == nil || u.Def == nil || !u.Def.CanLoad {
 		return false
 	}
 	if u.Def.CanFly && len(u.Attachment.Cargo) > 0 {
 		return false
 	}
-	hold := u.Def.TransportHold()
-	if hold <= 0 {
-		return false
-	}
-	used := int64(0)
-	for _, h := range u.Attachment.Cargo {
-		c := w.Unit(h)
-		if c == nil || c.Def == nil {
-			continue
-		}
-		used += c.Def.TransportCost()
-	}
-	return used < hold
+	return true
 }
 
 // routeFastJob is one fast-leg step for one carrier. The rule it implements is
@@ -108,7 +100,7 @@ func routeHoldOpen(w *units.World, u *units.Unit) bool {
 // something. An empty hull never goes to the drop.
 func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uint32, slot routeSlot) bool {
 	loaded := len(u.Attachment.Cargo)
-	if routeHoldOpen(s.Units, u) && !s.routeReadyToDrop(u, r, tick) {
+	if routeHoldOpen(u) && !s.routeReadyToDrop(u, r, tick) {
 		// Anything under the arm is taken where the hull stands, berth or not.
 		// Insisting on the berth first made a hull sail past a bank full of idle
 		// pieces because its mark had been placed on the far side of the box:
@@ -333,7 +325,7 @@ func (s *Session) routeBerthTaken(r *orders.TransportRoute, u *units.Unit, x, z 
 		if o == nil || o == u || o.Dying || o.Def == nil {
 			continue
 		}
-		if !o.Def.CanLoad || o.Def.TransportCapacity <= 0 {
+		if !o.Def.CanLoad {
 			continue
 		}
 		if routeWithin(x, z, o.X, o.Z, pad) {
@@ -484,30 +476,45 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 	_ = slot
 	needsWater, beach := routeCarrierClass(u)
 	const cell = numeric.Fixed(1 << 20)
-	stand := numeric.Fixed(int64(routeBerthStand))
 	near := routeFetchRange(u)
 	// A station the box cannot reach is not a berth: the answer has to sit by
 	// the rim, so a hull is never sent off down the coast to the water it could
 	// find there.
 	close := func(x, z numeric.Fixed) bool { return box.Near(x, z, routeBerthStand+near) }
 	place := func(side int, rank, count int) (numeric.Fixed, numeric.Fixed, bool) {
-		// Berths of one side are spaced by the hull's own span along that edge:
-		// two hulls stand a hull-length apart, so they neither touch nor drift
-		// far enough apart to read as two separate routes.
-		span := numeric.Fixed(routeCarrierSpan(u, side) * int64(cell))
-		// Half-spans off the middle of the edge, so the group is centred on it:
-		// a whole-span offset with an integer median put two hulls on one side
-		// of the middle, one at the middle and one a span below it, which read
-		// as two hulls crowding each other's quarter of the coast.
-		off := int64(rank)*2 - int64(count-1)
-		half := numeric.Fixed(int64(span) / 2)
-		tx, tz := sideTangent(side)
-		x, z := pointOnSide(box, side, 1, 2)
-		x += numeric.Fixed(int64(tx) * off * int64(half))
-		z += numeric.Fixed(int64(tz) * off * int64(half))
-		nx, nz := sideNormal(side)
-		x += numeric.Fixed(int64(nx) * int64(stand))
-		z += numeric.Fixed(int64(nz) * int64(stand))
+		// THE BERTH IS A LAMP. The spots along this edge are the skin's own lamp
+		// run -- same lo/hi inset, same pitch -- and a carrier parks on the lamp
+		// its rank falls on. There is no second spacing rule: what the player
+		// sees as a lamp is what the dispatcher hands out as a stop.
+		spots := routeSideLampSpots(box, side)
+		x, z := routeSideLampAt(box, side, 0)
+		switch {
+		case len(spots) == 0:
+			// No lamp fits inside this edge: its middle is the only mark left.
+			x, z = pointOnSide(box, side, 1, 2)
+		case count <= 1:
+			// One carrier takes the lamp nearest the middle of its edge. A short
+			// edge carries only the two corner lamps, and of those the nearer to
+			// the centre is the one a lone hull reads as "parked on this side".
+			cx, cz := box.Center()
+			best, bestD := 0, int64(-1)
+			for i, p := range spots {
+				dx, dz := int64(p[0]-cx), int64(p[1]-cz)
+				if dx < 0 {
+					dx = -dx
+				}
+				if dz < 0 {
+					dz = -dz
+				}
+				if d := dx + dz; bestD < 0 || d < bestD {
+					best, bestD = i, d
+				}
+			}
+			x, z = spots[best][0], spots[best][1]
+		default:
+			i := rank * (len(spots) - 1) / (count - 1)
+			x, z = spots[i][0], spots[i][1]
+		}
 		if needsWater {
 			if gx, gz, ok := s.routeWaterNear(u, x, z, near); ok && close(gx, gz) {
 				return gx, gz, true
@@ -567,6 +574,51 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 	// sides a keel hull of the same route works come last, so the two classes
 	// never queue for one berth.
 	return spread(index, n, s.routeBeachSides(r, box))
+}
+
+// routeLampInset and routeLampPitch are the skin's lamp geometry, in world
+// coordinates: the run is inset from the rim by half a lamp plus the gap, and
+// two lamps stand two berths apart (one berth is 96 world units, the footprint
+// of a Hulk at sixteen units a cell).
+const (
+	routeLampInset int64 = 12
+	routeLampPitch int64 = 192
+)
+
+// routeSideLampSpots is every lamp standing along one side of a box, in world
+// coordinates. It is frame.RouteLampRun asked with the skin's own inset and
+// pitch, which is what makes a berth a lamp: one geometry, read by the drawing
+// and by the dispatcher alike.
+func routeSideLampSpots(box orders.RouteRect, side int) [][2]numeric.Fixed {
+	inset, pitch := numeric.Fixed(routeLampInset<<16), numeric.Fixed(routeLampPitch<<16)
+	var lo, hi numeric.Fixed
+	if tx, _ := sideTangent(side); tx != 0 {
+		lo, hi = box.X+inset, box.X+box.W-inset
+	} else {
+		lo, hi = box.Z+inset, box.Z+box.H-inset
+	}
+	run := frame.RouteLampRun(int64(lo), int64(hi), int64(pitch))
+	out := make([][2]numeric.Fixed, 0, len(run))
+	for _, v := range run {
+		x, z := routeSideLampAt(box, side, numeric.Fixed(v))
+		out = append(out, [2]numeric.Fixed{x, z})
+	}
+	return out
+}
+
+// routeSideLampAt is the world point of one lamp on a side: the position along
+// the edge the run gives, and the inset from the rim the skin paints it at.
+func routeSideLampAt(box orders.RouteRect, side int, along numeric.Fixed) (numeric.Fixed, numeric.Fixed) {
+	inset := numeric.Fixed(routeLampInset << 16)
+	switch side & 3 {
+	case routeSideXMax:
+		return box.X + box.W - inset, clampTo(along, box.Z, box.Z+box.H)
+	case routeSideZMax:
+		return clampTo(along, box.X, box.X+box.W), box.Z + box.H - inset
+	case routeSideXMin:
+		return box.X + inset, clampTo(along, box.Z, box.Z+box.H)
+	}
+	return clampTo(along, box.X, box.X+box.W), box.Z + inset
 }
 
 // routeSideLength is how many cells a side is long, the measure its share of a
@@ -1364,30 +1416,171 @@ func (s *Session) routeSendAway(handles []pool.Handle, u *units.Unit, r *orders.
 	}
 }
 
-// routeAttachBatch links everything the hold can still take, in one pass. The
-// loop re-reads the hold after each link, so the capacity rule stays the
-// engine's own count and not a number kept here.
+// routePickDeadline is how long the dispatcher waits for a script to perform
+// the attach it was asked for, and routePickTries how many times the ask is
+// repeated before the piece is released. Retail's Ground_Pickup carries the
+// same shape: it fires the callback, stamps a deadline and retries a bounded
+// number of times before the order fails [04 R-AIR-01 §9].
+const (
+	routePickDeadline uint32 = 15
+	routePickTries    uint8  = 3
+)
+
+// routePickWait is one script hand-off in flight: the callback name, the piece
+// that was offered, and the hold size when the offer was made -- the size is
+// what proves the attach happened, since the callback's own return value says
+// nothing about the deck.
+type routePickWait struct {
+	pickup string
+	cargo  pool.Handle
+	base   int
+	until  uint32
+	tries  uint8
+}
+
+// routeScriptPair returns the pickup and unload callback names a carrier's
+// script answers, taken as a pair. A TA:ESC carrier answers
+// TransportPickup2/TransportDrop2 -- its own fast pair, called by the ESC
+// engine patch, not by retail's 40-name table -- and a stock one answers the
+// plain TransportPickup/TransportUnload. A script with only one of a pair is
+// not treated as a fast carrier: half a pair cannot lift and set down without
+// falling back to the other pair mid-trip [04 R-AIR-01 §9].
+func routeScriptPair(u *units.Unit) (pickup, unload string, ok bool) {
+	b := u.COBBinding()
+	if b == nil || b.Program == nil {
+		return "", "", false
+	}
+	_, fastPick := b.Program.Scripts["TransportPickup2"]
+	_, fastDrop := b.Program.Scripts["TransportDrop2"]
+	if fastPick && fastDrop {
+		return "TransportPickup2", "TransportDrop2", true
+	}
+	_, pick := b.Program.Scripts["TransportPickup"]
+	_, drop := b.Program.Scripts["TransportUnload"]
+	if pick && drop {
+		return "TransportPickup", "TransportUnload", true
+	}
+	return "", "", false
+}
+
+// routeAttachBatch moves one piece onto the carrier's deck.
+//
+// There is no capacity test on this path, because retail has none: the hold is
+// as big as the carrier's script makes it.
+//   - A FLYING carrier takes its piece by engine. Retail's AIR executor moves
+//     the cargo itself and no stock aircraft script answers a pickup callback
+//     at all -- ARMATLAS and CORVALK carry zero attach-unit opcodes -- and the
+//     executor's own empty-hold gate is what caps a flying carrier at one
+//     piece per trip [04 §10.2].
+//   - A GROUND or WATER carrier's deck belongs to its script. Retail fires
+//     `TransportPickup` and waits for the COB attach opcode, whose shared
+//     commit tests only liveness and ownership, never a count or a size
+//     [04 R-AIR-01 §9][04 R-COB-03 §5]. That is why stock CORTSHIP
+//     (`transportcapacity=5`) carries seven or eight cormist and ARMTSHIP
+//     (20) carries seven: the deck is the script's.
 func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
-	if s.Units == nil || u.Def == nil || u.Def.TransportCapacity <= 0 {
+	if s.Units == nil || u.Def == nil || !u.Def.CanLoad {
 		return false
 	}
+	if u.Def.CanFly {
+		return s.routeAttachEngine(u, r, tick)
+	}
+	if wait, ok := s.routePickWait[u.Handle]; ok {
+		return s.routePickupWait(u, r, tick, wait)
+	}
+	pickup, _, ok := routeScriptPair(u)
+	if !ok {
+		// No script answers a pickup callback. Retail's ground path could not
+		// lift such a carrier at all -- `Ground_Pickup` only fires the callback
+		// and waits -- so the Fast branch takes the deck by engine rather than
+		// leave the box unserved, and the hold is whatever the engine can link
+		// in one pass.
+		return s.routeAttachEngine(u, r, tick)
+	}
+	candidate := s.routeNextLoad(r, u)
+	if candidate == nil {
+		return false
+	}
+	// No reach test here. routeNextLoad already answers the only two
+	// candidates a hull may take -- one standing in the load box, or one
+	// standing inside its own arm -- and a second distance check here broke
+	// the box case: a hull berthed beside the box lifts what is in the box,
+	// which is the whole point of stopping at a berth.
+	s.claimRouteCargo(candidate.Handle, r.ID)
+	if s.routePickWait == nil {
+		s.routePickWait = make(map[pool.Handle]routePickWait, 4)
+	}
+	s.routePickWait[u.Handle] = routePickWait{
+		pickup: pickup,
+		cargo:  candidate.Handle,
+		base:   len(u.Attachment.Cargo),
+		until:  tick + routePickDeadline,
+		tries:  1,
+	}
+	s.fireRoutePickup(u, pickup, candidate.Handle)
+	return true
+}
+
+// fireRoutePickup asks a carrier's script to attach cargo. The identity rides
+// the callback's stack as its one argument; the script then performs the attach
+// itself, with the piece and mode it authored [04 R-AIR-01 §9].
+func (s *Session) fireRoutePickup(u *units.Unit, name string, cargo pool.Handle) {
+	b := u.COBBinding()
+	if b == nil || b.Callbacks == nil {
+		return
+	}
+	b.Callbacks.DeferredWake(name, []int32{int32(cargo)}, nil)
+}
+
+// routePickupWait advances a hand-off already in flight. It reports whether the
+// carrier is still busy with this lift, which is what keeps it at the box: a
+// hull that walked away mid-attach would leave the script's arm attached to
+// nothing.
+func (s *Session) routePickupWait(u *units.Unit, r *orders.TransportRoute, tick uint32, wait routePickWait) bool {
+	// The hold grew: the script attached, and the visit clock starts here -- it
+	// is measured from the first piece of the visit, not from the berth.
+	if len(u.Attachment.Cargo) > wait.base {
+		delete(s.routePickWait, u.Handle)
+		s.routeHoldClock(u, tick)
+		s.noteRouteState(r.ID, frame.TransportRouteLoading)
+		return true
+	}
+	// The piece left the world or was taken by another carrier: the ask has no
+	// answer left to wait for.
+	if c := s.Units.Unit(wait.cargo); c == nil || c.Dying || c.Attachment.Carrier != 0 {
+		s.releaseRouteCargo(wait.cargo)
+		delete(s.routePickWait, u.Handle)
+		return false
+	}
+	if tick < wait.until {
+		return true
+	}
+	if wait.tries >= routePickTries {
+		// The script never attached it. Retail's deadline runs out the same way:
+		// the pickup fails and the carrier moves on rather than holding the box
+		// for a piece nothing will lift [04 R-AIR-01 §9].
+		s.releaseRouteCargo(wait.cargo)
+		delete(s.routePickWait, u.Handle)
+		return false
+	}
+	wait.tries++
+	wait.until = tick + routePickDeadline
+	s.routePickWait[u.Handle] = wait
+	s.fireRoutePickup(u, wait.pickup, wait.cargo)
+	return true
+}
+
+// routeAttachEngine links what the hold can still take by engine, in one pass.
+// Only a flying carrier reaches it: its empty-hold gate closes the loop after
+// the first piece [04 §10.2].
+func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
 	commit := sessionTransportCommit{s: s}
 	attached := 0
-	// The loop asks the same gate admission asks instead of counting cargo
-	// entries against transportcapacity: the hold is a volume budget and gate 3
-	// weighs every piece by footprint area times model height.
-	for routeHoldOpen(s.Units, u) {
+	for routeHoldOpen(u) {
 		candidate := s.routeNextLoad(r, u)
 		if candidate == nil {
 			break
 		}
-		// No reach test here. routeNextLoad already answers the only two
-		// candidates a hull may take -- one standing in the load box, or one
-		// standing inside its own arm -- and a second distance check here broke
-		// the box case: a hull berthed beside the box lifts what is in the box,
-		// which is the whole point of stopping at a berth. Checking the arm again
-		// pinned the lift to the eight cells around the hull and left a box full
-		// of idle pieces standing while the hull sat at the rim doing nothing.
 		s.claimRouteCargo(candidate.Handle, r.ID)
 		if !commit.AttachCargo(u.Handle, candidate.Handle) {
 			s.releaseRouteCargo(candidate.Handle)
@@ -1398,26 +1591,140 @@ func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick
 	if attached == 0 {
 		return false
 	}
-	// The hold clock starts with the first piece of this visit: the wait before
-	// the drop is measured from when the carrier actually had something to carry,
-	// not from when it berthed.
+	s.routeHoldClock(u, tick)
+	s.noteRouteState(r.ID, frame.TransportRouteLoading)
+	return true
+}
+
+// routeHoldClock stamps the first piece of a visit, which is what the wait
+// before the drop is measured from.
+func (s *Session) routeHoldClock(u *units.Unit, tick uint32) {
 	if s.routeHoldAt == nil {
 		s.routeHoldAt = make(map[pool.Handle]uint32, 4)
 	}
 	if _, ok := s.routeHoldAt[u.Handle]; !ok {
 		s.routeHoldAt[u.Handle] = tick
 	}
-	s.noteRouteState(r.ID, frame.TransportRouteLoading)
+}
+
+// routeDropWait is one unload hand-off in flight: the callback name and the
+// hold as it stood when the ask was made. What lands is read off the list that
+// shrank, and where it lands is the script's own choice -- retail's
+// `Ground_Unload` fires the callback and the script detaches; it never walks the
+// cargo out itself [04 R-AIR-01 §9].
+type routeDropWait struct {
+	unload string
+	base   []pool.Handle
+	until  uint32
+	tries  uint8
+}
+
+// routeDropBatch sets a piece down.
+//
+// A flying carrier's cargo is released by engine, one piece per trip because
+// its empty-hold gate never let it take a second [04 §10.2]. A ground or water
+// carrier hands each piece to its own unload callback and waits for the script
+// to detach it; the spot is whatever the script picks, which is what makes the
+// carrier's own flash-and-smoke read on screen.
+func (s *Session) routeDropBatch(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
+	if s.Units == nil || u.Def == nil {
+		return false
+	}
+	if u.Def.CanFly {
+		return s.routeDropEngine(u, r, tick)
+	}
+	if wait, ok := s.routeDropWait[u.Handle]; ok {
+		return s.routeUnloadWait(u, r, tick, wait)
+	}
+	_, unload, ok := routeScriptPair(u)
+	if !ok {
+		// No script answers an unload callback: retail's ground path could not
+		// set this carrier's cargo down at all, so the Fast branch releases it by
+		// engine rather than leave a full hold at sea.
+		return s.routeDropEngine(u, r, tick)
+	}
+	if len(u.Attachment.Cargo) == 0 {
+		return false
+	}
+	if s.routeDropWait == nil {
+		s.routeDropWait = make(map[pool.Handle]routeDropWait, 4)
+	}
+	s.routeDropWait[u.Handle] = routeDropWait{
+		unload: unload,
+		base:   append([]pool.Handle(nil), u.Attachment.Cargo...),
+		until:  tick + routePickDeadline,
+		tries:  1,
+	}
+	s.fireRoutePickup(u, unload, u.Attachment.Cargo[0])
+	s.noteRouteState(r.ID, frame.TransportRouteUnloading)
 	return true
 }
 
-// routeDropBatch sets the whole hold down in one pass, one piece at a time,
-// each on its own legal cell. The first piece with no cell ends the pass: the
-// rest stay aboard and the route reports why.
-func (s *Session) routeDropBatch(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
-	if s.Units == nil {
-		return false
+// routeUnloadWait advances a set-down in flight. It reports whether the carrier
+// is still busy with it: a hull that drove off mid-drop would leave the script's
+// arm holding a piece over open water.
+func (s *Session) routeUnloadWait(u *units.Unit, r *orders.TransportRoute, tick uint32, wait routeDropWait) bool {
+	if len(u.Attachment.Cargo) < len(wait.base) {
+		landed := routeShrank(wait.base, u.Attachment.Cargo)
+		delete(s.routeDropWait, u.Handle)
+		// Walk the pieces straight out, away from the hull, in the tick they
+		// land: the drop box never fills with its own deliveries.
+		s.routeSendAway(landed, u, r, tick)
+		if s.routeDropped == nil {
+			s.routeDropped = make(map[pool.Handle]routeDroppedPiece, 8)
+		}
+		for _, h := range landed {
+			s.routeDropped[h] = routeDroppedPiece{route: r.ID, tick: tick}
+		}
+		if len(u.Attachment.Cargo) == 0 {
+			// This visit's hold is delivered: the wait clock restarts at the next
+			// lift.
+			delete(s.routeHoldAt, u.Handle)
+		}
+		s.noteRouteState(r.ID, frame.TransportRouteUnloading)
+		return true
 	}
+	if tick < wait.until {
+		return true
+	}
+	if wait.tries >= routePickTries {
+		// The script never detached it. Rather than hold the route on a piece
+		// nothing will set down, the engine releases what is left the way it
+		// releases a scriptless carrier [04 R-AIR-01 §9].
+		delete(s.routeDropWait, u.Handle)
+		return s.routeDropEngine(u, r, tick)
+	}
+	wait.tries++
+	wait.until = tick + routePickDeadline
+	s.routeDropWait[u.Handle] = wait
+	if len(u.Attachment.Cargo) > 0 {
+		s.fireRoutePickup(u, wait.unload, u.Attachment.Cargo[0])
+	}
+	return true
+}
+
+// routeShrank lists the pieces of before that the hold no longer carries.
+func routeShrank(before, after []pool.Handle) []pool.Handle {
+	if len(before) == 0 {
+		return nil
+	}
+	seen := make(map[pool.Handle]struct{}, len(after))
+	for _, h := range after {
+		seen[h] = struct{}{}
+	}
+	out := make([]pool.Handle, 0, len(before))
+	for _, h := range before {
+		if _, ok := seen[h]; !ok {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// routeDropEngine sets the hold down in one pass, one piece at a time, each on
+// its own legal cell. The first piece with no cell ends the pass: the rest stay
+// aboard and the route reports why.
+func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
 	commit := sessionTransportCommit{s: s}
 	dropped := 0
 	var landed []pool.Handle
@@ -1473,7 +1780,7 @@ func (s *Session) routeGathering(r *orders.TransportRoute) bool {
 		if walking || c == nil || c.Dying || c.Owner != r.Owner || c.Attachment.Carrier != 0 {
 			return
 		}
-		if c.Def != nil && c.Def.CanLoad && c.Def.TransportCapacity > 0 {
+		if c.Def != nil && c.Def.CanLoad {
 			return
 		}
 		q := orders.QueueOfUnit(c)

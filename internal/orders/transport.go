@@ -419,8 +419,8 @@ func init() { ensureTransportHandlers() }
 
 // TransportCandidateFits answers the part of the admission rule a dispatcher
 // must ask before it commits a carrier to a pickup: the carrier's own
-// `canload` and `transportcapacity`, the candidate not already attached
-// somewhere, and the size gate. Every one of these is the rule the load
+// `canload`, the candidate not already attached somewhere, the air executor's
+// empty-hold rule, and the size gate. Every one of these is the rule the load
 // executor tests again at phase 0, read from the same definitions and the same
 // counters, so a dispatcher that asks this cannot admit something the executor
 // would then refuse.
@@ -436,28 +436,12 @@ func TransportCandidateFits(w *units.World, carrier, candidate *units.Unit) bool
 	if !carrier.Def.CanLoad {
 		return false
 	}
-	// Gate 3 of admission measures hold VOLUME, not entries: each piece
-	// occupies its footprint area times its model height, and an unauthored
-	// capacity holds nothing -- which blocks loading [04 §10.2].
-	// An empty hold always takes one piece: retail lifts a single piece into a
-	// carrier whose capacity word is smaller than that piece (the stock
-	// Valkyrie reads 1, the stock Atlas reads 0), so the first lift is never
-	// weighed.
-	if len(carrier.Attachment.Cargo) > 0 {
-		hold := carrier.Def.TransportHold()
-		if hold <= 0 {
-			return false
-		}
-		used := int64(0)
-		for _, h := range carrier.Attachment.Cargo {
-			if u := w.Unit(h); u != nil && u.Def != nil {
-				used += u.Def.TransportCost()
-			}
-		}
-		if used+candidate.Def.TransportCost() > hold {
-			return false
-		}
-	}
+	// No capacity test. A piece rides a ground carrier only after the carrier's
+	// SCRIPT attaches it through the COB transport opcode, whose shared commit
+	// tests liveness and ownership but never a count or a size [04 R-COB-03 §5],
+	// and `Ground_Pickup` performs no capacity test of its own [04 R-AIR-01 §9].
+	// That is why stock CORTSHIP (`transportcapacity=5`) carries seven or eight
+	// cormist and ARMTSHIP (20) carries seven: the deck is the script's.
 	// The load executor's own fourth entry gate, which sits in front of every
 	// phase: an AIR carrier must present an EMPTY cargo list [04 §10.2]. That is
 	// the whole reason a stock Atlas takes one piece per trip -- once the first

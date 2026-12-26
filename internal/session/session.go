@@ -256,6 +256,20 @@ type Session struct {
 	// spot drift with the hull, the tide line and whichever water the arm could
 	// reach, which is a carrier parked somewhere other than its own drop box.
 	routeBerths map[routeBerthKey][2]numeric.Fixed
+	// routePickWait is the script hand-off a carrier has in flight: the piece
+	// its own pickup callback was asked to attach, and the retry bookkeeping
+	// that bounds the wait. The engine keeps no capacity of its own on this
+	// path -- the deck is the script's -- so this map is the only state the
+	// dispatcher holds about a lift in progress [04 R-AIR-01 §9]. Simulation
+	// state by tick and rebuilt from the world on load, like routeHoldAt.
+	routePickWait map[pool.Handle]routePickWait
+	// routeDropWait is the unload half of the same hand-off: the pieces the
+	// carrier's own unload callback was asked to set down, taken as the hold's
+	// snapshot at the ask, so the landing can be read off the list that shrank
+	// instead of out of the callback's return. The spot each piece lands on is
+	// the script's choice, exactly as retail's Ground_Unload leaves it
+	// [04 R-AIR-01 §9].
+	routeDropWait map[pool.Handle]routeDropWait
 	// routeDropped remembers the pieces a route has just set down, so the yard
 	// can be swept again until they actually walk off. The walk-out fires once,
 	// on the tick the piece lands, and a piece with no legal cell that tick

@@ -669,24 +669,15 @@ func compileUnitSection(section *formats.Section, logicalPath string, language s
 	// transportsize and transportcapacity are 8-bit stores; the capacity's
 	// reader zero-extends it before the signed load-count compare [04 §10.2].
 	//
-	// ONE field: the hold's capacity, what admission gate 3 counts cargo entries
-	// against. The corpus writes that one field in three spellings -- the
-	// documented `transportcapacity`, and `TransMaxUnits` / `transportMaxUnits`,
-	// which differ by more than case -- so the record takes whichever spelling
-	// the unit authored. They are not separate limits; the first one present is
-	// the capacity.
-	//
-	// Capacity is NOT why the stock Atlas carries a single piece. It carries one
-	// because the AIR load executor refuses a carrier whose cargo list is not
-	// empty -- its own fourth entry gate -- so a flying carrier is one piece per
-	// trip whatever its capacity says.
+	// One key: `transportcapacity` is the only transport capacity retail's
+	// parser reads. `TransMaxUnits` / `transportmaxunits` are not an alias and
+	// have no recovered parser read at all [research/formats/fbi.md]; the two
+	// stock units that author one (CORTSHIP `transportmaxunits=24`, ARMATLAS
+	// `TransMaxUnits=1`) are read as a plain `transportcapacity` value, which is
+	// why CORTSHIP's 5 never limited its deck -- the script's attach calls do,
+	// not this word [04 R-AIR-01 §9][04 R-COB-03 §5].
 	transportSize := int32(uint8(section.IntValue("transportsize", 0)))
-	transportCapacity := int32(0)
-	for _, key := range []string{"transportcapacity", "transportmaxunits", "transmaxunits"} {
-		if transportCapacity = int32(uint8(section.IntValue(key, 0))); transportCapacity != 0 {
-			break
-		}
-	}
+	transportCapacity := int32(uint8(section.IntValue("transportcapacity", 0)))
 	// buildangle is a 16-bit store used as an UNSIGNED bound: its readers hand
 	// the 16-bit word straight to the simulation-RNG sampler and halve it with
 	// a logical shift [02 R-P28-ANG-01R §1].

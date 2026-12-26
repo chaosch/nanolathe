@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nanolathe-gg/nanolathe/internal/movement"
+	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
@@ -122,17 +123,18 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 	}
 }
 
-// The hold is the carrier's own capacity and nothing else: a hull that can take
-// one piece must take one, however many stand in the box. Retail gates the
-// count at the carrier's `transportcapacity` and the attachment commit itself
-// has no such gate, so the number has to come from the loop that links.
-func TestFastLegRespectsCapacity(t *testing.T) {
+// The engine keeps no capacity of its own. Retail's count gate lives on the
+// path where the engine performs the attach, and a ground carrier's deck is its
+// script's instead -- stock CORTSHIP authors `transportcapacity=5` and carries
+// seven or eight cormist. So a record that reads 1 must not clip the pass: the
+// hold is what the script (or, with no script at all, the linker) makes it.
+func TestFastLegIgnoresTransportCapacity(t *testing.T) {
 	s, truck := fastFixture(t)
 	def := s.Units.Unit(truck.handle).Def
 	def.TransportCapacity = 1
 	s.stepTransportRoutes(1)
-	if got := len(s.Units.Unit(truck.handle).Attachment.Cargo); got != 1 {
-		t.Fatalf("linked %d pieces into a one-slot hold, want 1", got)
+	if got := len(s.Units.Unit(truck.handle).Attachment.Cargo); got != 2 {
+		t.Fatalf("linked %d pieces with transportcapacity=1, want the whole box (2)", got)
 	}
 }
 
@@ -753,17 +755,65 @@ func TestBeachHullsTakeTheTopAndBottomEdges(t *testing.T) {
 		t.Fatalf("no beach berth: a=%v b=%v", okA, okB)
 	}
 	mid := box.X + box.W/2
-	// Each mark stands off its own edge by the berth stand, so the hull is beside
-	// the box and not over the cargo.
-	stand := numeric.Fixed(int64(routeBerthStand))
-	top, bottom := box.Z-stand, box.Z+box.H+stand
+	// A berth is a lamp, and the lamps are painted inside the plate: each mark
+	// sits the skin's own inset in from its edge, not a stand off the rim.
+	inset := numeric.Fixed(routeLampInset << 16)
+	top, bottom := box.Z+inset, box.Z+box.H-inset
 	if !((az == top && bz == bottom) || (az == bottom && bz == top)) {
-		t.Fatalf("berths at z=%d and z=%d, want one off the top edge (%d) and one off the bottom (%d)",
+		t.Fatalf("berths at z=%d and z=%d, want one on the top edge's lamp (%d) and one on the bottom's (%d)",
 			int(az)>>20, int(bz)>>20, int(top)>>20, int(bottom)>>20)
 	}
-	if ax != mid || bx != mid {
-		t.Fatalf("berths at x=%d and x=%d, want both centred at %d",
-			int(ax)>>20, int(bx)>>20, int(mid)>>20)
+	// A short edge carries only its two corner lamps, so a berth on it is one of
+	// the ends and never the middle: the stops are the lamps, not a spacing rule
+	// of their own.
+	lamps := frame.RouteLampRun(int64(box.X+inset), int64(box.X+box.W-inset), int64(numeric.Fixed(routeLampPitch<<16)))
+	if len(lamps) != 2 {
+		t.Fatalf("a sixteen-cell edge shows %d lamps, want its two corners", len(lamps))
+	}
+	if !(ax == numeric.Fixed(lamps[0]) || ax == numeric.Fixed(lamps[1])) ||
+		!(bx == numeric.Fixed(lamps[0]) || bx == numeric.Fixed(lamps[1])) {
+		t.Fatalf("berths at x=%d and x=%d, want a corner lamp (%d or %d), not the centre %d",
+			int(ax)>>20, int(bx)>>20, int(lamps[0])>>20, int(lamps[1])>>20, int(mid)>>20)
+	}
+}
+
+// A stop is a lamp, and the lamps are the skin's own run: two berths apart,
+// inset from the rim, anchored on the middle of the edge. A box narrow enough
+// for only one lamp offers its middle and nothing else -- the mark a lone
+// carrier takes.
+func TestBerthsSitOnTheSkinsLamps(t *testing.T) {
+	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
+	small := orders.RouteRect{X: at(0), Z: at(0), W: at(16), H: at(16)}
+	short := routeSideLampSpots(small, routeSideZMin)
+	inset := numeric.Fixed(routeLampInset << 16)
+	if len(short) != 2 {
+		t.Fatalf("a sixteen-cell edge shows %d lamps, want its two corners", len(short))
+	}
+	if short[0][0] != small.X+inset || short[1][0] != small.X+small.W-inset {
+		t.Fatalf("corner lamps at x=%d and %d, want %d and %d",
+			short[0][0], short[1][0], small.X+inset, small.X+small.W-inset)
+	}
+	if want := small.Z + inset; short[0][1] != want {
+		t.Fatalf("corner lamp at z=%d, want the skin inset %d", short[0][1], want)
+	}
+	// A wide edge carries the run the drawing carries: every extra lamp is one
+	// pitch further out, so the stops and the lights stay the same list.
+	wide := orders.RouteRect{X: at(0), Z: at(0), W: at(64), H: at(16)}
+	spots := routeSideLampSpots(wide, routeSideZMin)
+	if len(spots) < 3 {
+		t.Fatalf("a sixty-four cell edge shows %d lamps, want three or more", len(spots))
+	}
+	// The run is the skin's: the two end lamps are the corners, and the rest is
+	// spread evenly between them, so every gap matches the first within the
+	// rounding the split does.
+	gap := spots[1][0] - spots[0][0]
+	for i := 1; i < len(spots); i++ {
+		if got := spots[i][0] - spots[i-1][0]; got != gap {
+			t.Fatalf("lamps %d and %d are %d apart, want the even split %d", i-1, i, got, gap)
+		}
+	}
+	if gap <= 0 {
+		t.Fatalf("lamp gap %d, want a positive step", gap)
 	}
 }
 

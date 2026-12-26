@@ -130,9 +130,12 @@ func TestCarriableLadderIsTheNineRejectsInOrder(t *testing.T) {
 		t.Fatalf("code 6 on an inadmissible candidate = %q, want reject [04 R-ORD-02 §1]", orders.DescriptorFor(id).Name)
 	}
 
-	// The hold is a volume and an empty hold always takes its first piece
-	// [04 §10.2], so the capacity reject needs a piece already aboard.
-	carrier.Attachment.Cargo = []pool.Handle{dh}
+	// No piece is put aboard: the engine keeps no capacity of its own, so the
+	// carried-count reject is not part of this ladder. A ground or water
+	// carrier's deck is its script's -- stock CORTSHIP authors
+	// `transportcapacity=5` and carries seven or eight cormist -- and the air
+	// executor's own empty-hold gate is asked at the pickup, not here
+	// [04 §10.2][04 R-AIR-01 §9].
 	steps := []struct {
 		reject int
 		reason string
@@ -140,30 +143,26 @@ func TestCarriableLadderIsTheNineRejectsInOrder(t *testing.T) {
 	}{
 		{1, "cantbetransported", func() { candidate.Def.CantBeTransported = false }},
 		{2, "canload", func() { carrier.Def.CanLoad = true }},
-		{3, "capacity", func() {
-			carrier.Def.TransportCapacity = 200
-			carrier.Attachment.Cargo = nil
-		}},
-		// Rejects 4 and 5 are the mover test and the size compare, in that
+		// Rejects 3 and 4 are the mover test and the size compare, in that
 		// order: the executable tests the candidate's mover reference before it
 		// compares transportsize against FootPrintX [04 R-AIR-01 §12]. A
 		// candidate that is both moverless and too heavy is refused as
 		// moverless.
-		{4, "no mover", func() {
+		{3, "no mover", func() {
 			candidate.Def.MovementClass = "ship3x3"
 			candidate.Def.BMCode = 1
 			sys.EnsureUnit(candidate)
 			candidate.Move.Mode = 2
-			candidate.Move.ModeMirror = 2 // reject 6 next
+			candidate.Move.ModeMirror = 2 // reject 5 next
 		}},
-		{5, "too heavy", func() { carrier.Def.TransportSize = 4 }},
-		{6, "moving", func() {
+		{4, "too heavy", func() { carrier.Def.TransportSize = 4 }},
+		{5, "moving", func() {
 			candidate.Move.Mode = 1
 			candidate.Move.ModeMirror = 1
 		}},
-		{7, "ground carrier cannot load ship", func() { carrier.Def.CanFly = true }},
-		{8, "submerged", func() { candidate.Y = numeric.Fixed(int64(20) << 16) }},
-		{9, "under construction", func() { candidate.Remaining = 0 }},
+		{6, "ground carrier cannot load ship", func() { carrier.Def.CanFly = true }},
+		{7, "submerged", func() { candidate.Y = numeric.Fixed(int64(20) << 16) }},
+		{8, "under construction", func() { candidate.Remaining = 0 }},
 	}
 	for _, step := range steps {
 		res := sys.CanTransport(ch, dh, w)
@@ -180,9 +179,9 @@ func TestCarriableLadderIsTheNineRejectsInOrder(t *testing.T) {
 	}
 
 	if res := sys.CanTransport(ch, dh, w); !res.Allowed {
-		t.Fatalf("all nine rejects repaired, admission still refuses: %q [04 §10.2]", res.Reason)
+		t.Fatalf("all eight rejects repaired, admission still refuses: %q [04 §10.2]", res.Reason)
 	}
-	// The carrier is `canfly` by this point (reject 7's repair), so the air
+	// The carrier is `canfly` by this point (reject 6's repair), so the air
 	// twin is the expected name [04 R-ORD-02 §1].
 	if got := orders.DescriptorFor(orders.Resolve(6, carrier, candidate, nil)).Name; got != "VTOL_Pickup" {
 		t.Fatalf("code 6 on an admissible candidate = %q, want VTOL_Pickup [04 R-ORD-02 §1]", got)

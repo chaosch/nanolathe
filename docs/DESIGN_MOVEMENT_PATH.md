@@ -1080,6 +1080,14 @@ mover, a candidate in active locomotion, a ground carrier against a candidate
 authoring a non-negative `MinWaterDepth`, and a submerged candidate
 `[04 §10.2]` `[04 R-AIR-01 §9]` `[04 R-AIR-01 §10]` `[04 R-UNIT-06 §3]`.
 
+The carried-count reject is the one of the nine this build does not ask. Retail
+tests it where the engine performs the attach; a ground or water carrier never
+takes that path -- `Ground_Pickup` fires the carrier's `TransportPickup` and the
+script's own attach opcode carries no count or size test -- so the deck is the
+script's and the route layer counts nothing. The air executor's empty-hold gate
+survives, which is what keeps a flying carrier at one piece per trip
+[DESIGN_TRANSPORT_ROUTES §2].
+
 Pickup lowering installs the no-piece follow-piece marker: it follows the
 cargo origin and requires matching headings. Its altitude offset is sampled
 once from the carrier's oriented piece offset, without adding the carrier

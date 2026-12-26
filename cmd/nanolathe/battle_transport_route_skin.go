@@ -941,43 +941,11 @@ func sideOfOwner(cur *frame.Frame, owner uint8) uint8 {
 	return cur.Players[owner].Side
 }
 
-// routeLampRun returns the lamp positions along one axis. Both ends always get
-// one — that is what puts a lamp in each corner of the box — and the rest is
-// spread evenly between them at the old pitch, so the run still reads as the
-// berth scale. A span too short to hold a second step carries only its two end
-// lamps rather than bunching a third one in the middle.
+// routeLampRun returns the lamp positions along one axis, in world coordinates.
+// The geometry lives in frame.RouteLampRun so the dispatcher places berths on
+// the very lamps this paints: a stop is a lamp, not a second spacing rule.
 func routeLampRun(lo, hi, step int64) []int64 {
-	if hi < lo || step <= 0 {
-		return nil
-	}
-	span := hi - lo
-	if span == 0 {
-		return []int64{lo}
-	}
-	// Round to the nearest whole number of steps, then drop a step while the
-	// even spacing would crowd the lamps noticeably closer than the pitch: a span
-	// that only just fits a second step keeps its two end lamps instead.
-	n := int((span + step/2) / step)
-	if n < 1 {
-		n = 1
-	}
-	for n > 1 && span/int64(n) < step*4/5 {
-		n--
-	}
-	if n > 256 {
-		n = 256
-	}
-	out := make([]int64, 0, n+1)
-	for i := 0; i <= n; i++ {
-		// The last position is pinned to hi so the two ends are exact and the
-		// corners land on the corners.
-		if i == n {
-			out = append(out, hi)
-			break
-		}
-		out = append(out, lo+int64(i)*span/int64(n))
-	}
-	return out
+	return frame.RouteLampRun(lo, hi, step)
 }
 
 // routeLampRunSides is routeLampRun without the two end lamps, for the pair of

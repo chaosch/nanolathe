@@ -65,32 +65,23 @@ func (s *System) CanTransport(carrierHandle, candidateHandle pool.Handle, w *uni
 	if !carrier.Def.CanLoad {
 		return AdmissionResult{Allowed: false, Reason: "canload"}
 	}
-	// 3) carried hold volume reaches the carrier's hold [04 §10.2].
-	// The hold is a volume, not a count: each piece occupies its footprint
-	// area times its model height, and the capacity word is a multiple of that
-	// volume (content.TransportCost / content.TransportHold). An unauthored
-	// capacity holds nothing and therefore blocks loading.
-	// An empty hold always takes one piece: retail lifts a single piece into a
-	// carrier whose capacity word is smaller than that piece (the stock
-	// Valkyrie reads 1, the stock Atlas reads 0), so the first lift is never
-	// weighed.
-	if len(carrier.Attachment.Cargo) > 0 {
-		hold := carrier.Def.TransportHold()
-		if hold <= 0 {
-			return AdmissionResult{Allowed: false, Reason: "capacity"}
-		}
-		used := int64(0)
-		for _, h := range carrier.Attachment.Cargo {
-			u := w.Unit(h)
-			if u == nil || u.Def == nil {
-				continue
-			}
-			used += u.Def.TransportCost()
-		}
-		if used+candidate.Def.TransportCost() > hold {
-			return AdmissionResult{Allowed: false, Reason: "capacity"}
-		}
-	}
+	// 3) capacity is the carrier script's business, not the engine's.
+	//
+	// Retail's gate 3 counts cargo entries against `transportcapacity`
+	// [04 §10.2], but that count lives on the path where the ENGINE performs
+	// the attach. A ground carrier never takes that path: `Ground_Pickup`
+	// fires the carrier's `TransportPickup` callback and waits for the SCRIPT
+	// to attach through the COB transport opcode [04 R-AIR-01 §9], and that
+	// opcode's shared commit tests only liveness and ownership -- no count,
+	// no size [04 R-COB-03 §5]. The stock ships show the split: CORTSHIP
+	// authors `transportcapacity=5` and carries seven or eight cormist, and
+	// ARMTSHIP authors 20 and carries seven, because the deck layout is the
+	// script's, not a number in the FBI.
+	//
+	// So no capacity test stands here. The two paths that cannot reach a
+	// script keep their own gate: the air executor's empty-hold rule is in
+	// TransportCandidateFits and the route dispatcher, and `transportmaxunits`
+	// has no retail parser read at all [fbi.md].
 	// 4) candidate has no mover [04 §10.2][04 R-AIR-01 §12]. The executable
 	// tests the candidate's mover reference itself, and does so BEFORE the size
 	// compare, so a moverless candidate is refused as such rather than as too

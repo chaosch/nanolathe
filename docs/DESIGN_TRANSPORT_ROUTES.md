@@ -37,10 +37,27 @@ per-route priority. The structure leaves room for more stops; none is built.
 
 Every candidate passes the nine retail gates of
 [04 §10.2](../research/retail-executable-spec/04-units-orders-scripts-and-movement.md)
-before any branch runs: `cantbetransported`, carrier `canload`, carried count
-against `transportcapacity` (count, not summed size), candidate mover present,
-`transportsize` against the movement class footprint width, not airborne, the
-ground-carrier water gate, the submerged gate and the landed-float gate.
+before any branch runs: `cantbetransported`, carrier `canload`, candidate mover
+present, `transportsize` against the movement class footprint width, not
+airborne, the ground-carrier water gate, the submerged gate and the landed-float
+gate.
+
+Retail's third gate -- the carried count against `transportcapacity` -- is not
+asked, in either branch, because the count has no meaning on the path either
+branch takes. Retail tests it only where the ENGINE performs the attach. A
+ground or water carrier never goes that way: `Ground_Pickup` fires the carrier's
+`TransportPickup` callback and waits for the SCRIPT to attach through the COB
+transport opcode, and that opcode's shared commit tests liveness and ownership
+but never a count or a size. The deck is the script's, which is why stock
+CORTSHIP authors `transportcapacity=5` and carries seven or eight cormist, and
+ARMTSHIP authors 20 and carries seven. `transportmaxunits` / `TransMaxUnits` do
+not enter it at all: they have no recovered parser read
+([research/formats/fbi.md](../research/formats/fbi.md)).
+
+The one count that does survive is the AIR executor's empty-hold gate: a flying
+carrier must present an empty cargo list, so every aircraft is one piece per
+trip whatever its record says. That is a gate of the executor, and the Fast
+branch keeps it.
 
 The route layer adds no gate of its own and no relaxation. It asks the same
 `orders.TransportAdmit`, and the load commit still asks the mover, terrain and
@@ -86,9 +103,18 @@ job into the rectangle first, and no candidate is taken while it drives.
 Candidate order is nearest-first from the carrier's position, ties broken by
 allocation sequence. The promise is a deterministic order, not an optimal one.
 
-A carrier takes as many pieces as the retail count capacity allows in this
-visit, then leaves. It does not wait for a full hold: if the rectangle has
-nothing else it can take right now, it goes.
+A carrier takes as many pieces as its own deck allows in this visit -- a water
+or ground carrier one script hand-off at a time, a flying carrier one piece --
+then leaves. It does not wait for a full hold: if the rectangle has nothing else
+it can take right now, it goes.
+
+A lift is a hand-off, not a write. The dispatcher offers one piece to the
+carrier's script, which answers `TransportPickup` (or TA:ESC's
+`TransportPickup2` when the script carries both members of that pair) and
+performs the attach itself; the dispatcher stamps a deadline, watches the hold
+grow, and repeats the offer a bounded number of times before releasing the
+piece. Nothing in the dispatcher counts cargo entries -- the deck is the
+script's.
 
 ## 5. Unload: disperse
 
@@ -99,9 +125,39 @@ branches decide landing cells on different rhythms:
   chosen from the drop rectangle at that moment, and the next piece is only
   considered after this one has landed. A piece with no cell stays aboard and
   the route reports `No landing cell`.
-- **Fast**: the whole hold comes down as one batch. The candidate cell set is
-  built once for the batch, every piece takes a cell from it, and the set is
-  never refreshed mid-batch. A piece left without a cell stays aboard.
+- **Fast**: a ground or water carrier hands the set-down to its own script, one
+  piece at a time, exactly as the retail branch does -- `TransportUnload`, or
+  TA:ESC's `TransportDrop2` when the script carries the pair -- and the spot the
+  piece appears on is the script's choice, not the dispatcher's. What the
+  dispatcher does afterwards is the walk-out: every piece the hold no longer
+  carries is sent away from the hull in the tick it lands, so the drop box never
+  fills with its own deliveries. A scriptless carrier releases its hold by engine
+  instead, one legal cell at a time.
+
+  The dispatch side therefore reads "did the hold shrink", not "did it accept
+  my cell": the hold's snapshot is taken at the ask, and the difference between
+  the snapshot and the hold is what landed. A script that never detaches is
+  retried a bounded number of times; after that the engine releases the rest the
+  way it releases a scriptless carrier, rather than leave a full hold at sea.
+
+  A flying carrier still releases by engine: its empty-hold gate means it carries
+  one piece per trip, and no stock aircraft script answers an unload callback.
+
+### Stops are lamps
+
+A berth is not a second set of coordinates computed from the box: it is a lamp.
+
+The skin paints a run along each edge, inset from the rim by half a lamp plus the
+gap: both ends always get a lamp -- that is what puts one in each corner -- and
+the rest is spread evenly between them at a pitch of two berths. That run lives
+in `frame.RouteLampRun`, and the dispatcher asks the same function with the same
+inset and pitch (`routeSideLampSpots`), so the spot a carrier parks on is the lamp
+a player sees. A lone carrier takes the lamp nearest the middle of its edge; an
+edge too short for a second step offers only its two corners.
+
+The rail, the classification by medium and the even share of a side between
+classes still decide *which* edge a hull works; they no longer decide where along
+it the hull stands.
 
 Disperse means the route issues exactly one `Move_Ground` (or the matching
 water order) per piece, to a free cell inside the drop rectangle:
@@ -230,8 +286,6 @@ file written before the field existed reads as Retail, which is the default.
 
 ## 12. Open decisions
 
-- `TODO(question)`: whether the Fast branch relaxes the aerial empty-hold gate
-  so one aircraft can take its whole `transportcapacity` in a single batch. The
-  accounting gate is a property of the retail load executor, not of admission;
-  the Fast branch does not call that executor, so the relaxation is a policy
-  choice rather than a rule violation. Retail keeps the gate.
+- Settled: the Fast branch keeps the aerial empty-hold gate. A flying carrier is
+  one piece per trip in both branches; the count gate it used to answer was the
+  retail executor's, not a capacity rule, and is gone from both.

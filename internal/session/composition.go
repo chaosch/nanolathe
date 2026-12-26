@@ -3266,6 +3266,13 @@ type sessionTransportCommit struct {
 }
 
 // AttachCargo links cargo to carrier the way an accepted attach opcode does.
+//
+// The piece is the carrier script's own answer to QueryTransport, which is what
+// puts a flying carrier's cargo under its belly instead of at its origin:
+// retail asks that query in the air load executor's phase 2 and attaches on
+// whatever the script returns, falling back to the root piece (-1) when the
+// script is silent [04 §10.2]. A ground carrier's deck is placed by its own
+// script's attach opcode and never reaches this commit.
 func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
 	s := c.s
 	if s == nil || s.Movement == nil || s.Units == nil {
@@ -3273,7 +3280,13 @@ func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
 	}
 	s.scriptMovMu.Lock()
 	defer s.scriptMovMu.Unlock()
-	return s.Movement.ScriptAttachCargo(s.Units, carrier, cargo, -1, 1)
+	piece := -1
+	if u := s.Units.Unit(carrier); u != nil && u.Def != nil && u.Def.CanFly {
+		if bridge := u.ScriptBridge(); bridge != nil {
+			piece = int(bridge.QueryTransport().Values[0])
+		}
+	}
+	return s.Movement.ScriptAttachCargo(s.Units, carrier, cargo, piece, 1)
 }
 
 // CanUnload reports whether (x, z) is a site the unload itself would accept.

@@ -76,7 +76,7 @@ func (s *Session) publishCommunityHUD(u *units.Unit) frame.UnitHUDView {
 		}
 	}
 	out.TransportCapacity = uint32(u.Def.TransportCapacity)
-	out.SingleUnitFlyingTransport = u.Def.CanFly && out.TransportCapacity == 1
+	out.SingleUnitFlyingTransport = u.Def.CanFly
 	if s.Units != nil {
 		for _, handle := range u.Attachment.Cargo {
 			if child := s.Units.Unit(handle); child != nil && child.Attachment.Carrier == u.Handle {
