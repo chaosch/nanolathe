@@ -296,9 +296,9 @@ func (h *retailBattleHUD) drawTransportPanel(c *client.Client, b *battleSession)
 	fill(0, 0, pw, 1, routePanelInkLine)
 	fill(0, ph-1, pw, 1, routePanelInkLine)
 
-	b.routePanelText(c, h, i18n.T("Transport routes"), px+routePanelPad, py+2, routePanelNewX-routePanelPad-2, routePanelInkTitle)
+	b.routePanelText(c, h, i18n.T("Transport routes"), px+routePanelPad, py+2, routePanelNewX-routePanelPad-2, b.routePanelInkOf(c, h, routePanelInkTitle))
 	frame(routePanelNewX, 2, routePanelNewW, routePanelNewH, routePanelInkLine)
-	b.routePanelGlyph(c, h, "+", px+routePanelNewX+5, py+2, routePanelInkSet)
+	b.routePanelGlyph(c, h, "+", px+routePanelNewX+5, py+2, b.routePanelInkOf(c, h, routePanelInkSet))
 
 	for row := 0; row < routePanelRows; row++ {
 		r := &b.routeRows[row]
@@ -310,20 +310,20 @@ func (h *retailBattleHUD) drawTransportPanel(c *client.Client, b *battleSession)
 		h.drawRoutePanelSlot(c, b, r, routeBoxLoad, px+routePanelPad, py+slotY)
 		h.drawRoutePanelSlot(c, b, r, routeBoxDrop, px+routePanelSlot2X, py+slotY)
 		if r.members > 0 {
-			b.routePanelGlyph(c, h, itoaSmall(r.members), px+routePanelCountX+4, py+slotY+1, routePanelInkCount)
+			b.routePanelGlyph(c, h, itoaSmall(r.members), px+routePanelCountX+4, py+slotY+1, b.routePanelInkOf(c, h, routePanelInkCount))
 		}
 		var eye uint8 = routePanelInkEmpty
 		if r.hasLoad || r.hasDrop {
 			eye = routePanelInkLine
 		}
-		b.routePanelEye(c, h, px+routePanelEyeX+1, py+slotY+(routePanelSlotH-len(routePanelEyeRows))/2, eye)
-		b.routePanelGlyph(c, h, "x", px+routePanelDelX+7, py+slotY+1, routePanelInkDelete)
+		b.routePanelEye(c, h, px+routePanelEyeX+1, py+slotY+(routePanelSlotH-len(routePanelEyeRows))/2, b.routePanelInkOf(c, h, eye))
+		b.routePanelGlyph(c, h, "x", px+routePanelDelX+7, py+slotY+1, b.routePanelInkOf(c, h, routePanelInkDelete))
 	}
 
 	footY := routePanelHead + routePanelRows*routePanelRowH + 3
 	fill(routePanelPad, footY-3, pw-routePanelPad*2, 1, routePanelInkLine)
 	hint := i18n.T("Right-drag erases")
-	b.routePanelText(c, h, hint, px+routePanelPad, py+footY, pw-routePanelPad*2, routePanelInkHint)
+	b.routePanelText(c, h, hint, px+routePanelPad, py+footY, pw-routePanelPad*2, b.routePanelInkOf(c, h, routePanelInkHint))
 }
 
 // routePanelEyeRows is the locate control as pixels: a lens with a pupil, which
@@ -342,7 +342,7 @@ func (b *battleSession) routePanelEye(c *client.Client, h *retailBattleHUD, x, y
 	if c == nil {
 		return
 	}
-	colour := b.routePanelInkOf(c, h, ink)
+	colour := ink
 	const width = 9
 	for r := 0; r < len(routePanelEyeRows); r++ {
 		bits := routePanelEyeRows[r]
@@ -381,13 +381,14 @@ func (h *retailBattleHUD) drawRoutePanelSlot(c *client.Client, b *battleSession,
 	}
 	// An end that is not on the ground is lettered plain white: the line is
 	// there to be filled in, and the dim entry belongs to the eye, not the label.
-	ink := b.routePanelInkOf(c, h, routePanelInkIdle)
+	entry := uint8(routePanelInkIdle)
 	if set {
-		ink = b.routePanelInkOf(c, h, routePanelInkSet)
+		entry = routePanelInkSet
 	}
 	if armed {
-		ink = b.routePanelInkOf(c, h, routePanelInkArmed)
+		entry = routePanelInkArmed
 	}
+	ink := b.routePanelInkOf(c, h, entry)
 	c.UIFillRect(x, y, routePanelSlotW, 1, ink)
 	c.UIFillRect(x, y+routePanelSlotH-1, routePanelSlotW, 1, ink)
 	c.UIFillRect(x, y, 1, routePanelSlotH, ink)
@@ -418,12 +419,15 @@ func rowIndexOf(b *battleSession, r *routePanelRow) int {
 // face the 126-pixel rail was measured against.
 //
 // routePanelGlyph draws one short symbol (the plus, a member count, the cross).
+// ink is a palette entry that routePanelInkOf has already resolved: the helpers
+// here paint, they do not look colours up, so a caller can never send an entry
+// through the palette twice and get a different colour back.
 func (b *battleSession) routePanelGlyph(c *client.Client, h *retailBattleHUD, text string, x, y int, ink uint8) {
 	if c == nil || text == "" {
 		return
 	}
 	if tinyFace() != nil {
-		drawTinyText(c, text, x, y, b.routePanelInkOf(c, h, ink), c.UIFillRect)
+		drawTinyText(c, text, x, y, ink, c.UIFillRect)
 		return
 	}
 	// No textface assets installed: the panel keeps its cells and loses its
@@ -464,11 +468,11 @@ func (b *battleSession) routePanelText(c *client.Client, h *retailBattleHUD, tex
 		return
 	}
 	if tinyFace() != nil {
-		drawTinyText(c, routePanelFit(text, maxW), x, y, b.routePanelInkOf(c, h, ink), c.UIFillRect)
+		drawTinyText(c, routePanelFit(text, maxW), x, y, ink, c.UIFillRect)
 		return
 	}
 	if h != nil && h.primaryFont != nil {
-		c.UITextWidth(h.primaryFont, routePanelFit(text, maxW), x, y, maxW, b.routePanelInkOf(c, h, ink))
+		c.UITextWidth(h.primaryFont, routePanelFit(text, maxW), x, y, maxW, ink)
 	}
 }
 

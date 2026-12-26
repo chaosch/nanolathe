@@ -398,10 +398,8 @@ func crestEntry(logos *formats.GAF, sideName string) *formats.GAFEntry {
 	return nil
 }
 
-// crestFrames takes the ordinary raster of each frame as authored. The retail
-// logo frames are drawn on the side's own masonry plate rather than on a
-// transparent background, so a frame is a plate with the team colour laid on it,
-// and that is exactly what a badge set into the deck should be.
+// crestFrames returns each lobby colour's glyph with the plate it is drawn on
+// taken off, so the badge sits on the deck rather than on a plate of its own.
 func crestFrames(pal *palette.Tables, entry *formats.GAFEntry) []*formats.GAFFrame {
 	if entry == nil || pal == nil {
 		return nil
@@ -411,11 +409,16 @@ func crestFrames(pal *palette.Tables, entry *formats.GAFEntry) []*formats.GAFFra
 		if f.Frame == nil {
 			continue
 		}
-		// The crest is the frame as authored, plate and all. Cutting the plate out
-		// leaves the glyph with torn corners on every frame that has no transparent
-		// background to cut along, and a badge stamped on the owner's own masonry
-		// reads as a plate set into the deck, which is what it is.
-		out = append(out, f.Frame)
+		// The crest is the glyph alone. The retail logo is drawn on the side's own
+		// masonry and ships with no transparent background to cut along, so the
+		// plate is separated by colour and connectivity rather than by alpha:
+		// flood in from the frame border through pixels the size of the border
+		// colour, then keep only the islands that belong to the glyph.
+		frame := cutCrestPlate(pal, f.Frame)
+		if frame == nil || countOpaque(frame) < len(frame.Pixels)/20 {
+			frame = f.Frame
+		}
+		out = append(out, frame)
 	}
 	return out
 }
@@ -797,6 +800,8 @@ func drawRouteSkin(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 		// Inset by the lamp's own half plus the gap, so every lamp lies wholly
 		// inside the plate instead of straddling its edge.
 		inset := int64(routeLampWorld/2 + routeLampInsetWorld)
+		// The top and bottom runs carry the corners: their first and last lamps
+		// are the box's own four corners.
 		for _, px := range routeLampRun(x0+inset, x1-inset, routeLampPitch) {
 			top, topDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(px), int32(z0 + inset)})
 			bottom, bottomDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(px), int32(z1 - inset)})
@@ -804,7 +809,10 @@ func drawRouteSkin(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, topDepth), int(center)-lampW/2, int(top.Y)-lampW/2, lampW, viewW, viewH)
 			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, bottomDepth), int(center)-lampW/2, int(bottom.Y)-lampW/2, lampW, viewW, viewH)
 		}
-		for _, pz := range routeLampRun(z0+inset, z1-inset, routeLampPitch) {
+		// The side runs leave their ends alone: those two positions are the same
+		// two corner points the runs above already lit, and a lamp painted twice
+		// in the same place is a lamp that flickers against the water pass.
+		for _, pz := range routeLampRunSides(z0+inset, z1-inset, routeLampPitch) {
 			leftEdge, leftDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(x0 + inset), int32(pz)})
 			rightEdge, rightDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(x1 - inset), int32(pz)})
 			lx := left.X + int32(inset*boxScreenW/boxWorldW)
@@ -933,43 +941,53 @@ func sideOfOwner(cur *frame.Frame, owner uint8) uint8 {
 	return cur.Players[owner].Side
 }
 
-// routeLampRun returns the lamp positions along one axis. The run is anchored on
-// the middle of [lo,hi) and stepped outwards with an odd count, so the middle
-// lamp lands on the box's centre and a box that fits one berth shows three lamps
-// while a box that fits three shows seven. It never hangs over either end.
+// routeLampRun returns the lamp positions along one axis. Both ends always get
+// one — that is what puts a lamp in each corner of the box — and the rest is
+// spread evenly between them at the old pitch, so the run still reads as the
+// berth scale. A span too short to hold a second step carries only its two end
+// lamps rather than bunching a third one in the middle.
 func routeLampRun(lo, hi, step int64) []int64 {
 	if hi < lo || step <= 0 {
 		return nil
 	}
-	n := int((hi-lo)/step) + 1
-	if n%2 == 0 {
-		n--
+	span := hi - lo
+	if span == 0 {
+		return []int64{lo}
 	}
+	// Round to the nearest whole number of steps, then drop a step while the
+	// even spacing would crowd the lamps noticeably closer than the pitch: a span
+	// that only just fits a second step keeps its two end lamps instead.
+	n := int((span + step/2) / step)
 	if n < 1 {
 		n = 1
 	}
-	if n > 257 {
-		n = 257
+	for n > 1 && span/int64(n) < step*4/5 {
+		n--
 	}
-	first := (lo+hi)/2 - int64(n/2)*step
-	if first < lo {
-		first = lo
+	if n > 256 {
+		n = 256
 	}
-	for n > 1 && first+int64(n-1)*step > hi {
-		first -= step
-	}
-	if first < lo {
-		first = lo
-	}
-	out := make([]int64, 0, n)
-	for i := 0; i < n; i++ {
-		px := first + int64(i)*step
-		if px > hi {
+	out := make([]int64, 0, n+1)
+	for i := 0; i <= n; i++ {
+		// The last position is pinned to hi so the two ends are exact and the
+		// corners land on the corners.
+		if i == n {
+			out = append(out, hi)
 			break
 		}
-		out = append(out, px)
+		out = append(out, lo+int64(i)*span/int64(n))
 	}
 	return out
+}
+
+// routeLampRunSides is routeLampRun without the two end lamps, for the pair of
+// runs whose ends coincide with another pair's.
+func routeLampRunSides(lo, hi, step int64) []int64 {
+	run := routeLampRun(lo, hi, step)
+	if len(run) < 3 {
+		return nil
+	}
+	return run[1 : len(run)-1]
 }
 
 // routeDeckWade classifies the ground under a world point for the deck: zero is
@@ -1067,6 +1085,296 @@ func wadeDeckFrame(pal *palette.Tables, f *formats.GAFFrame, k float64, water [3
 		cache[index] = out.Pixels[i]
 	}
 	return &out
+}
+
+// routeCrestPlateSlack is how far a pixel may sit from the frame's border colour
+// and still count as plate: retail draws the badge on shaded masonry, so an
+// exact match would leave the plate's own edges behind.
+const routeCrestPlateSlack = 52
+
+// routeCrestEdgeBand, routeCrestEdgeSat and routeCrestEdgeLift describe the
+// plate's lit edge: within this many pixels of the frame border, a pixel this
+// colourless and this much brighter than the plate is the plate's own highlight
+// running along the frame, not badge. It only applies to a badge that carries
+// colour of its own — a badge in a grey lobby colour cannot be told apart from
+// the plate by colour at all, and is left as it comes.
+const (
+	routeCrestEdgeBand = 7
+	routeCrestEdgeSat  = 20
+	routeCrestEdgeLift = 10
+)
+
+// routeCrestIslandShare is how big a leftover island has to be, as a fraction of
+// the badge itself, to be part of the badge. The plate's shading leaves islands
+// of its own that the border flood cannot reach — a lit corner here, a shadowed
+// step there — and they are a few percent of the glyph, so they go.
+const routeCrestIslandShare = 0.25
+
+// cutCrestPlate separates the glyph from the masonry plate it is drawn on. The
+// plate is the region of border-coloured pixels connected to the frame border;
+// the glyph, its outline and anything the glyph encloses are not reachable from
+// the border through plate-coloured pixels, so they stay. Whatever is left is
+// then held to routeCrestIslandShare, so the plate's own shaded leftovers go.
+func cutCrestPlate(pal *palette.Tables, f *formats.GAFFrame) *formats.GAFFrame {
+	if pal == nil || f == nil || len(f.Pixels) == 0 {
+		return nil
+	}
+	w, h := int(f.Width), int(f.Height)
+	if w <= 0 || h <= 0 || len(f.Pixels) < w*h {
+		return nil
+	}
+	opaque := func(i int) bool {
+		if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+			return false
+		}
+		return pal.Base[f.Pixels[i]][3] != 0
+	}
+	var ref [3]int
+	n := 0
+	for x := 0; x < w; x++ {
+		for _, i := range [2]int{x, (h-1)*w + x} {
+			if !opaque(i) {
+				continue
+			}
+			c := pal.Base[f.Pixels[i]]
+			ref[0] += int(c[0])
+			ref[1] += int(c[1])
+			ref[2] += int(c[2])
+			n++
+		}
+	}
+	for y := 0; y < h; y++ {
+		for _, i := range [2]int{y * w, y*w + w - 1} {
+			if !opaque(i) {
+				continue
+			}
+			c := pal.Base[f.Pixels[i]]
+			ref[0] += int(c[0])
+			ref[1] += int(c[1])
+			ref[2] += int(c[2])
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	for k := range ref {
+		ref[k] /= n
+	}
+	plate := make([]bool, w*h)
+	for i := range plate {
+		if !opaque(i) {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		d := 0
+		for k := 0; k < 3; k++ {
+			v := int(c[k]) - ref[k]
+			if v < 0 {
+				v = -v
+			}
+			if v > d {
+				d = v
+			}
+		}
+		plate[i] = d <= routeCrestPlateSlack
+	}
+	cut := make([]bool, w*h)
+	queue := make([]int, 0, w*h)
+	push := func(i int) {
+		if plate[i] && !cut[i] {
+			cut[i] = true
+			queue = append(queue, i)
+		}
+	}
+	for x := 0; x < w; x++ {
+		push(x)
+		push((h-1)*w + x)
+	}
+	for y := 0; y < h; y++ {
+		push(y * w)
+		push(y*w + w - 1)
+	}
+	for head := 0; head < len(queue); head++ {
+		i := queue[head]
+		x, y := i%w, i/w
+		if x > 0 {
+			push(i - 1)
+		}
+		if x+1 < w {
+			push(i + 1)
+		}
+		if y > 0 {
+			push(i - w)
+		}
+		if y+1 < h {
+			push(i + w)
+		}
+	}
+	keep := make([]bool, w*h)
+	for i := range keep {
+		keep[i] = opaque(i) && !cut[i]
+	}
+	keepBadgeIslands(keep, w, h, routeCrestIslandShare)
+	stripCrestLitEdge(keep, pal, f, w, h, ref)
+	keepBadgeIslands(keep, w, h, routeCrestIslandShare)
+	out := *f
+	out.Pixels = make([]byte, len(f.Pixels))
+	copy(out.Pixels, f.Pixels)
+	out.Transparent = make([]bool, len(f.Pixels))
+	for i := range out.Transparent {
+		out.Transparent[i] = !keep[i]
+	}
+	return &out
+}
+
+// stripCrestLitEdge takes the plate's lit edge off the border of the frame. The
+// flood cannot reach it: retail draws it brighter than the plate it bounds, so
+// it sits outside the border colour, and it touches the glyph, so holding to the
+// badge's own islands keeps it. It is bounded, though — a colourless band within
+// routeCrestEdgeBand of the frame border, brighter than the plate — and that is
+// what this drops, but only when the badge has colour to spare. In a grey lobby
+// colour the glyph is the same colour as the edge it sits near, so nothing here
+// can separate them and the frame is left alone.
+func stripCrestLitEdge(keep []bool, pal *palette.Tables, f *formats.GAFFrame, w, h int, ref [3]int) {
+	if pal == nil || f == nil || len(keep) < w*h {
+		return
+	}
+	colour, lift := 0, 0
+	for i := 0; i < w*h; i++ {
+		if !keep[i] {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		colour += routeCrestSaturation(c)
+		lift++
+	}
+	if lift == 0 || colour/lift < routeCrestEdgeSat {
+		return
+	}
+	refLum := (ref[0] + ref[1] + ref[2]) / 3
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := y*w + x
+			if !keep[i] {
+				continue
+			}
+			if minInt(minInt(x, w-1-x), minInt(y, h-1-y)) >= routeCrestEdgeBand {
+				continue
+			}
+			c := pal.Base[f.Pixels[i]]
+			if routeCrestSaturation(c) >= routeCrestEdgeSat {
+				continue
+			}
+			if (int(c[0])+int(c[1])+int(c[2]))/3 <= refLum+routeCrestEdgeLift {
+				continue
+			}
+			keep[i] = false
+		}
+	}
+}
+
+// routeCrestSaturation is the distance between a colour's brightest and dimmest
+// channel: zero for anything on the grey axis, and the plate and its lit edge
+// are both on it.
+func routeCrestSaturation(c [4]uint8) int {
+	hi, lo := int(c[0]), int(c[0])
+	for _, v := range []int{int(c[1]), int(c[2])} {
+		if v > hi {
+			hi = v
+		}
+		if v < lo {
+			lo = v
+		}
+	}
+	return hi - lo
+}
+
+// minInt is the smaller of two ints.
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// keepBadgeIslands keeps only the islands that belong to the badge: the largest
+// one and anything at least share of it. A glyph split into separate strokes
+// keeps its pieces; the plate's leftovers, a few percent of the glyph, go.
+func keepBadgeIslands(keep []bool, w, h int, share float64) {
+	if share <= 0 {
+		return
+	}
+	seen := make([]bool, w*h)
+	var sizes []int
+	var members [][]int
+	island := make([]int, 0, 64)
+	queue := make([]int, 0, 64)
+	for start := range keep {
+		if !keep[start] || seen[start] {
+			continue
+		}
+		island = island[:0]
+		queue = queue[:0]
+		seen[start] = true
+		queue = append(queue, start)
+		for head := 0; head < len(queue); head++ {
+			i := queue[head]
+			island = append(island, i)
+			x, y := i%w, i/w
+			if x > 0 && keep[i-1] && !seen[i-1] {
+				seen[i-1] = true
+				queue = append(queue, i-1)
+			}
+			if x+1 < w && keep[i+1] && !seen[i+1] {
+				seen[i+1] = true
+				queue = append(queue, i+1)
+			}
+			if y > 0 && keep[i-w] && !seen[i-w] {
+				seen[i-w] = true
+				queue = append(queue, i-w)
+			}
+			if y+1 < h && keep[i+w] && !seen[i+w] {
+				seen[i+w] = true
+				queue = append(queue, i+w)
+			}
+		}
+		members = append(members, append([]int(nil), island...))
+		sizes = append(sizes, len(island))
+	}
+	largest := 0
+	for _, n := range sizes {
+		if n > largest {
+			largest = n
+		}
+	}
+	if largest == 0 {
+		return
+	}
+	floor := int(float64(largest) * share)
+	for i, n := range sizes {
+		if n >= floor {
+			continue
+		}
+		for _, px := range members[i] {
+			keep[px] = false
+		}
+	}
+}
+
+// countOpaque counts the pixels a frame would actually stamp.
+func countOpaque(f *formats.GAFFrame) int {
+	if f == nil {
+		return 0
+	}
+	n := 0
+	for i := range f.Pixels {
+		if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // wadeTintFrame folds a frame onto the water colour with no contrast push: the
