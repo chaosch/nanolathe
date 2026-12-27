@@ -18,6 +18,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/world"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
@@ -152,7 +153,7 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 		}
 	}
 	if loaded > 0 {
-		if !s.routeInReach(r.Drop, u) {
+		if !s.routeAtDrop(u, r) {
 			s.routeHullTo(r, u, r.Drop, tick, slot)
 			return false
 		}
@@ -215,6 +216,72 @@ func (s *Session) routeInReach(box orders.RouteRect, u *units.Unit) bool {
 	return box.Near(u.X, u.Z, routeFetchRange(u))
 }
 
+// routeAtDrop reports whether a carrier may release its hold here. The box has
+// to be inside the arm first -- a hull that is still over its load box is not
+// delivering anything. Past that the two classes differ: a hull sets a piece
+// down beside itself, while an aircraft lets go of it straight down, so what
+// matters is whether there is a legal cell under it as it flies at the dry stop.
+// Any legal cell it passes over is a delivery: waiting for the stop itself made
+// the hull carry a full hold across the whole yard.
+func (s *Session) routeAtDrop(u *units.Unit, r *orders.TransportRoute) bool {
+	if u != nil && u.Def != nil && u.Def.CanFly {
+		// Being over the box is not being at the stop. A hull that lets go as
+		// soon as it is over any legal cell unloads out ahead of itself, which is
+		// what the owner kept seeing: it has to have arrived at the dry stop
+		// before the hold opens [routeOverAirStop].
+		return s.routeOverAirStop(u, r)
+	}
+	return s.routeInReach(r.Drop, u)
+}
+
+// routeAirStopWorld is how close an aircraft has to be to the lamp it unloads
+// at before the hold opens. One cell: the piece is set down on the stop itself.
+// Retail's 0x30 is the ring a pass lifts a *moving* piece from; a lamp run is
+// pitched at two berths, so that ring covers every lamp on an edge and the hull
+// would release in whichever cell it crossed first.
+const routeAirStopWorld = numeric.Fixed(int64(16) << 16)
+
+// routeOverAirStop reports whether an aircraft is at the stop it unloads at: in
+// the drop box, over ground, and within the arrival radius of the dry lamp it
+// was sent to. All three are needed. "In the box" alone lets a hull crossing the
+// yard open its hold over the first legal cell it meets, and the piece lands
+// ahead of the aircraft instead of under it -- the hull unloads before it has
+// arrived.
+func (s *Session) routeOverAirStop(u *units.Unit, r *orders.TransportRoute) bool {
+	if u == nil || r == nil {
+		return false
+	}
+	if !r.Drop.Contains(u.X, u.Z) {
+		return false
+	}
+	x, z, ok := s.routeAirDropRamp(r, u)
+	if !ok {
+		return false
+	}
+	dx := int64(u.X - x)
+	dz := int64(u.Z - z)
+	lim := int64(routeAirStopWorld)
+	return dx*dx+dz*dz <= lim*lim
+}
+
+// routeWetCell reports whether the plot cell under a point sits at or below the
+// sea line. It reads the cell's own height rather than the interpolated one: on
+// a beach the interpolation dips below the waterline a cell or two inland, and
+// judging by it refused sand a piece could stand on. The cell height is the
+// ground the piece would occupy.
+func (s *Session) routeWetCell(x, z numeric.Fixed) bool {
+	if s == nil || s.World == nil || s.World.Plot == nil || s.World.CellW <= 0 || s.World.CellH <= 0 {
+		return false
+	}
+	cx := world.WorldToCell(x)
+	cz := world.WorldToCell(z)
+	if cx < 0 || cz < 0 || cx >= s.World.CellW || cz >= s.World.CellH {
+		return true
+	}
+	h := s.World.Plot[int(cz)*int(s.World.CellW)+int(cx)].Height()
+	return h <= s.World.SeaLevel
+}
+
 // routeHullTo brings a hull alongside a box. The goal is the closest point on
 // the rim pushed off by the berth stand: a bank box is never inside a hull's
 // footprint, so the hull sails to the edge it can reach instead of at a centre
@@ -224,8 +291,16 @@ func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box order
 		return false
 	}
 	if u.Def != nil && u.Def.CanFly {
-		// An air carrier needs no berth: it hovers over the box and must not hold
-		// water or ground a hull would otherwise use, so it aims at the middle.
+		// An air carrier needs no water to stand on, but its cargo needs ground
+		// to stand on: over the drop box it aims at the dry side's lamp run
+		// rather than the middle, so the pass that releases is the pass over land
+		// [routeAirDropRamp]. Over the load box it still aims at the middle --
+		// there is nothing to stand a piece on, only something to pick up.
+		if routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load) {
+			if x, z, ok := s.routeAirDropRamp(r, u); ok {
+				return s.routeMoveTo(u, x, z, u.Y, tick)
+			}
+		}
 		cx, cz := box.Center()
 		return s.routeMoveTo(u, cx, cz, u.Y, tick)
 	}
@@ -779,6 +854,100 @@ func sideNormal(side int) (int64, int64) {
 		return -1, 0
 	}
 	return 0, -1
+}
+
+// routeAirDropRamp is where an aircraft sets a piece down: a lamp on the dry
+// side of the drop box. A keel hull is berthed on the water side because that is
+// where it can float; an aircraft has no such constraint and its cargo has the
+// opposite one -- the piece has to stand up. The owner's rule is therefore the
+// far side from the water, and the spot itself is the skin's lamp, exactly as a
+// hull's berth is, so the pass that drops is the pass over dry land.
+func (s *Session) routeAirDropRamp(r *orders.TransportRoute, u *units.Unit) (numeric.Fixed, numeric.Fixed, bool) {
+	if s == nil || r == nil || u == nil {
+		return 0, 0, false
+	}
+	// The stop is fixed the first time it is asked for and then kept, like a
+	// berth: asking for "the nearest dry lamp" every tick answered with a
+	// different lamp as the hull crossed the box, and a lamp at two berths pitch
+	// means every cell in the box is within the arrival radius of one of them --
+	// so the hold opened wherever the hull happened to be.
+	if s.routeAirStops != nil {
+		if p, ok := s.routeAirStops[u.Handle]; ok {
+			if r.Drop.Contains(p[0], p[1]) && !s.routeWetCell(p[0], p[1]) {
+				return p[0], p[1], true
+			}
+			delete(s.routeAirStops, u.Handle)
+		}
+	}
+	box := r.Drop
+	var bestX, bestZ numeric.Fixed
+	bestD := int64(-1)
+	near := routeFetchRange(u)
+	for _, side := range s.routeMatchingSides(r, box, false, u) {
+		for _, p := range routeSideLampSpots(box, side) {
+			// The lamp itself has to stand on land: a box drawn across the
+			// waterline can hide a wet lamp on an otherwise dry edge, and the
+			// piece would be released into the sea it is meant to avoid.
+			if !s.routeDry(p[0], p[1]) {
+				continue
+			}
+			d := int64(p[0]-u.X)*int64(p[0]-u.X) + int64(p[1]-u.Z)*int64(p[1]-u.Z)
+			if bestD >= 0 && d >= bestD {
+				continue
+			}
+			// The spot has to sit by the rim, like a berth: a lamp that fell off
+			// the side it belongs to is not a stop.
+			if !box.Near(p[0], p[1], routeBerthStand+near) {
+				continue
+			}
+			bestX, bestZ, bestD = p[0], p[1], d
+		}
+	}
+	if bestD < 0 {
+		return 0, 0, false
+	}
+	if s.routeAirStops == nil {
+		s.routeAirStops = make(map[pool.Handle][2]numeric.Fixed, 4)
+	}
+	s.routeAirStops[u.Handle] = [2]numeric.Fixed{bestX, bestZ}
+	return bestX, bestZ, true
+}
+
+// routeDropSpot is the cell a piece is released at. An aircraft lets its hold go
+// straight down, so the cell under the hull is the answer whenever it is legal
+// ground inside the drop box or within two cells of its rim: that is the piece
+// appearing under the hull the player is watching. A hull over the water inside
+// that box, or short of it, falls back to the dry stop it is flying at -- the
+// lamp run on the far side from the water [routeAirDropRamp] -- and anything
+// this refuses (a dock standing on the lamp, a box with no dry side at all)
+// falls through to the box search, which ranks legal cells from the hull.
+func (s *Session) routeDropSpot(u *units.Unit, r *orders.TransportRoute) (numeric.Fixed, numeric.Fixed, bool) {
+	if u != nil && u.Def != nil && u.Def.CanFly && len(u.Attachment.Cargo) > 0 {
+		// The cell under the hull, and only that cell, and only once the hull has
+		// arrived at its dry stop: the piece appears where the player is watching
+		// the aircraft, so it never travels sideways, and it never appears before
+		// the aircraft is there. It is not footprint-tested -- the hull is
+		// standing on it, and its own footprint would refuse every one of them.
+		if s.routeOverAirStop(u, r) {
+			// The stop itself when the cell under the hull is wet: the lamps sit
+			// inset from the rim, so a hull hovering over a stop can have a corner
+			// of a wet cell beneath its centre. One cell of offset is still the
+			// piece going straight down at the aircraft.
+			if !s.routeWetCell(u.X, u.Z) {
+				return u.X, u.Z, true
+			}
+			if x, z, ok := s.routeAirDropRamp(r, u); ok {
+				return x, z, true
+			}
+			return 0, 0, false
+		}
+		// Nothing legal under the hull: hold the piece and keep flying at the dry
+		// stop. Releasing it on the stop instead would put it down away from the
+		// hull, which on screen is the hold being flung out of the plane before
+		// the plane has arrived -- the one thing a vertical release may not do.
+		return 0, 0, false
+	}
+	return s.routeUnloadSite(u, r)
 }
 
 // routeMatchingSides lists the sides whose outside is the medium this class
@@ -1800,7 +1969,7 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 		if cargo == nil || cargo.Dying {
 			break
 		}
-		x, z, ok := s.routeUnloadSite(u, r)
+		x, z, ok := s.routeDropSpot(u, r)
 		if !ok {
 			break
 		}
@@ -1813,8 +1982,10 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 	if dropped == 0 {
 		return false
 	}
-	// This visit's hold is delivered: the wait clock restarts at the next lift.
+	// This visit's hold is delivered: the wait clock restarts at the next lift,
+	// and the aircraft picks its stop afresh on the way back.
 	delete(s.routeHoldAt, u.Handle)
+	delete(s.routeAirStops, u.Handle)
 	// Walk the pieces straight out, away from the hull, in the same tick they
 	// land: the drop box never fills with its own deliveries, and no piece is
 	// left standing where the next hold has to go.

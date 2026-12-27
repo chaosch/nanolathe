@@ -157,6 +157,35 @@ branches decide landing cells on different rhythms:
   A flying carrier still releases by engine: its empty-hold gate means it carries
   one piece per trip, and no stock aircraft script answers an unload callback.
 
+An aircraft releases on the far side from the water, and it releases straight
+down. A keel hull is berthed on the water side because that is where it floats;
+cargo needs the opposite, so the hull is steered at the lamp run on the drop
+box's dry edge rather than at the middle it happens to pass over, and that lamp
+must itself stand on land, so a box drawn across the waterline cannot aim the
+hull at a wet stop [routeAirDropRamp].
+
+The release happens at the stop, and then straight down. Three things gate it:
+
+- the aircraft is inside the drop rectangle -- a ring around the box is not the
+  box, and opening the hold as the hull comes near is the fling this rule exists
+  to stop;
+- it has arrived at its stop, one cell from the lamp, not merely somewhere over
+  the box. The stop is fixed on the first ask and then kept, like a berth: asking
+  for "the nearest dry lamp" every tick answered with a different lamp as the
+  hull crossed, and a lamp run pitched at two berths puts one inside the arrival
+  radius of every cell in a small box [routeAirStops];
+- the piece goes down under the fuselage, in the cell the hull is over, so it
+  appears exactly where the player is watching the aircraft. That cell is not
+  footprint-tested -- the hull is standing on it and its own footprint would
+  refuse every one -- and when it is wet (a lamp sits inset from the rim, so a
+  corner of a wet cell can be under a hovering hull) the piece is set down on the
+  stop itself, one cell away at most [routeDropSpot, routeOverAirStop,
+  routeWetCell].
+
+There is no fallback that reaches for a cell away from the hull: a hull that has
+not arrived holds its cargo and flies on.
+
+
 ### Stops are lamps
 
 A berth is not a second set of coordinates computed from the box: it is a lamp.

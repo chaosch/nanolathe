@@ -3324,6 +3324,15 @@ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z num
 	}
 	s.scriptMovMu.Lock()
 	defer s.scriptMovMu.Unlock()
+	// An aircraft lets a piece go straight down. The full placement rules push a
+	// piece out from under the fuselage onto a neighbour cell -- they were
+	// written for a piece choosing its own spot -- and that is the cargo
+	// appearing beside the aircraft rather than under it.
+	if c := s.Units.Unit(carrier); c != nil && c.Def != nil && c.Def.CanFly {
+		if ok, _ := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z); ok {
+			return true
+		}
+	}
 	if ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z); ok {
 		return true
 	}

@@ -3,8 +3,8 @@ package session
 import (
 	"testing"
 
-	"github.com/nanolathe-gg/nanolathe/internal/movement"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
+	"github.com/nanolathe-gg/nanolathe/internal/movement"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
@@ -70,9 +70,10 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
 	s.World.Plot = make([]world.PlotCell, 32*32)
 	for i := range s.World.Plot {
-		// Flat ground at zero with the feature slot empty: a cell with a feature
-		// index is occupied and would refuse every drop, and a filled height
-		// byte would read as a cliff.
+		// Flat land above the sea line with the feature slot empty: a cell with a
+		// feature index is occupied and would refuse every drop, and a height at
+		// the sea line reads as water, which an aircraft may not release over.
+		s.World.Plot[i][4] = 4
 		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
 	}
 	_ = s.World.ApplySchema(nil, 0)
@@ -1094,5 +1095,300 @@ func TestTwoRoutesOverOneBoxPairSplitTheEdges(t *testing.T) {
 	if pa[0] != pb[0] || pa[1] == pb[1] {
 		t.Fatalf("marks %d,%d and %d,%d do not straddle the box",
 			int(pa[0])>>20, int(pa[1])>>20, int(pb[0])>>20, int(pb[1])>>20)
+	}
+}
+
+// An aircraft sets its cargo down on the far side from the water, but it sets it
+// down *under itself*: the dry lamp run is where it flies and where it will be
+// when the ground beneath it is legal, not a cell it can reach out to. A hull
+// over the sea band of its own drop box therefore keeps its hold.
+func TestFastLegAirCarrierDropsOverTheDrySide(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	// Two cells of sea along the low z edge, land everywhere else: the drop box
+	// at (200,0)-(264,64) then touches water on that edge only.
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][4] = 4
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	for cz := 0; cz < 2; cz++ {
+		for cx := 0; cx < int(s.World.CellW); cx++ {
+			s.World.Plot[cz*int(s.World.CellW)+cx][4] = 0
+		}
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	r := s.routes.Route(id)
+	u := s.Units.Unit(plane)
+	u.Attachment.Cargo = append(u.Attachment.Cargo, cargo)
+
+	// Over the sea band: no release, however legal the dry stop is.
+	if _, _, ok := s.routeDropSpot(u, r); ok {
+		t.Fatal("released over water instead of holding the piece")
+	}
+	// The dry stop is still where the hull is steered: lamps sit routeLampInset
+	// inside the rim, so the dry edge's run is at z = 64-12 = 52.
+	_, stopZ, stopOK := s.routeAirDropRamp(r, u)
+	if !stopOK {
+		t.Fatal("no dry lamp: the ramp must exist on a box with three dry edges")
+	}
+	if want := numeric.Fixed(int64(52) << 16); stopZ != want {
+		t.Fatalf("ramp z = %d, want %d (the dry edge, away from the water)", stopZ, want)
+	}
+	// Over the stop: the piece goes straight down, at the hull, not at the lamp
+	// it was aimed at.
+	u.X, u.Z = numeric.FixedFromInt(220), stopZ
+	x, z, ok := s.routeDropSpot(u, r)
+	if !ok {
+		t.Fatal("no drop spot over the dry stop")
+	}
+	if x != u.X || z != u.Z {
+		t.Fatalf("drop spot (%d,%d), want the hull's own cell (%d,%d)", x, z, u.X, u.Z)
+	}
+}
+
+// A box with no dry edge has nowhere to steer to, and an aircraft still may not
+// release on water: it holds the piece. Nothing here searches the box for a cell
+// the hull can reach out to -- that is the fling this rule exists to stop.
+func TestFastLegAirCarrierHoldsTheHoldOverOpenWater(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+	u.Attachment.Cargo = append(u.Attachment.Cargo, cargo)
+	if _, _, ok := s.routeAirDropRamp(s.routes.Route(id), u); ok {
+		t.Fatal("open water has a dry ramp")
+	}
+	if _, _, ok := s.routeDropSpot(u, s.routes.Route(id)); ok {
+		t.Fatal("released over open water")
+	}
+}
+
+// A release is vertical: an aircraft opens its hold only with legal ground under
+// the fuselage and the drop box under it too. This is the run the owner saw as
+// the hull flinging its hold out before it had arrived.
+func TestFastLegAirCarrierReleasesOnlyUnderItself(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][4] = 4
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	for cz := 0; cz < 2; cz++ {
+		for cx := 0; cx < int(s.World.CellW); cx++ {
+			s.World.Plot[cz*int(s.World.CellW)+cx][4] = 0
+		}
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	r := s.routes.Route(id)
+	u := s.Units.Unit(plane)
+	u.Attachment.Cargo = append(u.Attachment.Cargo, cargo)
+
+	// Over the sea band of its own drop box: the hold stays.
+	if s.routeAtDrop(u, r) {
+		t.Fatal("released over water inside the drop box")
+	}
+	// Over land inside the box: it goes, and it goes at the hull.
+	u.X, u.Z = numeric.FixedFromInt(220), numeric.FixedFromInt(40)
+	if !s.routeAtDrop(u, r) {
+		t.Fatal("would not release over dry ground")
+	}
+	if x, z, ok := s.routeDropSpot(u, r); !ok || x != u.X || z != u.Z {
+		t.Fatalf("drop spot (%d,%d), want the hull's own cell (%d,%d)", x, z, u.X, u.Z)
+	}
+	// One cell outside the rim, on dry ground: still not in the drop area, so
+	// still no release. This is the case the owner reported -- the hull opening
+	// its hold as it came near the box rather than once it was inside it.
+	u.X, u.Z = numeric.FixedFromInt(272), numeric.FixedFromInt(40)
+	if s.routeAtDrop(u, r) {
+		t.Fatal("released with the hull one cell outside the drop box")
+	}
+}
+
+// The piece has to appear under the aircraft. The full placement rules push a
+// released piece out from under the hull onto a neighbouring cell, which is the
+// cargo showing up beside the plane; the aircraft release goes straight down and
+// the piece is left standing there for the tick it lands on.
+func TestFastLegAirCarrierSetsThePieceDownUnderItself(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][4] = 4
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+	// The fixture map clamps a creation point it cannot walk into; the hull is
+	// placed by hand so the run starts where the test says it does.
+	u.X, u.Z = numeric.FixedFromInt(220), numeric.FixedFromInt(40)
+	u.Attachment.Cargo = append(u.Attachment.Cargo, cargo)
+	c := s.Units.Unit(cargo)
+	c.Attachment.Carrier = plane
+
+	if !s.routeAtDrop(u, s.routes.Route(id)) {
+		t.Fatal("the hull is not read as being over the drop area")
+	}
+	// The release itself, without the route's walk-out: the piece must land on
+	// the hull's own coordinates, not on a neighbour cell a footprint test
+	// shoved it onto.
+	commit := sessionTransportCommit{s: s}
+	if !commit.DetachCargo(u.Handle, cargo, u.X, u.Z) {
+		t.Fatal("the release was refused over dry ground inside the box")
+	}
+	if c.X != u.X || c.Z != u.Z {
+		t.Fatalf("piece at (%d,%d), want under the hull (%d,%d)", c.X, c.Z, u.X, u.Z)
+	}
+}
+
+// The hold opens at the stop, not over the first legal cell the hull crosses.
+// The stop is fixed on the first ask and then kept, and the arrival is one cell,
+// so a hull crossing the middle of a big box has not arrived at anything yet.
+func TestFastLegAirCarrierWaitsForItsStop(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][4] = 4
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(232), numeric.FixedFromInt(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(232), numeric.FixedFromInt(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	r := s.routes.Route(id)
+	u := s.Units.Unit(plane)
+	u.X, u.Z = numeric.FixedFromInt(232), numeric.FixedFromInt(32)
+	u.Attachment.Cargo = append(u.Attachment.Cargo, cargo)
+
+	// Mid-box, on dry ground, four lamps three cells away: not arrived.
+	if s.routeAtDrop(u, r) {
+		t.Fatal("released in the middle of the box, away from its stop")
+	}
+	// On the stop: it goes.
+	x, z, ok := s.routeAirDropRamp(r, u)
+	if !ok {
+		t.Fatal("no stop")
+	}
+	u.X, u.Z = x, z
+	if !s.routeAtDrop(u, r) {
+		t.Fatal("would not release on its stop")
+	}
+	// And the stop is the same one on the next ask, not the lamp nearest to
+	// wherever the hull has drifted to.
+	if x2, z2, _ := s.routeAirDropRamp(r, u); x2 != x || z2 != z {
+		t.Fatalf("stop moved from (%d,%d) to (%d,%d)", x, z, x2, z2)
 	}
 }

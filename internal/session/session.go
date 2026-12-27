@@ -282,6 +282,11 @@ type Session struct {
 	// is set down on top of the last one. Simulation state by tick, pruned as
 	// each piece leaves, so the map stays as small as the holds in flight.
 	routeDropped map[pool.Handle]routeDroppedPiece
+	// routeAirStops is the lamp each aircraft has fixed as its unload stop for
+	// the trip it is on [routeAirDropRamp]. Asking again every tick picked a
+	// different lamp as the hull crossed the box, and a lamp at two berths pitch
+	// puts one inside the arrival radius of every cell in a small box.
+	routeAirStops map[pool.Handle][2]numeric.Fixed
 	// routeLogTick is the tick the dispatcher is running on, read by the state
 	// diagnostics line. Presentation only, like routeStates.
 	routeLogTick uint32
