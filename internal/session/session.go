@@ -263,6 +263,11 @@ type Session struct {
 	// dispatcher holds about a lift in progress [04 R-AIR-01 §9]. Simulation
 	// state by tick and rebuilt from the world on load, like routeHoldAt.
 	routePickWait map[pool.Handle]routePickWait
+	// routeChase is, per aircraft, the piece it is flying at and how far away
+	// that piece was last tick. Locking the mark is what keeps a hull from
+	// re-picking its target every tick while a box full of pieces drifts; the
+	// last distance is what lets an overflight still take what it passed.
+	routeChase map[pool.Handle]routeChaseRec
 	// routeDropWait is the unload half of the same hand-off: the pieces the
 	// carrier's own unload callback was asked to set down, taken as the hold's
 	// snapshot at the ask, so the landing can be read off the list that shrank

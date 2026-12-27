@@ -83,12 +83,12 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
 	s.Movement.BindWorld(s.Units)
 
-	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20))
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(int64(22+i*2))); err != nil {
+		if _, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(int64(56+i*4))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -101,9 +101,22 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 	}
 	s.setTransportLeg(TransportLegFast)
 	u := s.Units.Unit(plane)
+	// The hull only lifts what is under its fuselage [04 §10.2 VTOL_Pickup
+	// phase 1], and this fixture runs no flight model, so a pass is staged by
+	// putting the hull over the piece the route picked.
+	flyOver := func() {
+		t.Helper()
+		cand := s.routeNextLoad(s.routes.Route(id), u)
+		if cand == nil {
+			t.Fatal("no piece on offer")
+		}
+		u.X, u.Z = cand.X, cand.Z
+	}
 
-	// Trip one: lift the first piece where it stands.
+	// Trip one: the hull is sent for a piece, then arrives over it.
 	s.stepTransportRoutes(1)
+	flyOver()
+	s.stepTransportRoutes(2)
 	if got := len(u.Attachment.Cargo); got != 1 {
 		t.Fatalf("first load: hold %d, want 1", got)
 	}
@@ -116,10 +129,109 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 		t.Fatalf("first drop: hold %d, want 0", got)
 	}
 	// Trip two: back to the box, and it must load again rather than idle.
-	u.X, u.Z = numeric.FixedFromInt(30), numeric.FixedFromInt(20)
+	u.X, u.Z = numeric.FixedFromInt(30), 0
 	s.stepTransportRoutes(3)
+	flyOver()
+	s.stepTransportRoutes(4)
 	if got := len(u.Attachment.Cargo); got != 1 {
 		t.Fatalf("second load: hold %d, want 1 — the carrier stopped after one trip", got)
+	}
+}
+func TestFastLegAirCarrierOnlyLiftsUnderTheFuselage(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	// Fifty-six world units apart: three and a half cells, outside the 0x30
+	// arrival radius the pass stops at, and still inside the load box.
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(56)); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+
+	// Short of the radius: no lift, and the hull is sent toward the piece.
+	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 0 {
+		t.Fatalf("lifted from across the box: hold %d, want 0", got)
+	}
+	// Over it: the pass takes it, wherever the route decided the piece stands.
+	cand := s.routeNextLoad(s.routes.Route(id), u)
+	if cand == nil {
+		t.Fatal("no piece on offer")
+	}
+	u.X, u.Z = cand.X, cand.Z
+	s.stepTransportRoutes(2)
+	if got := len(u.Attachment.Cargo); got != 1 {
+		t.Fatalf("over the piece: hold %d, want 1", got)
+	}
+}
+
+// A cruising hull overshoots the mark it was aimed at. Once it is through the
+// pass -- inside twice the arrival radius and opening the range again -- the
+// piece is taken, instead of the hull turning back for a second run. This is the
+// run that made the pass "take forever" when the ring was one cell wide.
+func TestFastLegAirCarrierTakesThePieceItFlewPast(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(36))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+
+	// Past the piece and opening the range: the hull last saw it thirty units
+	// away and is now eighty out, which is inside twice the arrival radius.
+	u.X, u.Z = numeric.FixedFromInt(30), numeric.FixedFromInt(-24)
+	s.routeChase = map[pool.Handle]routeChaseRec{
+		u.Handle: {cargo: cargo, dist2: 30 * 30},
+	}
+	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 1 {
+		t.Fatalf("flew past the piece: hold %d, want 1", got)
 	}
 }
 

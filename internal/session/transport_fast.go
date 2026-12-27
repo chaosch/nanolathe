@@ -1483,7 +1483,7 @@ func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick
 		return false
 	}
 	if u.Def.CanFly {
-		return s.routeAttachEngine(u, r, tick)
+		return s.routeAttachFly(u, r, tick)
 	}
 	if wait, ok := s.routePickWait[u.Handle]; ok {
 		return s.routePickupWait(u, r, tick, wait)
@@ -1570,9 +1570,76 @@ func (s *Session) routePickupWait(u *units.Unit, r *orders.TransportRoute, tick 
 	return true
 }
 
-// routeAttachEngine links what the hold can still take by engine, in one pass.
-// Only a flying carrier reaches it: its empty-hold gate closes the loop after
-// the first piece [04 §10.2].
+// routeOverheadWorld is how near an aircraft has to be over a piece before the
+// hold closes on it: retail's horizontal arrival radius for the pickup's follow
+// leg, `0x30` world units -- three cells -- which is where the carrier's own
+// follow command stops [04 §10.2 VTOL_Pickup phase 1, "full cruisealt altitude
+// offset and horizontal arrival radius 0x30"]. A tighter ring than the radius
+// the flight model itself stops at is a ring a cruising hull overshoots between
+// two ticks, and a hull that overshoots has to turn back for another run.
+const routeOverheadWorld = numeric.Fixed(0x30 << 16)
+
+// routeChaseRec is one aircraft's locked mark.
+type routeChaseRec struct {
+	cargo pool.Handle
+	dist2 int64 // squared distance last tick, 0 before the first tick
+}
+
+// routeAttachFly lifts pieces from an aircraft. Retail's VTOL pickup follows the
+// piece and links it only there [04 §10.2 VTOL_Pickup phase 1]; the Fast branch
+// keeps the pass and drops the retail deadlines, so the hull flies at the piece,
+// takes it as it goes over, and carries on.
+//
+// Two things make the pass finish. The ring is the radius the flight model
+// itself stops at, not a tighter one the hull would overshoot. And an aircraft
+// that finds itself past the piece -- inside twice the ring and opening the
+// range again -- takes it instead of turning back, which is what "flew over it"
+// means. The mark is locked while the run is on, so a box full of drifting
+// pieces cannot make the hull pick a new target every tick.
+func (s *Session) routeAttachFly(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
+	if !routeHoldOpen(u) {
+		delete(s.routeChase, u.Handle)
+		return false
+	}
+	rec, tracked := s.routeChase[u.Handle]
+	var candidate *units.Unit
+	if tracked {
+		if c := s.Units.Unit(rec.cargo); c != nil && !c.Dying && c.Attachment.Carrier == 0 {
+			candidate = c
+		}
+	}
+	if candidate == nil {
+		if candidate = s.routeNextLoad(r, u); candidate == nil {
+			delete(s.routeChase, u.Handle)
+			return false
+		}
+		rec = routeChaseRec{cargo: candidate.Handle}
+		tracked = false
+	}
+	dx := int64(candidate.X) - int64(u.X)
+	dz := int64(candidate.Z) - int64(u.Z)
+	d2 := dx*dx + dz*dz
+	over := int64(routeOverheadWorld)
+	ring := 2 * over
+	if d2 > over*over {
+		if tracked && rec.dist2 > 0 && d2 <= ring*ring && d2 > rec.dist2 {
+			// Through the pass: close it here rather than fly back for a
+			// second run.
+			delete(s.routeChase, u.Handle)
+			return s.routeAttachEngine(u, r, tick)
+		}
+		rec.dist2 = d2
+		if s.routeChase == nil {
+			s.routeChase = make(map[pool.Handle]routeChaseRec, 4)
+		}
+		s.routeChase[u.Handle] = rec
+		s.noteRouteState(r.ID, frame.TransportRouteLoading)
+		return s.routeMoveTo(u, candidate.X, candidate.Z, u.Y, tick)
+	}
+	delete(s.routeChase, u.Handle)
+	return s.routeAttachEngine(u, r, tick)
+}
+
 func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
 	commit := sessionTransportCommit{s: s}
 	attached := 0

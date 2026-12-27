@@ -116,6 +116,20 @@ grow, and repeats the offer a bounded number of times before releasing the
 piece. Nothing in the dispatcher counts cargo entries -- the deck is the
 script's.
 
+An aircraft does not lift from a distance. Retail's VTOL pickup follows the
+piece to its position and links it only there [04 §10.2 VTOL_Pickup phase 1],
+and the Fast branch keeps that pass while dropping the retail deadlines: the
+hull is steered over the piece, and the lift happens once the piece is inside
+the arrival radius the flight model itself stops at -- retail's `0x30` world
+units, three cells. A cruising hull covers more than a cell between two ticks, so
+a tighter ring is a ring it overshoots and has to turn back for; an aircraft that
+is already through the pass, inside twice that radius and opening the range
+again, takes the piece instead. The mark is locked for the run, so a box of
+drifting pieces cannot make the hull pick a new target every tick.
+
+A bank beside the aircraft is freight it has to fly over, not freight it takes in
+passing.
+
 ## 5. Unload: disperse
 
 Every piece that leaves a carrier is dispersed, in both branches, but the two
