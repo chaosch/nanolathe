@@ -25,6 +25,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
+	"github.com/nanolathe-gg/nanolathe/internal/settings"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 )
 
@@ -426,6 +427,37 @@ func (b *battleSession) submitTransportMode(fast bool) {
 		Kind:          session.HumanTransportOptions,
 		TransportMode: mode,
 	})
+}
+
+// seedTransportPreference puts a freshly composed battle on the branch the
+// player chose in the settings, before its first tick. The switch goes through
+// the command stream rather than straight into the session field because the
+// branch is simulation state covered by the unit checksum
+// [DESIGN_TRANSPORT_ROUTES §10-§11]: a recording stores the command and playback
+// applies it on the same tick, where a field written at entry would leave
+// playback on the retail branch and diverge from the moment the first route
+// moves a piece.
+//
+// The command binds to the next authoritative boundary, so the battle runs its
+// first tick on the retail branch; nothing is on the ground to move before then.
+//
+// A restored battle keeps the branch its save recorded, and an online room has
+// no agreed owner for this choice yet, so both keep whatever they composed with.
+func (b *battleSession) seedTransportPreference(options settings.TransportOptions) {
+	if b == nil || b.sess == nil || b.playback != nil || b.onlineBattle() {
+		return
+	}
+	if b.sess.TransportLegFromSave() {
+		return
+	}
+	want := uint8(session.TransportLegRetail)
+	if options.Direct() {
+		want = session.TransportLegFast
+	}
+	if b.sess.TransportLeg() == want {
+		return
+	}
+	b.submitTransportMode(options.Direct())
 }
 
 // The hold that takes a box off the ground: 600 ms at the simulation's 30 ticks

@@ -17,10 +17,11 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
+	"github.com/nanolathe-gg/nanolathe/internal/path"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
-	"github.com/nanolathe-gg/nanolathe/internal/world"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
+	"github.com/nanolathe-gg/nanolathe/internal/world"
 )
 
 const (
@@ -115,10 +116,10 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 		// question is asked with the same test the lift uses, so a hull that can
 		// take nothing more is empty of reasons to stay.
 		if s.routeNextLoad(r, u) != nil {
-			if !s.routeAtBerth(u, r.Load) {
-				// Nothing beside it: close on the berth. A gather issued from
-				// across the map sends pieces chasing a mark that travels with
-				// the hull.
+			// The mark, not the arm: a hull that floats beside the box has not
+			// taken its place on the edge the plan gave it, and a gather issued
+			// from there calls pieces toward a point the route never chose.
+			if !s.routeOnMark(u, r, r.Load) {
 				s.routeHullTo(r, u, r.Load, tick, slot)
 				return false
 			}
@@ -139,7 +140,7 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 			// reaches: the box may still hold pieces further out than the test
 			// above can see, and a hull that waits where it stands is a route
 			// that never starts.
-			if !s.routeAtBerth(u, r.Load) {
+			if !s.routeOnMark(u, r, r.Load) {
 				s.routeHullTo(r, u, r.Load, tick, slot)
 				return false
 			}
@@ -211,6 +212,35 @@ func (s *Session) routeAtBerth(u *units.Unit, box orders.RouteRect) bool {
 	return box.Near(u.X, u.Z, routeFetchRange(u)+routeBerthStand)
 }
 
+// routeOnMark reports whether the hull stands on the mark this route gave it at
+// one end. Being inside its own arm of the box is not standing on the mark: an
+// arm that can reach the freight says the hull could work from where it floats,
+// not that it has arrived.
+//
+// The two were one test, and the settings preview could not tell them apart: a
+// staged carrier always starts twenty-odd cells out, so its move order is
+// issued long before it closes to arm range and the order itself carries it to
+// the lamp. A hull that joins a route while it already floats beside the box
+// never had such an order, and reading "in arm range" as "arrived" parked it
+// there for good -- the mark was drawn and never visited.
+func (s *Session) routeOnMark(u *units.Unit, r *orders.TransportRoute, box orders.RouteRect) bool {
+	if u == nil {
+		return false
+	}
+	// What decides is the arm, not the mark [routeAtBerth]: a carrier that floats
+	// within its own reach of the box works it, exactly as a hand-driven
+	// transport does. The berth is where the hull is *sent* -- it is not a cell
+	// the hull has to land on to the world unit. A mover stops at the nearest
+	// cell it will stand in, and on a box drawn against a shore that cell is
+	// often a hull's length short of the lamp, so waiting for the lamp itself
+	// parked carriers beside boxes full of cargo: they neither loaded nor left,
+	// which is what "the hull does nothing" looked like. The settings preview
+	// never showed it because its box stands in open water, where every lamp can
+	// be stood on and the two tests agree.
+	//
+	return s.routeAtBerth(u, box)
+}
+
 // routeInReach reports whether the carrier stands within its own reach of the
 // box, measured per axis on the rim.
 func (s *Session) routeInReach(box orders.RouteRect, u *units.Unit) bool {
@@ -232,7 +262,10 @@ func (s *Session) routeAtDrop(u *units.Unit, r *orders.TransportRoute) bool {
 		// before the hold opens [routeOverAirStop].
 		return s.routeOverAirStop(u, r)
 	}
-	return s.routeInReach(r.Drop, u)
+	// A hull sets its pieces down from the mark, the same way it takes them up
+	// at the load mark: reach alone said it was already delivering while it was
+	// still closing, and the hold opened over the first legal cell it passed.
+	return s.routeOnMark(u, r, r.Drop)
 }
 
 // routeAirStopWorld is how close an aircraft has to be to the lamp it unloads
@@ -358,6 +391,19 @@ func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box order
 		}
 		cx, cz := box.Center()
 		return s.routeMoveTo(u, cx, cz, u.Y, tick)
+	}
+	// An end the mover has refused once is not a mark to walk at again. The hull
+	// stops where the box is already within its arm -- then it works from here --
+	// and otherwise closes to exactly that distance along the line it already
+	// floats on, the nearest point to the box this water can reach without
+	// entering water it cannot.
+	if drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load); s.routeUnreach[routeBerthKey{handle: u.Handle, drop: drop}] {
+		if s.routeAtBerth(u, box) {
+			return false
+		}
+		nx, nz := box.Nearest(u.X, u.Z)
+		tx, tz := routeStandOff(nx, nz, u.X, u.Z, routeFetchRange(u)+routeBerthStand)
+		return s.routeMoveTo(u, tx, tz, u.Y, tick)
 	}
 	// Every carrier of one class on a route shares one side of the box and takes
 	// its own even fraction of that side, so two hulls stand a berth apart on one
@@ -551,7 +597,16 @@ type routeBerthKey struct {
 func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
 	if s != nil && r != nil && u != nil && s.routeBerths != nil {
 		drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
-		if p, ok := s.routeBerths[routeBerthKey{handle: u.Handle, drop: drop}]; ok {
+		key := routeBerthKey{handle: u.Handle, drop: drop}
+		if s.routeUnreach[key] {
+			// The mover refused this mark once [routeDropDeadMove]. Sending the
+			// hull at it again is the order the player sees repeated every tick,
+			// so the mark is not handed out: the caller falls through to the
+			// nearest water of the box, which is on the side the hull floats on
+			// and inside its arm's reach.
+			return 0, 0, false
+		}
+		if p, ok := s.routeBerths[key]; ok {
 			return p[0], p[1], true
 		}
 	}
@@ -564,6 +619,12 @@ func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box or
 // repeated every tick: searching on the fly let the spot follow the hull and the
 // waterline, and what looked like a berth placed in the wrong place was the same
 // berth being recomputed into a different one.
+//
+// A mark already on the edge stays where it is. The roster grows by one hull at
+// a time and a carrier that has been waiting on its lamp must not walk to a new
+// one because a mate joined behind it, so only a carrier the table has no mark
+// for is measured; a box move clears the marks first and measures them all
+// again [routeClearRouteBerths].
 func (s *Session) routeLockAllBerths() {
 	if s == nil || s.Units == nil {
 		return
@@ -581,14 +642,255 @@ func (s *Session) routeLockAllBerths() {
 			if u == nil || u.Dying || u.Owner != r.Owner || u.AllocationSerial != m.AllocSeq {
 				continue
 			}
-			if x, z, ok := s.routeEdgeBerthRaw(r, u, r.Load, routeSlot{}); ok {
-				s.routeBerths[routeBerthKey{handle: u.Handle, drop: false}] = [2]numeric.Fixed{x, z}
+			key := routeBerthKey{handle: u.Handle, drop: false}
+			if _, marked := s.routeBerths[key]; !marked {
+				if x, z, ok := s.routeEdgeBerthRaw(r, u, r.Load, routeSlot{}); ok {
+					s.routeBerths[key] = [2]numeric.Fixed{x, z}
+				}
 			}
-			if x, z, ok := s.routeEdgeBerthRaw(r, u, r.Drop, routeSlot{}); ok {
-				s.routeBerths[routeBerthKey{handle: u.Handle, drop: true}] = [2]numeric.Fixed{x, z}
+			key = routeBerthKey{handle: u.Handle, drop: true}
+			if _, marked := s.routeBerths[key]; !marked {
+				if x, z, ok := s.routeEdgeBerthRaw(r, u, r.Drop, routeSlot{}); ok {
+					s.routeBerths[key] = [2]numeric.Fixed{x, z}
+				}
 			}
 		}
 	}
+}
+
+// routeClearRouteBerths drops every mark one route's members hold on both
+// ends, so the next lock measures them again. A box move asks for this: the
+// lamps of the old edge are not the lamps of the new one.
+func (s *Session) routeClearRouteBerths(id uint32) {
+	if s == nil || s.routeBerths == nil {
+		return
+	}
+	r := s.routes.Route(id)
+	if r == nil {
+		return
+	}
+	for _, m := range r.Members {
+		delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: false})
+		delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: true})
+		if s.routeUnreach != nil {
+			delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: false})
+			delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: true})
+		}
+	}
+}
+
+// routeClearMemberBerths drops one carrier's marks, both ends. The hull that
+// left a route keeps no reservation, and its mates keep theirs.
+func (s *Session) routeClearMemberBerths(m orders.RouteMember) {
+	if s == nil || s.routeBerths == nil {
+		return
+	}
+	delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: false})
+	delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: true})
+	if s.routeUnreach != nil {
+		delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: false})
+		delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: true})
+	}
+}
+
+// routeDropDeadMove clears a leading auto move the mover has already answered
+// with "cannot get there" and remembers which end of the route the mark was on.
+//
+// `0x40` is the mover's own verdict, published when the search returns an empty
+// route without the goal being satisfied [04 R-PATH-01 §7][04 R-PATH-01 §9]; it
+// is not a guess made here. The record is dropped so the queue head is clean,
+// and the end is remembered so the dispatcher stops walking at a mark it cannot
+// stand on. A mark that is refused is still a mark: the lamp stays where the
+// player sees it.
+func (s *Session) routeDropDeadMove(u *units.Unit, r *orders.TransportRoute, tick uint32) {
+	if s == nil || u == nil || r == nil {
+		return
+	}
+	q := orders.QueueForUnit(u)
+	if q == nil || q.LenPrimary() == 0 || !q.HeadIsAuto() {
+		return
+	}
+	n := q.Head()
+	if n == nil {
+		return
+	}
+	// Only a movement record can be a dead leg. An idle carrier sits on the
+	// pump's own Standby refill, and dropping that every tick only made the
+	// pump push it again: the head never became a move, the carrier never asked
+	// for a goal, and the roster read it as a hull that had been given an order
+	// every tick and never left. Standby is idleness, not a leg.
+	if id := n.ID; id != orders.Lookup("Move_Ground") && id != orders.Lookup("VTOL_Move") {
+		return
+	}
+	// Two shapes of a dead leg. The mover's own "cannot get there" is the first
+	// [04 R-PATH-01 §7]. The second is a route search that published a leg the
+	// follower then dropped without reaching the goal: no bound goal, no
+	// pending request. A record in that state is never going to finish, and
+	// holding it at the head is what made a carrier stand between its berth and
+	// its box for the rest of the battle. The two ticks of grace keep a leg that
+	// was pushed this pass out of the verdict -- it has not been activated yet.
+	if n.Satisfied&0x40 == 0 {
+		if int64(tick)-int64(n.CreationTick) < 2 {
+			return
+		}
+		if s.Movement.HasGroundGoal(u.Handle, n) || s.Movement.HasBoundGroundGoal(u.Handle) || s.Movement.HasPathRequest(u.Handle) {
+			return
+		}
+	}
+	s.routeRefuseMark(u, r, n)
+}
+
+// routeStandOff is the point `dist` away from (nx, nz) toward (x, z), measured
+// the way the berth stand-off is measured: the larger of the two axes. It is
+// where a hull stops when the box's own marks are water it cannot enter.
+func routeStandOff(nx, nz, x, z, dist numeric.Fixed) (numeric.Fixed, numeric.Fixed) {
+	dx, dz := int64(x-nx), int64(z-nz)
+	ax, az := dx, dz
+	if ax < 0 {
+		ax = -ax
+	}
+	if az < 0 {
+		az = -az
+	}
+	if ax == 0 && az == 0 {
+		return nx, nz
+	}
+	m := ax
+	if az > m {
+		m = az
+	}
+	return nx + numeric.Fixed(int64(dist)*dx/m), nz + numeric.Fixed(int64(dist)*dz/m)
+}
+
+// routeStallMark is where a carrier last stood, and when.
+type routeStallMark struct {
+	x, z numeric.Fixed
+	tick uint32
+}
+
+// routeStallWindow is how long a carrier may hold a move without moving a cell
+// before the route stops trusting that leg. One retail second is thirty ticks.
+const routeStallWindow = uint32(30)
+
+// routeWatchStall is the route's own answer to a leg the mover will never
+// finish. A route move can end inside the mover without ever raising the
+// record's arrival bit: the search stops at the nearest cell it will stand in,
+// and on a box drawn against a shore that cell is a hull's length short of the
+// mark, so no arrival is raised for the mark and the record sits at the head.
+// The player then sees one order after another while the carrier stands still --
+// which is exactly what "it keeps sending move orders and never leaves" was.
+// Measuring the ground here costs two fixed-point subtractions per carrier per
+// tick and needs no help from the path layer.
+func (s *Session) routeWatchStall(u *units.Unit, r *orders.TransportRoute, tick uint32) {
+	if s == nil || u == nil || r == nil || u.Dying {
+		return
+	}
+	q := orders.QueueForUnit(u)
+	if q == nil || q.LenPrimary() == 0 || !q.HeadIsAuto() {
+		delete(s.routeStall, u.Handle)
+		return
+	}
+	n := q.Head()
+	if n == nil || (n.ID != orders.Lookup("Move_Ground") && n.ID != orders.Lookup("VTOL_Move")) {
+		delete(s.routeStall, u.Handle)
+		return
+	}
+	if s.routeStall == nil {
+		s.routeStall = make(map[pool.Handle]routeStallMark, 8)
+	}
+	prev, seen := s.routeStall[u.Handle]
+	if !seen {
+		s.routeStall[u.Handle] = routeStallMark{x: u.X, z: u.Z, tick: tick}
+		return
+	}
+	dx, dz := u.X-prev.x, u.Z-prev.z
+	if dx < 0 {
+		dx = -dx
+	}
+	if dz < 0 {
+		dz = -dz
+	}
+	if dx+dz >= numeric.Fixed(1<<16) {
+		// Moved a cell: the leg is alive, and the window starts again here.
+		s.routeStall[u.Handle] = routeStallMark{x: u.X, z: u.Z, tick: tick}
+		return
+	}
+	if tick-prev.tick < routeStallWindow {
+		return
+	}
+	delete(s.routeStall, u.Handle)
+	s.routeRefuseMark(u, r, n)
+}
+
+// routeRefuseMark handles one refused mark, once. The mark is rewritten to the
+// nearest water this hull can stand in [routeWaterGoal] and the carrier is sent
+// there; a second refusal means the box has no water it can reach at all, and
+// the route works from where the hull floats -- the arm-reach test
+// [routeAtBerth] -- instead of asking for a cell it can never hold.
+func (s *Session) routeRefuseMark(u *units.Unit, r *orders.TransportRoute, n *orders.Node) {
+	if s == nil || u == nil || r == nil || n == nil {
+		return
+	}
+	drop := routeRectDistanceTo(r.Drop, n.GoalX, n.GoalZ) < routeRectDistanceTo(r.Load, n.GoalX, n.GoalZ)
+	key := routeBerthKey{handle: u.Handle, drop: drop}
+	box := r.Load
+	if drop {
+		box = r.Drop
+	}
+	q := orders.QueueForUnit(u)
+	if s.routeReroll == nil {
+		s.routeReroll = make(map[routeBerthKey]bool, 4)
+	}
+	if !s.routeReroll[key] && u.Def != nil && !u.Def.CanFly {
+		if wx, wz, ok := s.routeWaterGoal(u, box); ok && routeMarkMoved(s.routeBerths[key], wx, wz) {
+			if s.routeBerths == nil {
+				s.routeBerths = make(map[routeBerthKey][2]numeric.Fixed, 8)
+			}
+			s.routeBerths[key] = [2]numeric.Fixed{wx, wz}
+			s.routeReroll[key] = true
+			if q != nil {
+				q.DropLeadingAutoOps()
+			}
+			return
+		}
+	}
+	if s.routeUnreach == nil {
+		s.routeUnreach = make(map[routeBerthKey]bool, 4)
+	}
+	s.routeUnreach[key] = true
+	if q != nil {
+		q.DropLeadingAutoOps()
+	}
+}
+
+// routeMarkMoved reports whether a candidate mark is somewhere else than the one
+// the route holds: two marks inside a hull's stand-off are the same berth.
+func routeMarkMoved(cur [2]numeric.Fixed, x, z numeric.Fixed) bool {
+	dx, dz := cur[0]-x, cur[1]-z
+	if dx < 0 {
+		dx = -dx
+	}
+	if dz < 0 {
+		dz = -dz
+	}
+	return dx+dz >= numeric.Fixed(routeLampPitch<<16)
+}
+
+// routeRectDistanceTo is the box's distance to a point, in world units, zero
+// inside it. It only decides which end of a route a refused goal belonged to.
+func routeRectDistanceTo(box orders.RouteRect, x, z numeric.Fixed) int64 {
+	dx, dz := int64(0), int64(0)
+	if x < box.X {
+		dx = int64(box.X) - int64(x)
+	} else if x > box.X+box.W {
+		dx = int64(x) - int64(box.X+box.W)
+	}
+	if z < box.Z {
+		dz = int64(box.Z) - int64(z)
+	} else if z > box.Z+box.H {
+		dz = int64(z) - int64(box.Z+box.H)
+	}
+	return dx + dz
 }
 
 // routeEdgeBerth hands one carrier its own point on a side of the box.
@@ -611,6 +913,56 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 	// the rim, so a hull is never sent off down the coast to the water it could
 	// find there.
 	close := func(x, z numeric.Fixed) bool { return box.Near(x, z, routeBerthStand+near) }
+	// A lamp a mate already stands on is taken. The roster grows one hull at a
+	// time and marks already on the edge do not move [routeLockAllBerths], so a
+	// newcomer has to look for a free lamp of its own instead of walking onto
+	// the one its rank arithmetic would have handed it in a full roster.
+	drop := r != nil && routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
+	spacedAt := func(limit numeric.Fixed) func(p [2]numeric.Fixed) bool {
+		return func(p [2]numeric.Fixed) bool {
+			if s.routeBerths == nil || r == nil {
+				return false
+			}
+			for _, m := range r.Members {
+				if m.Handle == u.Handle {
+					continue
+				}
+				q, ok := s.routeBerths[routeBerthKey{handle: m.Handle, drop: drop}]
+				if !ok {
+					continue
+				}
+				dx, dz := q[0]-p[0], q[1]-p[1]
+				if dx < 0 {
+					dx = -dx
+				}
+				if dz < 0 {
+					dz = -dz
+				}
+				if dx+dz < limit {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	// Half a pitch apart: the two marks are the same lamp.
+	taken := spacedAt(numeric.Fixed(routeLampPitch << 15))
+	// freeLamp walks out from the mark the roster arithmetic asked for until it
+	// finds one nobody stands on, so the newcomer lands beside its mates rather
+	// than on top of one. A side whose lamps are all held keeps the asked mark.
+	freeLamp := func(spots [][2]numeric.Fixed, want int) int {
+		if want < 0 || want >= len(spots) || !taken(spots[want]) {
+			return want
+		}
+		for step := 1; step < len(spots); step++ {
+			for _, i := range [2]int{want - step, want + step} {
+				if i >= 0 && i < len(spots) && !taken(spots[i]) {
+					return i
+				}
+			}
+		}
+		return want
+	}
 	place := func(side int, rank, count int) (numeric.Fixed, numeric.Fixed, bool) {
 		// THE BERTH IS A LAMP. The spots along this edge are the skin's own lamp
 		// run -- same lo/hi inset, same pitch -- and a carrier parks on the lamp
@@ -620,8 +972,9 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 		x, z := routeSideLampAt(box, side, 0)
 		switch {
 		case len(spots) == 0:
-			// No lamp fits inside this edge: its middle is the only mark left.
-			x, z = pointOnSide(box, side, 1, 2)
+			// No lamp fits inside this edge: the run along it is the only mark
+			// left, spaced like the lamps would have been.
+			x, z = routeRunSpot(box, side, rank, count)
 		case count <= 1:
 			// One carrier takes the lamp nearest the middle of its edge. A short
 			// edge carries only the two corner lamps, and of those the nearer to
@@ -640,13 +993,39 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 					best, bestD = i, d
 				}
 			}
+			best = freeLamp(spots, best)
 			x, z = spots[best][0], spots[best][1]
+		case count > 1 && routeSpotGap(spots) < numeric.Fixed(routeCarrierSpan(u, side))*cell:
+			// The lamps on this edge are closer together than one hull is wide
+			// (a short box, or a run rounded down to its two end lamps). Handing
+			// neighbouring lamps to neighbouring carriers would put their hulls
+			// inside each other, and the pair then spends the battle pushing
+			// each other off the marks [routeRunSpot].
+			x, z = routeRunSpot(box, side, rank, count)
+		case len(spots) < count:
+			// Fewer lamps than hulls: the arithmetic below would hand two
+			// carriers neighbouring lamps, and their hulls are wider than the
+			// gap between them -- the pair then spends the battle pushing each
+			// other off the marks and neither ever stands still [routeRunSpot].
+			// Keep the hull's own length as the spacing and let the run go on
+			// past the corner, the way a queue of carriers lines up beside a
+			// short box.
+			x, z = routeRunSpot(box, side, rank, count)
 		default:
 			i := rank * (len(spots) - 1) / (count - 1)
+			i = freeLamp(spots, i)
 			x, z = spots[i][0], spots[i][1]
 		}
+		// A mark is a berth, and a berth has to hold the hull itself: the
+		// nearest water to a lamp is often the same patch of water its mate was
+		// already pulled onto, and two hulls with overlapping marks spend the
+		// battle pushing each other off them instead of working the box. Water
+		// that leaves one hull's length clear of every mark already handed out
+		// therefore wins over water that is merely nearest.
+		spaced := spacedAt(numeric.Fixed(routeCarrierSpan(u, side)) * cell)
+		apart := func(px, pz numeric.Fixed) bool { return spaced([2]numeric.Fixed{px, pz}) }
 		if needsWater {
-			if gx, gz, ok := s.routeWaterNear(u, x, z, near); ok && close(gx, gz) {
+			if gx, gz, ok := s.routeWaterNearAvoiding(u, x, z, near, apart); ok && close(gx, gz) {
 				return gx, gz, true
 			}
 			return 0, 0, false
@@ -666,7 +1045,7 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 		// An amphibious hull with no dry edge left waits on the water edge: a box
 		// drawn over open sea has four water sides and nothing dry to stand on.
 		if beach {
-			if gx, gz, ok := s.routeWaterNear(u, x, z, near); ok && close(gx, gz) {
+			if gx, gz, ok := s.routeWaterNearAvoiding(u, x, z, near, apart); ok && close(gx, gz) {
 				return gx, gz, true
 			}
 		}
@@ -839,6 +1218,44 @@ func (s *Session) routeSpreadBerths(box orders.RouteRect, u *units.Unit, sides [
 		}
 	}
 	return 0, 0, false
+}
+
+// routeSpotGap is the smallest step between neighbouring lamps of one edge, in
+// world units. One lamp is "no gap" -- nothing to crowd against.
+func routeSpotGap(spots [][2]numeric.Fixed) numeric.Fixed {
+	gap := numeric.Fixed(0)
+	for i := 1; i < len(spots); i++ {
+		dx := spots[i][0] - spots[i-1][0]
+		if dx < 0 {
+			dx = -dx
+		}
+		dz := spots[i][1] - spots[i-1][1]
+		if dz < 0 {
+			dz = -dz
+		}
+		if i == 1 || dx+dz < gap {
+			gap = dx + dz
+		}
+	}
+	return gap
+}
+
+// routeRunSpot is the rank-th mark of a run of carriers along one side, spaced
+// one lamp pitch apart and centred on the side. It is what a side hands out when
+// it cannot seat the whole roster on its own lamps: the spacing rule is the
+// lamp's, only the run continues past the corner instead of closing up.
+func routeRunSpot(box orders.RouteRect, side, rank, count int) (numeric.Fixed, numeric.Fixed) {
+	cx, cz := pointOnSide(box, side, 1, 2)
+	if count < 1 {
+		count = 1
+	}
+	if rank < 0 {
+		rank = 0
+	}
+	step := int64(routeLampPitch)
+	off := int64(rank)*step - int64(count-1)*step/2
+	tx, tz := sideTangent(side)
+	return cx + numeric.Fixed(tx*off), cz + numeric.Fixed(tz*off)
 }
 
 // routeCarrierSpan is how much room one hull of this class takes along an edge,
@@ -1209,6 +1626,15 @@ func routeDraft(u *units.Unit) numeric.Fixed {
 // routeWaterNear is the nearest water deep enough to float this hull within a
 // radius of a point.
 func (s *Session) routeWaterNear(u *units.Unit, x, z, radius numeric.Fixed) (numeric.Fixed, numeric.Fixed, bool) {
+	return s.routeWaterNearAvoiding(u, x, z, radius, nil)
+}
+
+// routeWaterNearAvoiding is routeWaterNear with the roster in the scale: taken
+// is asked of candidates that already float the hull, and only water that keeps
+// clear of every mark already handed out is considered. When nothing stays
+// clear it reports no berth at all, which is the caller's cue to try another
+// edge rather than to stack two hulls on one patch.
+func (s *Session) routeWaterNearAvoiding(u *units.Unit, x, z, radius numeric.Fixed, taken func(numeric.Fixed, numeric.Fixed) bool) (numeric.Fixed, numeric.Fixed, bool) {
 	if s == nil || s.World == nil {
 		return 0, 0, false
 	}
@@ -1225,7 +1651,24 @@ func (s *Session) routeWaterNear(u *units.Unit, x, z, radius numeric.Fixed) (num
 			cands = append(cands, [2]numeric.Fixed{px, pz})
 		}
 	}
-	return nearestTo(cands, x, z)
+	if taken != nil && len(cands) > 0 {
+		clear := make([][2]numeric.Fixed, 0, len(cands))
+		for _, p := range cands {
+			if !taken(p[0], p[1]) {
+				clear = append(clear, p)
+			}
+		}
+		if len(clear) == 0 {
+			// Every drop of water within reach of this edge already belongs to a
+			// mate's berth, so this edge cannot seat another hull. Say no and let
+			// the spread hand it to another edge: a hull squeezed in beside its
+			// mate would stand in that mate's footprint forever [routeRunSpot],
+			// which is worse than working the next coast.
+			return 0, 0, false
+		}
+		cands = clear
+	}
+	return s.nearestBerthWater(u, cands, x, z)
 }
 
 // routeGroundNear is the nearest dry cell within a radius of a point.
@@ -1285,9 +1728,70 @@ func (s *Session) routeWaterGoal(u *units.Unit, box orders.RouteRect) (numeric.F
 		// reach it, and on the way it passes marks of its own that look exactly
 		// like wandering. Rings are walked outwards, so the nearest ring still
 		// wins over a closer cell two rings out.
-		return nearestTo(cands, u.X, u.Z)
+		return s.nearestBerthWater(u, cands, u.X, u.Z)
 	}
 	return 0, 0, false
+}
+
+// nearestBerthWater is nearestTo with the hull's own footprint in the scale.
+//
+// A cell whose centre floats in water deep enough for the hull is not yet a
+// berth. The hull is a box several cells wide, and the mover tests the whole
+// box: the search answers for the anchor cell only if every cell under the
+// footprint is ground the hull may occupy [04 R-PATH-01 §4]. A lamp drawn on
+// the rim of a shore box floats half over the bank, so the centre passes the
+// water test while the cell the hull has to stand on is refused -- the search
+// then stops the hull a few cells short of its mark, and the route either
+// waves pieces in from where the hull stands or waits for an arrival that
+// never comes. The settings preview never showed it: a staged box stands in
+// open water, so every lamp it hands out is a cell the hull can occupy.
+//
+// Candidates the footprint test accepts are preferred, in distance order. When
+// it refuses the whole set the nearest candidate is still returned: a mark the
+// hull may not stand on is not a good plan, but it is a plan the dispatcher can
+// react to -- its move comes back refused and the route then works from where
+// the hull floats instead of waiting forever [routeDropDeadMove], while an
+// empty answer here would take the lamps off the map entirely on the thin-water
+// fixtures and small maps this leg is tested on.
+func (s *Session) nearestBerthWater(u *units.Unit, cands [][2]numeric.Fixed, x, z numeric.Fixed) (numeric.Fixed, numeric.Fixed, bool) {
+	if len(cands) == 0 {
+		return 0, 0, false
+	}
+	best, bd := -1, int64(1)<<62
+	fallback, fd := -1, int64(1)<<62
+	for i, p := range cands {
+		dx, dz := int64(p[0])-int64(x), int64(p[1])-int64(z)
+		d := dx*dx + dz*dz
+		if d < fd {
+			fd, fallback = d, i
+		}
+		if !s.routeBerthFits(u, p[0], p[1]) {
+			continue
+		}
+		if d < bd {
+			bd, best = d, i
+		}
+	}
+	if best >= 0 {
+		return cands[best][0], cands[best][1], true
+	}
+	// Every candidate is too shallow or too steep for the footprint, which a sea
+	// a hull's own length wide can be without the berth being wrong: the water
+	// the box sits in has already been measured against the hull's draft above,
+	// so the nearest of it still stands. Whether the mover can actually hold the
+	// mark is answered where it matters -- a leg that does not move a cell is
+	// refused there and the mark is re-asked [routeWatchStall].
+	return cands[fallback][0], cands[fallback][1], true
+}
+
+// routeBerthFits reports whether the mover would accept the anchor cell at
+// (x, z) for this hull: the same footprint test the path search applies to a
+// goal cell, asked of the berth before it is handed out.
+func (s *Session) routeBerthFits(u *units.Unit, x, z numeric.Fixed) bool {
+	if s == nil || s.Movement == nil || u == nil {
+		return true
+	}
+	return s.Movement.IsGoalCellPassable(u.Handle, path.Cell{X: world.WorldToCell(x), Z: world.WorldToCell(z)})
 }
 
 // nearestTo is the closest candidate to a point, ties keeping the earlier one.
@@ -2270,22 +2774,37 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 	if q == nil {
 		return false
 	}
-	// Already walking there: re-issuing the same goal every tick replaces the
-	// approach record, and the unit twitches on the spot instead of closing.
-	// Two cells of slack is inside one hull's beam, so a real move still lands.
+	// Already walking there: re-issuing the same goal replaces the approach
+	// record, and the unit twitches on the spot instead of closing. Two cells of
+	// slack is inside one hull's beam, so a real move still lands.
+	//
+	// The whole primary queue is read, not just its head. A second copy of the
+	// same leg behind the head is not a re-plan: it is the same walk asked for
+	// twice, and the push below drops the leading auto record on its way in,
+	// which cancels the path request the first copy already owns. A hull that
+	// kept re-asking while it closed never finished the first step, and what the
+	// player saw was a carrier issued an order every tick and never leaving.
 	const sameGoal = numeric.Fixed(2 << 16)
-	if q.LenPrimary() > 0 {
-		if n := q.PrimaryAt(0); n != nil && n.ID == id {
-			dx, dz := n.GoalX-x, n.GoalZ-z
-			if dx < 0 {
-				dx = -dx
-			}
-			if dz < 0 {
-				dz = -dz
-			}
-			if dx <= sameGoal && dz <= sameGoal {
-				return false
-			}
+	for i := 0; i < q.LenPrimary(); i++ {
+		n := q.PrimaryAt(i)
+		if n == nil || n.ID != id {
+			continue
+		}
+		// A record already in the queue IS the leg, whether or not the mover
+		// still holds a goal for it. Pushing a second copy replaces the first,
+		// and replacing it every tick is what a carrier that could not walk to
+		// its mark looked like: one order per tick, never a step. A record the
+		// mover has let go of is judged by the route instead, which drops it
+		// once and re-plans from a clean queue [routeDropDeadMove].
+		dx, dz := n.GoalX-x, n.GoalZ-z
+		if dx < 0 {
+			dx = -dx
+		}
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx <= sameGoal && dz <= sameGoal {
+			return false
 		}
 	}
 	// Flagged as an auto op: this move belongs to the route, not to a player

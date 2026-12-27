@@ -401,6 +401,13 @@ func RestoreRetailBattleCore(stage *RetailBattleStage) error {
 			}
 			h := stage.StableUnit[rec.StableID]
 			u := s.Units.Unit(h)
+			// A record whose slot did not come back as a live body has no
+			// occupancy to restore; the bank's other units still do. Reading
+			// its mover word here used to dereference a nil unit and take the
+			// whole load down.
+			if u == nil {
+				continue
+			}
 			if !u.HasMover && u.Remaining != 0 {
 				continue
 			}

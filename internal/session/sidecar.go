@@ -51,6 +51,11 @@ func SaveSidecar(s *Session) save.Sidecar {
 			out.AI = data
 		}
 	}
+	if rec := RecordTransportRoutes(s); rec != nil {
+		if data, err := json.Marshal(rec); err == nil {
+			out.Routes = data
+		}
+	}
 	if rec := RecordSurvival(s); rec != nil {
 		if data, err := json.Marshal(rec); err == nil {
 			out.Survival = data

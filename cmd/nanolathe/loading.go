@@ -336,6 +336,11 @@ func (g *gameShell) loadRetailSavePath(path string) error {
 		if err := validateRecordedAIOverrides(deps.AIControllers); err != nil {
 			return err
 		}
+		// The transport route table the battle was saved with, so a load keeps
+		// its boxes and their carriers (docs/DESIGN_TRANSPORT_ROUTES.md §11).
+		if deps.Routes, err = session.SidecarTransportRoutes(sidecar.Routes); err != nil {
+			return err
+		}
 		// A Survival battle's wave director (docs/DESIGN_SURVIVAL.md §11).
 		if deps.Survival, err = session.SidecarSurvival(sidecar.Survival); err != nil {
 			return err

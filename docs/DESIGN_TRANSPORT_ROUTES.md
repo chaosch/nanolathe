@@ -89,6 +89,18 @@ Fast plays the attach/drop animation once per batch as an acknowledgement. A
 batch that is still playing never delays the next batch: the animation is
 presentation, the transfer already happened.
 
+A battle takes its branch at entry. A freshly started one asks the shell's
+`Transport` preference and submits the matching branch command at its first
+authoritative boundary, so the card a player set in the menu is the branch the
+battle actually runs. The switch travels the command stream rather than the
+session field, because the field is simulation state under the unit checksum
+(§10): a recording carries the command and playback applies it on the same
+tick, where a field written at entry would leave playback on the retail branch
+and diverge from the first piece a route moves. A restored battle keeps the
+branch its save recorded and never asks the preference (§11). A networked
+battle has no agreed carrier for the choice yet, so it composes on the retail
+branch until the room configuration carries the branch itself.
+
 ## 4. Load: gather
 
 Retail gather is the carrier's own `follow` leg: the piece walks to the carrier,
@@ -334,13 +346,30 @@ rectangles, the member list with allocation sequences and the round-robin
 cursor. The branch setting is saved and restored through the existing
 `transportLeg` field.
 
-`TODO(save)`: the checkpoint writer and the authoritative checksum do not call
-`Words` yet, so a battle restored from a save loses its routes and the boxes
-have to be drawn again. The table is built only from the deterministic command
-stream, so two clients still agree on it and a replay still reaches the same
-assignment; what is missing is persistence, not consistency. Wiring it in needs
-a new checkpoint section and its version bit, which is why it is not part of
-this change.
+A retail bank has nowhere to put a record the shipping game does not know, so
+the table travels in the save's sidecar as `routes`, raw JSON the save package
+does not interpret (`session.RecordTransportRoutes`,
+`session.SidecarTransportRoutes`). The record is the identity counter and, per
+route, its identity, owner, both rectangles as the four 16.16 words, the
+round-robin cursor and the member list with pool slot and allocation sequence.
+Like `transportLeg` it leaves the sidecar schema alone: a build that does not
+know the record restores the battle without its boxes, which is exactly what a
+save written before routes were persisted does, and every carrier waits for the
+player to draw them again.
+
+A restored member is the handle the restore handed back: the retail reader
+reserves each saved record's own slot and allocates the body into it, so the
+slot a route names is the slot the bank restores. A member whose slot did not
+come back, whose owner changed or whose allocation sequence no longer matches is
+dropped, and the route keeps its boxes for the hulls that did come back. The
+berths are locked right after the table is rebuilt and before the first dispatch
+tick, so every hull parks on the lamp it stood on when the save was written.
+
+The checkpoint writer and the authoritative checksum still do not call `Words`.
+The table is built only from the deterministic command stream, so two clients
+agree on it and a replay still reaches the same assignment; what the checksum
+does not cover is a restored battle's table, which both seats of a continued
+session rebuild from the same sidecar.
 
 In-flight jobs and reservations are not saved. A load rebuilds them from the
 actual cargo, the queues and the ground, so a restored battle never resumes on a

@@ -142,6 +142,12 @@ func LoadRetailSaveWithDeps(bank *save.Bank, deps RetailLoadDeps) (RetailLoadRes
 	if preflight.Summary.HasMaxUnits && preflight.Summary.MaxUnits > 0 {
 		clampRestoredHandleCeiling(stage.Session, preflight.Summary.MaxUnits*10)
 	}
+	// The route table the battle was saved with, before the first tick: the
+	// dispatcher reads it and the boxes are drawn where the player left them
+	// (docs/DESIGN_TRANSPORT_ROUTES.md §11).
+	if err := stage.Session.RestoreTransportRoutes(deps.Routes); err != nil {
+		return RetailLoadResult{}, err
+	}
 	// The battle-entry tail follows the restoration dispatcher, not the other
 	// way round: GUI, then the per-player phase primed once on the restored
 	// world at the restored global tick, no second resource grant, then the

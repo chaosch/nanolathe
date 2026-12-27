@@ -144,11 +144,15 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
 			return
 		}
+		s.routeClearRouteBerths(c.Route)
 		s.routes.Remove(c.Route)
 	case TransportRouteMove:
 		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
 			return
 		}
+		// New boxes, new edge: every mark of this route is measured again, while
+		// the other routes keep the lamps they were given.
+		s.routeClearRouteBerths(c.Route)
 		_ = s.routes.SetRectangles(c.Route, c.Load, c.Drop)
 	case TransportRouteAssign:
 		r := s.routes.Route(c.Route)
@@ -162,17 +166,21 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		if u == nil || u.Dying || u.Owner != issuer || u.AllocationSerial != c.Member.AllocSeq {
 			return
 		}
-		if len(r.Members) > 0 {
-			// One carrier, one route: the hull that already works these boxes
-			// keeps them, and the newcomer is not stacked onto the same entry.
-			return
-		}
+		// A route carries a roster, not one hull. The table owns the membership
+		// rules -- a hull already on these boxes is a no-op, one working another
+		// route moves here because the newer order is the player's intent, and a
+		// full list refuses [orders.RouteTable.Assign] -- so refusing every
+		// assignment to a staffed route left the roster stuck at whoever drew
+		// the boxes and made RouteMembersMax unreachable.
 		_ = s.routes.Assign(c.Route, c.Member)
 	case TransportRouteUnassign:
 		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
 			return
 		}
-		s.routes.Unassign(c.Route, c.Member.Handle, c.Member.AllocSeq)
+		if s.routes.Unassign(c.Route, c.Member.Handle, c.Member.AllocSeq) {
+			// The hull that left holds no lamp any more; its mates keep theirs.
+			s.routeClearMemberBerths(c.Member)
+		}
 	}
 }
 

@@ -1261,6 +1261,10 @@ func (g *gameShell) enterBattleAtCamera(sess *session.Session, cat *content.Cata
 	if err != nil {
 		return err
 	}
+	// The branch this battle's routes run under is the player's transport
+	// preference at entry. A restored battle keeps the branch its save recorded
+	// [DESIGN_TRANSPORT_ROUTES §11].
+	battle.seedTransportPreference(g.transport)
 	g.commitBattleCandidate(battle)
 	battle.beginBattleArrival(g.opts, clPtr, savedCamera != nil)
 	return nil

@@ -233,6 +233,13 @@ type Sidecar struct {
 	// it loads the retail leg, which is what a save from before the fast leg
 	// existed was doing anyway.
 	TransportLeg string `json:"transportLeg,omitempty"`
+	// Routes is the battle's transport route table
+	// (docs/DESIGN_TRANSPORT_ROUTES.md §11), raw like AI: the session owns its
+	// shape. Like TransportLeg it leaves the schema alone — a build that does
+	// not know it restores the battle without its boxes, exactly as it would
+	// restore a save written before routes existed, and every carrier simply
+	// waits for the player to draw them again.
+	Routes json.RawMessage `json:"routes,omitempty"`
 	// GeneratedMap is the recipe of the generated map the battle was played
 	// on (docs/DESIGN_MAP_GENERATOR.md §10), raw like AI: the command owns
 	// its shape. Its presence makes the file schema 5.

@@ -256,6 +256,26 @@ type Session struct {
 	// spot drift with the hull, the tide line and whichever water the arm could
 	// reach, which is a carrier parked somewhere other than its own drop box.
 	routeBerths map[routeBerthKey][2]numeric.Fixed
+	// routeUnreach is the marks the mover has already refused: one entry per
+	// carrier and end whose move was answered with "cannot get there". A mark
+	// the search cannot stand on is not a destination, and retrying it every
+	// tick issued a fresh move that cancelled its own path request; the route
+	// keeps the mark for the player's map but stops walking at it and works
+	// from where the hull floats instead. Presentation-free runtime state, like
+	// routeStates: rebuilt from the world, never saved.
+	routeUnreach map[routeBerthKey]bool
+	// routeReroll records the marks a mover has already refused once, so the
+	// berth is re-asked of the box only on the first refusal: a box with no
+	// reachable water at all must not have its mark rewritten every tick.
+	routeReroll map[routeBerthKey]bool
+	// routeStall is the last place and tick each carrier was seen, for the
+	// watch on a leg that never finishes. A route move can end in the mover and
+	// never reach the record's arrival bit -- the search stops at the nearest
+	// cell it will stand in, which on a shore box is a hull's length short of
+	// the mark, and an arrival is never raised for a goal that was not held.
+	// The queue then keeps a move the player sees re-issued while the carrier
+	// stands still, so the route measures the ground itself. Runtime only.
+	routeStall map[pool.Handle]routeStallMark
 	// routePickWait is the script hand-off a carrier has in flight: the piece
 	// its own pickup callback was asked to attach, and the retry bookkeeping
 	// that bounds the wait. The engine keeps no capacity of its own on this

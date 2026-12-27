@@ -72,6 +72,14 @@ func (s *Session) dispatchRoute(r *orders.TransportRoute, tick uint32) {
 		if q == nil || (q.LenPrimary() != 0 && !q.HeadIsAuto()) {
 			continue
 		}
+		// A move the mover already refused is not a move in progress: drop the
+		// dead record before the route asks for work, so the next decision sees
+		// a clean queue instead of a head nobody will ever finish.
+		s.routeDropDeadMove(u, r, tick)
+		// A leg the mover ended without an arrival is not a dead record on the
+		// queue's terms, so the route measures the ground itself
+		// [routeWatchStall].
+		s.routeWatchStall(u, r, tick)
 		if s.routeJob(u, r, tick, s.routeSlotOf(r, m)) {
 			return
 		}

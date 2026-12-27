@@ -419,6 +419,22 @@ func (t *RouteTable) Words(dst []uint32) []uint32 {
 	return dst
 }
 
+// RestoreCursor puts a route's round-robin position back from a save. The
+// reader keeps the word the writer had, clamped to the member list the restore
+// actually kept, so a hand-edited file cannot index past it.
+func (t *RouteTable) RestoreCursor(id, cursor uint32) bool {
+	r := t.Route(id)
+	if r == nil {
+		return false
+	}
+	if len(r.Members) == 0 {
+		r.Cursor = 0
+		return true
+	}
+	r.Cursor = cursor % uint32(len(r.Members))
+	return true
+}
+
 // RestoreRoute appends a route read back from a save, keeping the identity it
 // was saved with. Members arrive separately through Assign, so a save whose
 // member list names a unit the bank did not restore simply has fewer members.

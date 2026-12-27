@@ -94,6 +94,11 @@ type RetailLoadDeps struct {
 	// (docs/DESIGN_TRANSPORT_ROUTES.md §3). A restored battle keeps the branch
 	// it was saved under rather than the host's current preference.
 	TransportLeg uint8
+	// Routes is the transport route table a save's sidecar carried
+	// (RecordTransportRoutes, docs/DESIGN_TRANSPORT_ROUTES.md §11). Nil
+	// restores a battle that had no routes, or one written before the table
+	// was persisted.
+	Routes *TransportRouteRecord
 	// ContinuedOnline marks the offline save of a continued online replay
 	// (docs/DESIGN_MULTIPLAYER.md §10.1). Its AlliedSight is the room's team
 	// sight, which the restored skirmish keeps in every gameplay mode, Strict
