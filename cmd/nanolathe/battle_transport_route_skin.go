@@ -8,11 +8,17 @@ package main
 // Every asset is retail art: armbldg.gaf's Arm07c hex deck and corbldg.gaf's
 // CorCL02 slab are flattened once at load (see flattenDeckFrame), commongui.gaf
 // BUTTONS0 supplies the live-green lamp, armbldg.gaf ArmPlat02b supplies the
-// red one, and logos.gaf's Arm32Lt/Core32Lt carry the team colour, one frame
-// per lobby colour.
+// red one, logos.gaf's 32XGouraud supplies the neutral deck plate, and the crest
+// in the middle of the box is the side's own badge out of anims/newgame.gaf,
+// cut to a stencil and inked in the side's colour (see factionCrest). logos.gaf's
+// Arm32Lt/Core32Lt stay as the fallback badge for an install that repacked the
+// NEWGAME bank without the crest.
 
 import (
+	"fmt"
+	"log"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/formats"
@@ -185,6 +191,11 @@ func buildRouteDecks(fs vfs.FSOps, cat *content.Catalog, pal *palette.Tables, t 
 	if err != nil {
 		return
 	}
+	// NEWGAME's animation bank carries the two side crests, which is what the box
+	// stamps. It is optional art: an install that repacked it without the crest
+	// keeps the lobby-colour badge logos.gaf already gives, so a failure here is
+	// not a reason to drop the deck.
+	newgame, _ := formats.LoadGAFFile(fs, "anims/newgame.gaf")
 
 	// BUTTONS0 authors a four-step brightness ladder in its first four frames,
 	// but measured they sit within 13% of one another (mean luma 122.9, 106.9,
@@ -222,13 +233,22 @@ func buildRouteDecks(fs vfs.FSOps, cat *content.Catalog, pal *palette.Tables, t 
 	}
 	routeLampArt = routeLampSet{green: green, red: redLadder}
 
+	armIndex := -1
+	for i, side := range cat.Sides {
+		if side != nil && strings.EqualFold(strings.TrimSpace(side.Name), "ARM") {
+			armIndex = i
+			break
+		}
+	}
 	for i, side := range cat.Sides {
 		if side == nil {
 			continue
 		}
-		if _, ok := sideDeckNames(side.Name); !ok {
-			continue
-		}
+		// Every side gets a box, not only the two retail ones. A third-party
+		// side has no plate or crest of its own in the retail banks, and the
+		// neutral plate belongs to no side, so it wears that plus ARM's crest
+		// (see factionCrest). The fallback masonry below is what a side without
+		// the neutral plate still needs a name for.
 		// Both sides lay the same floor: the silver step of logos.gaf's
 		// 32XGouraud, the one frame of its ten that carries no team colour. It is
 		// already a flat, evenly lit plate, so it goes on the deck as authored —
@@ -261,7 +281,19 @@ func buildRouteDecks(fs vfs.FSOps, cat *content.Catalog, pal *palette.Tables, t 
 		for i := 0; i < routeWadeSteps; i++ {
 			deck.wade[i] = wadeDeckFrame(pal, floor, routeWadeK(i), water, contrast)
 		}
-		if crest := crestFrames(pal, crestEntry(logos, side.Name)); len(crest) > 0 {
+		// The crest names the side, not the lobby colour: NEWGAME's bank draws it
+		// as bright line art, and the deck inks that stencil in the side's own
+		// colour. The lobby-colour badge is the fallback for an install whose
+		// NEWGAME bank does not carry it.
+		// The crest is a stencil; the colour it is stamped in belongs to whoever
+		// sits in the seat, so the ladder is the seat colours.
+		seats := crestEntry(logos, side.Name)
+		crest := factionCrest(pal, newgame, seats, side.Name, i, armIndex)
+		if len(crest) == 0 {
+			reportRouteCrestBank(newgame)
+			crest = crestFrames(pal, seats)
+		}
+		if len(crest) > 0 {
 			// Step zero is the dry deck, so a box on land stamps the badge as
 			// authored; steps one and up are the water ladder.
 			deck.crest[0] = crest
@@ -277,6 +309,32 @@ func buildRouteDecks(fs vfs.FSOps, cat *content.Catalog, pal *palette.Tables, t 
 	}
 }
 
+// routeCrestBankReported keeps the bank report to one line per battle: a bank
+// that has no crest is the same answer for every side.
+var routeCrestBankReported bool
+
+// reportRouteCrestBank names what the NEWGAME bank does hold when no crest came
+// out of it. A repacked bank is the one failure the fallback badge cannot
+// explain from the outside — the box simply keeps the old lobby badge — so the
+// entry names and frame sizes are logged once, at load, instead of being guessed
+// at from the screen.
+func reportRouteCrestBank(g *formats.GAF) {
+	if g == nil || routeCrestBankReported {
+		return
+	}
+	routeCrestBankReported = true
+	entries := make([]string, 0, len(g.Entries))
+	for i := range g.Entries {
+		entry := &g.Entries[i]
+		w, h := 0, 0
+		if len(entry.Frames) > 0 && entry.Frames[0].Frame != nil {
+			w, h = int(entry.Frames[0].Frame.Width), int(entry.Frames[0].Frame.Height)
+		}
+		entries = append(entries, fmt.Sprintf("%s %dx%d/%d", entry.Name, w, h, len(entry.Frames)))
+	}
+	log.Printf("nanolathe: transport crest: no side crest in anims/newgame.gaf; entries: %s", strings.Join(entries, ", "))
+}
+
 // clearRouteDecks drops the baked art, so a second battle on a different
 // palette does not paint the first one's decks.
 func clearRouteDecks() {
@@ -285,6 +343,7 @@ func clearRouteDecks() {
 	}
 	routeLampArt = routeLampSet{}
 	routeDeckPal = nil
+	routeCrestBankReported = false
 }
 
 // routeDeckEntry and routeDeckNeutralFrame name the deck plate: logos.gaf's
@@ -294,18 +353,6 @@ const (
 	routeDeckEntry        = "32XGouraud"
 	routeDeckNeutralFrame = 2
 )
-
-// sideDeckNames reports whether a side has a plate of its own, which is what
-// makes it a side the deck is built for at all.
-func sideDeckNames(name string) (string, bool) {
-	switch {
-	case strings.EqualFold(strings.TrimSpace(name), "ARM"):
-		return "Arm07c", true
-	case strings.EqualFold(strings.TrimSpace(name), "CORE"):
-		return "CorCL02", true
-	}
-	return "", false
-}
 
 // sideDeckSource is the plate a side falls back to when the shared neutral frame
 // is missing from the install's logos.gaf.
@@ -419,6 +466,937 @@ func crestFrames(pal *palette.Tables, entry *formats.GAFEntry) []*formats.GAFFra
 			frame = f.Frame
 		}
 		out = append(out, frame)
+	}
+	return out
+}
+
+// The faction crest out of anims/newgame.gaf. Retail's NEWGAME screen draws
+// each side's badge as bright line art, and that bank is the one place both
+// crests are authored at a size worth stamping on a deck. The glyph is taken as
+// a stencil — its own colours belong to the screen, not to the side — and inked
+// in the side's colour.
+const (
+	// routeCrestFactionMin/Max bound what can be a crest. The bank's other
+	// entries are screen-sized backdrops, so a frame outside this window is the
+	// screen rather than a badge, and is left alone.
+	routeCrestFactionMin = 16
+	routeCrestFactionMax = 256
+	// routeCrestFactionChroma is how far off the grey axis a colour has to sit
+	// before it can name a side. The crest line is a saturated green or red; the
+	// plate under it and the screen around it are not.
+	routeCrestFactionChroma = 48
+	// routeCrestFactionFloor is the darkest fraction of the ink a glyph pixel
+	// keeps. The line carries a glow that fades to nothing at its rim; without a
+	// floor those pixels quantise to black and the crest loses its soft edge.
+	routeCrestFactionFloor = 0.30
+	// routeCrestFactionTop is the brightness percentile that counts as the line's
+	// own top end. One lit pixel in a compressed frame would set the scale for
+	// the whole glyph if the maximum were used.
+	routeCrestFactionTop = 0.98
+	// routeCrestFactionCrispCut is where a crisp crest is cut. ARM and CORE are
+	// authored in the bank, so their own crest is redrawn as the stroke alone: a
+	// pixel below this fraction of the line's top end is the glow and the panel
+	// hatchwork behind it, not the crest, and goes. The result is the clean line
+	// art a badge wants at deck size.
+	routeCrestFactionCrispCut = 0.42
+	// routeCrestFactionFaithfulIsland is how much of the largest island a
+	// leftover has to be to stay on a crest worn as authored. A third-party side
+	// has no crest of its own in the bank, so it wears ARM's as the bank drew it
+	// — hatchwork, glow and all — and only stray specks are dropped.
+	routeCrestFactionFaithfulIsland = 0.06
+	// routeCrestFactionFaithfulSlack is how far from the plate's own tone a pixel
+	// may sit and still be cut as plate on a crest worn as authored. It is narrow
+	// on purpose: the hatchwork the bank draws the crest on is darker than the
+	// plate but lighter than the plate's frame, so a slack wide enough to take
+	// the plate would take the hatchwork with it.
+	routeCrestFactionFaithfulSlack = 30
+	// routeCrestFactionFillK keeps the filled area a shade under the seat colour
+	// so the crest's own line still reads as the edge of the shape instead of
+	// sinking into a flat patch of colour.
+	routeCrestFactionFillK = 0.72
+	// routeCrestFactionGapClose is how many pixels of a break the outline may
+	// have and still hold its fill. The authored crests carry one- or two-pixel
+	// gaps where the stroke is thin, and closing that much keeps a crest solid
+	// without welding it to its neighbour.
+	routeCrestFactionGapClose = 3
+	// routeCrestFactionRim is how thick the crisp grade's outline is: the filled
+	// body keeps a rim in the seat colour at full strength so the badge still
+	// reads as a crest at deck size. It counts super-sampled pixels.
+	routeCrestFactionRim = 5
+	// routeCrestSupersample is how many times a crest frame is blown up before
+	// its outline is joined. The bank lights a crest as dots on a dark panel, so
+	// at authored size the dots do not touch; a few pixels of closing at 4x
+	// joins them while still following the shape.
+	routeCrestSupersample = 4
+	// routeCrestFactionStroke is the share of the crest's brightest stroke a
+	// pixel needs to count as drawn line rather than panel.
+	routeCrestFactionStroke = 0.35
+	// routeCrestFactionClose and routeCrestFactionOpen are the closing and
+	// opening passes over the super-sampled stroke mask.
+	routeCrestFactionClose = 2
+	routeCrestFactionOpen  = 1
+)
+
+// factionCrest bakes the side's crest from the NEWGAME bank, stamped once per
+// seat colour. The bank draws a crest as bright line art on a dark panel, so a
+// deck needs only its shape: the colour a box is drawn in is not the side's, it
+// is the seat's — the colour the player picked, the one their units wear on the
+// battlefield.
+//
+// ARM and CORE are both authored in the bank, so each wears its own crest cut
+// down to the stroke (routeCrestFactionCrispCut). Any other side is a
+// third-party one with no crest in the bank at all; it wears ARM's crest as the
+// bank drew it, hatchwork included, because redrawing a crest that is not its
+// own would be inventing art.
+//
+// sideIndex is the side's slot in the catalog and armIndex ARM's, because the
+// bank names its entries by slot (Side0, Side1) instead of by side. seats is the
+// side's lobby-colour logo entry: one frame per seat colour.
+func factionCrest(pal *palette.Tables, bank *formats.GAF, seats *formats.GAFEntry, sideName string, sideIndex, armIndex int) []*formats.GAFFrame {
+	if pal == nil || bank == nil {
+		return nil
+	}
+	crisp := true
+	entry := factionCrestEntry(bank, sideName, sideIndex)
+	if entry == nil {
+		// Only ARM and CORE are authored in the bank. Any other side is a
+		// third-party one and wears ARM's crest as the bank drew it.
+		entry = factionCrestEntry(bank, "ARM", armIndex)
+		crisp = false
+	}
+	if entry == nil {
+		return nil
+	}
+	frame := factionCrestFrame(pal, entry)
+	if frame == nil {
+		return nil
+	}
+	if crisp {
+		// The crisp grade is drawn from the body the stroked outline encloses, so
+		// it never needs the glyph's island filter.
+		inks := seatInks(pal, seats)
+		if len(inks) == 0 {
+			if own, ok := factionFrameInk(pal, frame); ok {
+				inks = [][3]float64{own}
+			}
+		}
+		out := make([]*formats.GAFFrame, 0, len(inks))
+		for _, ink := range inks {
+			if stamped := fillCrestBody(pal, frame, ink); stamped != nil {
+				out = append(out, stamped)
+			}
+		}
+		return out
+	}
+	glyph := factionCrestGlyph(pal, frame, crisp)
+	if glyph == nil {
+		return nil
+	}
+	inks := seatInks(pal, seats)
+	if len(inks) == 0 {
+		// No seat ladder to read: the crest keeps the colour the bank drew it in
+		// rather than taking a colour the battle did not name.
+		if own, ok := factionCrestInk(pal, frame, glyph); ok {
+			inks = [][3]float64{own}
+		}
+	}
+	out := make([]*formats.GAFFrame, 0, len(inks))
+	for _, ink := range inks {
+		if stamped := fillFactionCrest(pal, frame, glyph, ink, crisp); stamped != nil {
+			out = append(out, stamped)
+		}
+	}
+	return out
+}
+
+// seatInks resolves one ink per seat colour: the dominant opaque shade of that
+// seat's logo frame once the plate the logo sits on has been taken off. The
+// lobby ladder is the battle's own answer to "which colour is this seat", so the
+// deck reads it from there rather than holding a colour table of its own.
+func seatInks(pal *palette.Tables, entry *formats.GAFEntry) [][3]float64 {
+	if pal == nil || entry == nil {
+		return nil
+	}
+	out := make([][3]float64, 0, len(entry.Frames))
+	for _, ref := range entry.Frames {
+		f := ref.Frame
+		if f == nil {
+			continue
+		}
+		if cut := cutCrestPlate(pal, f); cut != nil {
+			f = cut
+		}
+		var counts [256]int
+		best, bestCount := -1, 0
+		for i, index := range f.Pixels {
+			if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+				continue
+			}
+			if pal.Base[index][3] == 0 {
+				continue
+			}
+			counts[index]++
+			if counts[index] > bestCount {
+				best, bestCount = int(index), counts[index]
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		c := pal.Base[byte(best)]
+		out = append(out, [3]float64{float64(c[0]), float64(c[1]), float64(c[2])})
+	}
+	return out
+}
+
+// factionCrestEntry finds the side's own entry in the NEWGAME bank. Retail's own
+// bank numbers its slots — Side0, Side1, one per side the screen offers — so the
+// slot is the primary name. A repacked bank names the entries after the side
+// instead (Arm…, Cor…). The frame-size window keeps a full-screen backdrop entry
+// from answering for a crest.
+func factionCrestEntry(g *formats.GAF, sideName string, sideIndex int) *formats.GAFEntry {
+	if g == nil {
+		return nil
+	}
+	if sideIndex >= 0 {
+		if entry := gafEntry(g, fmt.Sprintf("Side%d", sideIndex)); factionEntryUsable(entry) {
+			return entry
+		}
+	}
+	prefixes := factionCrestPrefixes(sideName)
+	if len(prefixes) == 0 {
+		return nil
+	}
+	for i := range g.Entries {
+		entry := &g.Entries[i]
+		if len(entry.Frames) == 0 || entry.Frames[0].Frame == nil {
+			continue
+		}
+		if !routeCrestFactionSize(entry.Frames[0].Frame) {
+			continue
+		}
+		lower := strings.ToLower(strings.TrimSpace(entry.Name))
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(lower, prefix) {
+				return entry
+			}
+		}
+	}
+	return nil
+}
+
+// factionCrestPrefixes is how retail spells each side at the front of an entry
+// name: ARM keeps its name, CORE is authored as COR.
+func factionCrestPrefixes(sideName string) []string {
+	switch strings.ToUpper(strings.TrimSpace(sideName)) {
+	case "ARM":
+		return []string{"arm"}
+	case "CORE":
+		return []string{"cor"}
+	}
+	return nil
+}
+
+// factionEntryUsable reports whether an entry can answer for a crest at all.
+func factionEntryUsable(entry *formats.GAFEntry) bool {
+	if entry == nil || len(entry.Frames) == 0 || entry.Frames[0].Frame == nil {
+		return false
+	}
+	return routeCrestFactionSize(entry.Frames[0].Frame)
+}
+
+// routeCrestFactionSize reports whether a frame is badge-sized.
+func routeCrestFactionSize(f *formats.GAFFrame) bool {
+	if f == nil {
+		return false
+	}
+	w, h := int(f.Width), int(f.Height)
+	return w >= routeCrestFactionMin && h >= routeCrestFactionMin &&
+		w <= routeCrestFactionMax && h <= routeCrestFactionMax
+}
+
+// factionCrestFrame picks the frame the crest is drawn most completely on. The
+// bank fades the badge in over the animation, so the frame carrying the most
+// opaque pixels is the one it is fully drawn on; brightness breaks a tie between
+// two frames covering the same area.
+func factionCrestFrame(pal *palette.Tables, entry *formats.GAFEntry) *formats.GAFFrame {
+	if pal == nil || entry == nil {
+		return nil
+	}
+	var best *formats.GAFFrame
+	bestN, bestLum := 0, 0.0
+	for _, frame := range entry.Frames {
+		f := frame.Frame
+		if !routeCrestFactionSize(f) {
+			continue
+		}
+		n, sum := 0, 0.0
+		for i, index := range f.Pixels {
+			if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+				continue
+			}
+			c := pal.Base[index]
+			if c[3] == 0 {
+				continue
+			}
+			n++
+			sum += luma255(c[0], c[1], c[2])
+		}
+		if n == 0 {
+			continue
+		}
+		mean := sum / float64(n)
+		if n > bestN || (n == bestN && mean > bestLum) {
+			best, bestN, bestLum = f, n, mean
+		}
+	}
+	return best
+}
+
+// factionCrestGlyph marks the pixels that belong to the crest. A GAF animation
+// frame normally ships its own transparency, and then the glyph is simply what
+// is not transparent. An opaque frame is cut the way the lobby badges are cut:
+// flood in from the border through the border colour, so the plate around the
+// glyph goes and the glyph, its outline and anything it encloses stay.
+//
+// A crisp glyph then drops everything below routeCrestFactionCrispCut of the
+// line's own top end, which is the glow around the stroke and the panel
+// hatchwork the bank draws the crest on: what is left is the stroke alone. A
+// faithful glyph keeps all of it, and only drops the specks no part of the crest
+// accounts for.
+func factionCrestGlyph(pal *palette.Tables, f *formats.GAFFrame, crisp bool) []bool {
+	if f == nil || len(f.Pixels) == 0 {
+		return nil
+	}
+	src := f
+	if !frameHasTransparency(f) {
+		slack := routeCrestFactionFaithfulSlack
+		if crisp {
+			slack = routeCrestPlateSlack
+		}
+		if cut := cutCrestPlateSlack(pal, f, slack); cut != nil && countOpaque(cut) >= len(f.Pixels)/20 {
+			src = cut
+		}
+	}
+	glyph := make([]bool, len(src.Pixels))
+	n := 0
+	for i := range glyph {
+		if src.Transparent != nil && i < len(src.Transparent) && src.Transparent[i] {
+			continue
+		}
+		glyph[i] = true
+		n++
+	}
+	if n < 64 {
+		return nil
+	}
+	w, h := int(f.Width), int(f.Height)
+	if !crisp {
+		keepBadgeIslands(glyph, w, h, routeCrestFactionFaithfulIsland)
+		return glyph
+	}
+	lums := make([]float64, 0, n)
+	for i := range glyph {
+		if !glyph[i] {
+			continue
+		}
+		c := pal.Base[src.Pixels[i]]
+		if c[3] == 0 {
+			glyph[i] = false
+			continue
+		}
+		lums = append(lums, luma255(c[0], c[1], c[2]))
+	}
+	if len(lums) == 0 {
+		return nil
+	}
+	sort.Float64s(lums)
+	cut := lums[int(float64(len(lums)-1)*routeCrestFactionTop)] * routeCrestFactionCrispCut
+	kept := 0
+	for i := range glyph {
+		if !glyph[i] {
+			continue
+		}
+		c := pal.Base[src.Pixels[i]]
+		if luma255(c[0], c[1], c[2]) < cut {
+			glyph[i] = false
+			continue
+		}
+		kept++
+	}
+	if kept < 64 {
+		return nil
+	}
+	keepBadgeIslands(glyph, w, h, routeCrestFactionFaithfulIsland)
+	return glyph
+}
+
+// frameHasTransparency reports whether a frame carries an alpha mask at all.
+func frameHasTransparency(f *formats.GAFFrame) bool {
+	if f == nil || f.Transparent == nil {
+		return false
+	}
+	for _, transparent := range f.Transparent {
+		if transparent {
+			return true
+		}
+	}
+	return false
+}
+
+// factionCrestInk is the colour the crest is inked in: the brightest colour of
+// the glyph that still sits off the grey axis and covers a real share of it. The
+// crest line is that colour; the glow around it and the plate under it are
+// darker or greyer, so neither can name the side.
+func factionCrestInk(pal *palette.Tables, f *formats.GAFFrame, glyph []bool) ([3]float64, bool) {
+	if pal == nil || f == nil || len(glyph) != len(f.Pixels) {
+		return [3]float64{}, false
+	}
+	var counts [256]int
+	total := 0
+	for i := range glyph {
+		if glyph[i] {
+			counts[f.Pixels[i]]++
+			total++
+		}
+	}
+	if total == 0 {
+		return [3]float64{}, false
+	}
+	// A colour has to cover a real share of the glyph to speak for it: a handful
+	// of compressed pixels can carry any hue.
+	floor := total / 200
+	if floor < 3 {
+		floor = 3
+	}
+	bestLum, bestIndex := -1.0, -1
+	fallback, fallbackCount := -1, 0
+	for i := 0; i < 256; i++ {
+		if counts[i] == 0 {
+			continue
+		}
+		c := pal.Base[byte(i)]
+		if c[3] == 0 {
+			continue
+		}
+		if counts[i] > fallbackCount {
+			fallback, fallbackCount = i, counts[i]
+		}
+		if counts[i] < floor || routeCrestSaturation(c) < routeCrestFactionChroma {
+			continue
+		}
+		if lum := luma255(c[0], c[1], c[2]); lum > bestLum {
+			bestLum, bestIndex = lum, i
+		}
+	}
+	if bestIndex < 0 {
+		bestIndex = fallback
+	}
+	if bestIndex < 0 {
+		return [3]float64{}, false
+	}
+	c := pal.Base[byte(bestIndex)]
+	return [3]float64{float64(c[0]), float64(c[1]), float64(c[2])}, true
+}
+
+// fillFactionCrest stamps the areas the glyph's line closes off with the seat
+// colour and leaves the line itself exactly as the bank drew it. A crest is a
+// stencil: the outline is the badge, and the colour a seat owns is the space
+// that outline encloses — not the stroke.
+//
+// The flood is 4-connected while the line is read 8-connected, so a one-pixel
+// diagonal stroke still holds the fill in. A crest whose outline leaves a gap
+// keeps nothing enclosed, and falls back to the line, because a fill that leaked
+// to the frame edge would paint the whole box.
+func fillFactionCrest(pal *palette.Tables, f *formats.GAFFrame, glyph []bool, ink [3]float64, ringOnly bool) *formats.GAFFrame {
+	if pal == nil || f == nil || len(glyph) != len(f.Pixels) {
+		return nil
+	}
+	w, h := int(f.Width), int(f.Height)
+	if w <= 0 || h <= 0 || len(glyph) < w*h {
+		return nil
+	}
+	// Only the strokes are wall: the bank lights the crest as dots and lines on a
+	// dark panel, and the dark panel inside the shape has to stay walkable or the
+	// flood judges the whole crest solid.
+	lums := make([]float64, 0, len(glyph))
+	for i := range glyph {
+		if !glyph[i] {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		if c[3] == 0 {
+			continue
+		}
+		lums = append(lums, luma255(c[0], c[1], c[2]))
+	}
+	if len(lums) == 0 {
+		return nil
+	}
+	sort.Float64s(lums)
+	strokeTop := lums[int(float64(len(lums)-1)*routeCrestFactionTop)]
+	if strokeTop < 1 {
+		strokeTop = 1
+	}
+	strokeCut := strokeTop * routeCrestFactionCrispCut
+	line := make([]bool, len(glyph))
+	for i := range glyph {
+		if !glyph[i] {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		if c[3] == 0 {
+			continue
+		}
+		if luma255(c[0], c[1], c[2]) < strokeCut {
+			continue
+		}
+		line[i] = true
+	}
+	// The cut thins the outline to the stroke and can punch a one- or two-pixel
+	// gap in it. Closing the mask before the flood keeps such a gap from letting
+	// the fill run out of the crest.
+	wall := closeMask(line, w, h, routeCrestFactionGapClose)
+	outside := make([]bool, len(glyph))
+	queue := make([]int, 0, len(glyph))
+	push := func(i int) {
+		if !wall[i] && !outside[i] {
+			outside[i] = true
+			queue = append(queue, i)
+		}
+	}
+	for x := 0; x < w; x++ {
+		push(x)
+		push((h-1)*w + x)
+	}
+	for y := 0; y < h; y++ {
+		push(y * w)
+		push(y*w + w - 1)
+	}
+	for head := 0; head < len(queue); head++ {
+		i := queue[head]
+		x, y := i%w, i/w
+		if x > 0 {
+			push(i - 1)
+		}
+		if x+1 < w {
+			push(i + 1)
+		}
+		if y > 0 {
+			push(i - w)
+		}
+		if y+1 < h {
+			push(i + w)
+		}
+	}
+	interior := 0
+	for i := range glyph {
+		if !wall[i] && !outside[i] {
+			interior++
+		}
+	}
+	if interior < 64 && !ringOnly {
+		// Nothing enclosed: the outline is not a closed shape at this size, so
+		// the crest keeps its line rather than wearing a colour it cannot hold.
+		return inkFactionCrest(pal, f, glyph, ink)
+	}
+	fill := nearestPalette(pal, ink[0]*routeCrestFactionFillK, ink[1]*routeCrestFactionFillK, ink[2]*routeCrestFactionFillK)
+	out := &formats.GAFFrame{
+		Width:       f.Width,
+		Height:      f.Height,
+		XOffset:     f.XOffset,
+		YOffset:     f.YOffset,
+		ColorKey:    f.ColorKey,
+		Pixels:      make([]byte, len(f.Pixels)),
+		Transparent: make([]bool, len(f.Pixels)),
+	}
+	// The crisp grade drops the hatchwork and keeps the outline, so what it
+	// wears is one rim around the filled body instead of the authored line art.
+	body := make([]bool, len(glyph))
+	for i := range glyph {
+		body[i] = !outside[i]
+	}
+	// The rim is the band of body that sits within a few pixels of the outside:
+	// that is the badge's outline, and everything deeper is filled flat so the
+	// authored hatchwork does not turn the crest into a grid.
+	var rim []bool
+	if ringOnly {
+		rim = erodeMask(body, w, h, routeCrestFactionRim)
+	}
+	top := strokeTop
+	edge := make(map[byte]byte, 64)
+	for i := range out.Pixels {
+		if ringOnly {
+			switch {
+			case !body[i]:
+				out.Transparent[i] = true
+			case rim == nil || !rim[i]:
+				out.Pixels[i] = nearestPalette(pal, ink[0], ink[1], ink[2])
+			default:
+				out.Pixels[i] = fill
+			}
+			continue
+		}
+		switch {
+		case line[i]:
+			// The outline wears the seat colour too, kept a shade above the fill
+			// so the shape still reads as a badge rather than a flat silhouette.
+			if mapped, ok := edge[f.Pixels[i]]; ok {
+				out.Pixels[i] = mapped
+				continue
+			}
+			c := pal.Base[f.Pixels[i]]
+			rel := luma255(c[0], c[1], c[2]) / top
+			if rel > 1 {
+				rel = 1
+			}
+			k := routeCrestFactionFloor + (1-routeCrestFactionFloor)*rel
+			index := nearestPalette(pal, ink[0]*k, ink[1]*k, ink[2]*k)
+			out.Pixels[i] = index
+			edge[f.Pixels[i]] = index
+		case !outside[i]:
+			out.Pixels[i] = fill
+		default:
+			out.Transparent[i] = true
+		}
+	}
+	return out
+}
+
+// fillCrestBody draws a crest the way a badge is worn: the outline the bank drew
+// is joined into one closed shape, everything that shape encloses is filled in
+// the seat's colour, and the rim of that shape keeps the colour at full strength
+// so the crest still reads at deck size. The bank lights its crest as dots, so
+// the joining happens at routeCrestSupersample times the authored size and the
+// result is voted back down.
+func fillCrestBody(pal *palette.Tables, f *formats.GAFFrame, ink [3]float64) *formats.GAFFrame {
+	if pal == nil || f == nil || len(f.Pixels) == 0 {
+		return nil
+	}
+	w, h := int(f.Width), int(f.Height)
+	if w <= 0 || h <= 0 || len(f.Pixels) < w*h {
+		return nil
+	}
+	// The stroke threshold follows the frame's own brightest line, so a bank that
+	// lights a crest dimmer still answers.
+	lums := make([]float64, 0, w*h)
+	for i := 0; i < w*h; i++ {
+		if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		if c[3] == 0 {
+			continue
+		}
+		lums = append(lums, luma255(c[0], c[1], c[2]))
+	}
+	if len(lums) < 64 {
+		return nil
+	}
+	sort.Float64s(lums)
+	top := lums[int(float64(len(lums)-1)*routeCrestFactionTop)]
+	if top < 1 {
+		top = 1
+	}
+	cut := top * routeCrestFactionStroke
+
+	scale := routeCrestSupersample
+	if scale < 1 {
+		scale = 1
+	}
+	sw, sh := w*scale, h*scale
+	stroke := make([]bool, sw*sh)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := y*w + x
+			if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+				continue
+			}
+			c := pal.Base[f.Pixels[i]]
+			if c[3] == 0 {
+				continue
+			}
+			if luma255(c[0], c[1], c[2]) < cut {
+				continue
+			}
+			for dy := 0; dy < scale; dy++ {
+				row := (y*scale + dy) * sw
+				for dx := 0; dx < scale; dx++ {
+					stroke[row+x*scale+dx] = true
+				}
+			}
+		}
+	}
+	// Join the dots, take what the joined outline encloses, then polish the rim
+	// the dots left ragged.
+	closed := closeMask(stroke, sw, sh, routeCrestFactionClose)
+	body := enclosedMask(closed, sw, sh)
+	if body == nil {
+		return nil
+	}
+	polished := dilateMask(erodeMask(body, sw, sh, routeCrestFactionOpen), sw, sh, routeCrestFactionOpen)
+	if again := enclosedMask(polished, sw, sh); again != nil {
+		body = again
+	} else {
+		body = polished
+	}
+	inner := erodeMask(body, sw, sh, routeCrestFactionRim)
+
+	fillIndex := nearestPalette(pal, ink[0]*routeCrestFactionFillK, ink[1]*routeCrestFactionFillK, ink[2]*routeCrestFactionFillK)
+	rimIndex := nearestPalette(pal, ink[0], ink[1], ink[2])
+	out := &formats.GAFFrame{
+		Width:       f.Width,
+		Height:      f.Height,
+		XOffset:     f.XOffset,
+		YOffset:     f.YOffset,
+		ColorKey:    f.ColorKey,
+		Pixels:      make([]byte, w*h),
+		Transparent: make([]bool, w*h),
+	}
+	block := scale * scale
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			opaque, rimPixels := 0, 0
+			for dy := 0; dy < scale; dy++ {
+				row := (y*scale + dy) * sw
+				for dx := 0; dx < scale; dx++ {
+					i := row + x*scale + dx
+					if !body[i] {
+						continue
+					}
+					opaque++
+					if !inner[i] {
+						rimPixels++
+					}
+				}
+			}
+			o := y*w + x
+			if opaque*3 < block {
+				out.Transparent[o] = true
+				continue
+			}
+			if rimPixels*3 >= opaque {
+				out.Pixels[o] = rimIndex
+				continue
+			}
+			out.Pixels[o] = fillIndex
+		}
+	}
+	return out
+}
+
+// enclosedMask returns the pixels a mask encloses: everything the flood from the
+// frame edge cannot reach.
+func enclosedMask(wall []bool, w, h int) []bool {
+	if w <= 0 || h <= 0 || len(wall) < w*h {
+		return nil
+	}
+	reached := make([]bool, w*h)
+	queue := make([]int, 0, w*h)
+	push := func(i int) {
+		if !wall[i] && !reached[i] {
+			reached[i] = true
+			queue = append(queue, i)
+		}
+	}
+	for x := 0; x < w; x++ {
+		push(x)
+		push((h-1)*w + x)
+	}
+	for y := 0; y < h; y++ {
+		push(y * w)
+		push(y*w + w - 1)
+	}
+	for head := 0; head < len(queue); head++ {
+		i := queue[head]
+		x, y := i%w, i/w
+		if x > 0 {
+			push(i - 1)
+		}
+		if x+1 < w {
+			push(i + 1)
+		}
+		if y > 0 {
+			push(i - w)
+		}
+		if y+1 < h {
+			push(i + w)
+		}
+	}
+	out := make([]bool, w*h)
+	n := 0
+	for i := range out {
+		out[i] = !reached[i]
+		if out[i] {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return out
+}
+
+// factionFrameInk is the shade a frame is drawn in, used when the battle offers
+// no seat ladder to ink the crest with.
+func factionFrameInk(pal *palette.Tables, f *formats.GAFFrame) ([3]float64, bool) {
+	if pal == nil || f == nil {
+		return [3]float64{}, false
+	}
+	var sum [3]float64
+	n := 0
+	for i := range f.Pixels {
+		if f.Transparent != nil && i < len(f.Transparent) && f.Transparent[i] {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		if c[3] == 0 {
+			continue
+		}
+		if luma255(c[0], c[1], c[2]) < 64 {
+			continue
+		}
+		sum[0] += float64(c[0])
+		sum[1] += float64(c[1])
+		sum[2] += float64(c[2])
+		n++
+	}
+	if n == 0 {
+		return [3]float64{}, false
+	}
+	return [3]float64{sum[0] / float64(n), sum[1] / float64(n), sum[2] / float64(n)}, true
+}
+
+// closeMask dilates then erodes a mask by radius pixels, which bridges breaks up
+// to twice the radius without growing the shape.
+func closeMask(src []bool, w, h, radius int) []bool {
+	if radius <= 0 {
+		out := make([]bool, len(src))
+		copy(out, src)
+		return out
+	}
+	grown := dilateMask(src, w, h, radius)
+	return erodeMask(grown, w, h, radius)
+}
+
+// dilateMask grows a mask by radius pixels, eight-connected.
+func dilateMask(src []bool, w, h, radius int) []bool {
+	out := make([]bool, len(src))
+	copy(out, src)
+	for pass := 0; pass < radius; pass++ {
+		next := make([]bool, len(src))
+		copy(next, out)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				if !out[y*w+x] {
+					continue
+				}
+				for dy := -1; dy <= 1; dy++ {
+					for dx := -1; dx <= 1; dx++ {
+						nx, ny := x+dx, y+dy
+						if nx < 0 || ny < 0 || nx >= w || ny >= h {
+							continue
+						}
+						next[ny*w+nx] = true
+					}
+				}
+			}
+		}
+		out = next
+	}
+	return out
+}
+
+// erodeMask shrinks a mask by radius pixels, eight-connected. Pixels outside the
+// frame count as unset, so the frame edge erodes.
+func erodeMask(src []bool, w, h, radius int) []bool {
+	out := make([]bool, len(src))
+	copy(out, src)
+	for pass := 0; pass < radius; pass++ {
+		next := make([]bool, len(src))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				if !out[y*w+x] {
+					continue
+				}
+				keep := true
+				for dy := -1; dy <= 1 && keep; dy++ {
+					for dx := -1; dx <= 1; dx++ {
+						nx, ny := x+dx, y+dy
+						if nx < 0 || ny < 0 || nx >= w || ny >= h || !out[ny*w+nx] {
+							keep = false
+							break
+						}
+					}
+				}
+				next[y*w+x] = keep
+			}
+		}
+		out = next
+	}
+	return out
+}
+
+// inkFactionCrest stamps the glyph in one colour: every glyph pixel is a
+// fraction of the ink, scaled by how bright the crest drew it, so the line keeps
+// the shape and the glow the bank authored while wearing a single side colour.
+// The fraction is floored at routeCrestFactionFloor, so the fade at the line's
+// rim survives quantisation instead of landing on black.
+func inkFactionCrest(pal *palette.Tables, f *formats.GAFFrame, glyph []bool, ink [3]float64) *formats.GAFFrame {
+	if pal == nil || f == nil || len(glyph) != len(f.Pixels) {
+		return nil
+	}
+	lums := make([]float64, 0, 256)
+	for i := range glyph {
+		if !glyph[i] {
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		if c[3] == 0 {
+			continue
+		}
+		lums = append(lums, luma255(c[0], c[1], c[2]))
+	}
+	if len(lums) == 0 {
+		return nil
+	}
+	sort.Float64s(lums)
+	top := lums[int(float64(len(lums)-1)*routeCrestFactionTop)]
+	if top < 1 {
+		top = 1
+	}
+	out := &formats.GAFFrame{
+		Width:       f.Width,
+		Height:      f.Height,
+		XOffset:     f.XOffset,
+		YOffset:     f.YOffset,
+		ColorKey:    f.ColorKey,
+		Pixels:      make([]byte, len(f.Pixels)),
+		Transparent: make([]bool, len(f.Pixels)),
+	}
+	cache := make(map[byte]byte, 64)
+	for i := range out.Pixels {
+		if !glyph[i] {
+			out.Transparent[i] = true
+			continue
+		}
+		if mapped, ok := cache[f.Pixels[i]]; ok {
+			out.Pixels[i] = mapped
+			continue
+		}
+		c := pal.Base[f.Pixels[i]]
+		if c[3] == 0 {
+			out.Transparent[i] = true
+			continue
+		}
+		rel := luma255(c[0], c[1], c[2]) / top
+		if rel > 1 {
+			rel = 1
+		}
+		k := routeCrestFactionFloor + (1-routeCrestFactionFloor)*rel
+		index := nearestPalette(pal, ink[0]*k, ink[1]*k, ink[2]*k)
+		out.Pixels[i] = index
+		cache[f.Pixels[i]] = index
 	}
 	return out
 }
@@ -1084,6 +2062,14 @@ const routeCrestIslandShare = 0.25
 // the border through plate-coloured pixels, so they stay. Whatever is left is
 // then held to routeCrestIslandShare, so the plate's own shaded leftovers go.
 func cutCrestPlate(pal *palette.Tables, f *formats.GAFFrame) *formats.GAFFrame {
+	return cutCrestPlateSlack(pal, f, routeCrestPlateSlack)
+}
+
+// cutCrestPlateSlack is cutCrestPlate at an explicit colour slack. A wide slack
+// takes the plate and everything painted on it near the plate's own tone, which
+// is what a lobby badge wants; a narrow one takes only the plate itself, leaving
+// any darker art the bank drew on it — the hatchwork a crest sits on — in place.
+func cutCrestPlateSlack(pal *palette.Tables, f *formats.GAFFrame, slack int) *formats.GAFFrame {
 	if pal == nil || f == nil || len(f.Pixels) == 0 {
 		return nil
 	}
@@ -1145,7 +2131,7 @@ func cutCrestPlate(pal *palette.Tables, f *formats.GAFFrame) *formats.GAFFrame {
 				d = v
 			}
 		}
-		plate[i] = d <= routeCrestPlateSlack
+		plate[i] = d <= slack
 	}
 	cut := make([]bool, w*h)
 	queue := make([]int, 0, w*h)
