@@ -181,6 +181,17 @@ const (
 
 // ConfiguredUnitLimit is the configured word battle entry starts from: the
 // player's stored choice, or DefaultUnitLimit when there is none.
+// DirectHitFullOff is the one stored answer that turns Modern's direct-hit
+// full damage off. The preference is on unless the file holds it.
+const DirectHitFullOff = 2
+
+// DirectHitFullEnabled answers whether a Modern battle hands a directly hit
+// unit its whole blast. Only the Modern rule set consults it; Strict 3.1 and
+// Community 3.9 keep retail's radius test and edge falloff either way.
+func (s Settings) DirectHitFullEnabled() bool {
+	return s.Presentation.DirectHitFull != DirectHitFullOff
+}
+
 func (s Settings) ConfiguredUnitLimit() int {
 	if s.UnitLimit == 0 {
 		return DefaultUnitLimit
@@ -885,6 +896,14 @@ type Presentation struct {
 	// sensor coverage of a radar tower does not have to take every weapon ring
 	// with it.
 	PlacementRadarRanges int `json:"placementRadarRanges"`
+	// DirectHitFull answers Modern's "Direct hits take full damage": a blast
+	// wider than the direct-hit bound hands the unit it actually hit its whole
+	// damage while every other recipient keeps the radius test and the edge
+	// falloff. It is a Modern-only switch, offered on the Game page, and it is
+	// on by default — DirectHitFullOff is the one stored value that turns it
+	// off, so a config written before the switch existed plays the default.
+	DirectHitFull int `json:"directHitFull"`
+
 	// ShowRanges retains the Modern renderer's +showranges choice; -1 uses
 	// the content profile's initial value (GPU design §20).
 	ShowRanges int `json:"showRanges"`
@@ -1182,6 +1201,11 @@ func (p *Presentation) Normalize() {
 		} else {
 			*value &= 1
 		}
+	}
+	// A directly hit unit takes the whole blast unless the file says off; every
+	// other stored value, zero included, reads as the Modern default.
+	if p.DirectHitFull != DirectHitFullOff {
+		p.DirectHitFull = 0
 	}
 	if p.ShowRanges < 0 {
 		p.ShowRanges = -1

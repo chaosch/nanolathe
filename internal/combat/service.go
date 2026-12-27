@@ -2254,7 +2254,19 @@ func applyProjectileDamage(service *Service, p *Projectile, weapon *content.Weap
 	}
 	// Shared area splash: EnumerateArea→DistanceToBox→Falloff→ApplyDamage [06 §9.3]
 	// Extracted to ExplodeWeaponAt for death DoExplosion reuse [06 §12.1] C22–C25 (I1, I2)
-	return service.explodeWeaponAt(w, terrain, weapon, p.Pos, p.Shooter, p.ShooterSide, tick, p.Velocity)
+	//
+	// Modern's "Direct hits take full damage" preference hands the directly hit
+	// unit to the walk as its one full-damage recipient. Nothing else about the
+	// walk changes for it: it is still admitted by the same gates as every other
+	// candidate and still scaled by the same armour and veterancy steps, and only
+	// the radius test and the falloff multiplier are replaced. With the
+	// preference off, or on any set other than Modern, zero is passed and the
+	// walk is retail's throughout.
+	full := pool.Handle(0)
+	if service.DirectHitFullDamage {
+		full = directUnit
+	}
+	return service.explodeWeaponAt(w, terrain, weapon, p.Pos, p.Shooter, p.ShooterSide, tick, p.Velocity, full)
 }
 
 // impactCellIsWater uses the contacted plot's neighbourhood maximum byte, the
@@ -2322,7 +2334,7 @@ func (s *Service) ExplodeWeaponAt(w *units.World, terrain *world.Terrain, weapon
 	if attacker := w.Unit(shooter); attacker != nil {
 		shooterSide = attacker.Owner
 	}
-	feedback := s.explodeWeaponAt(w, terrain, weapon, impact, shooter, shooterSide, tick, Vec3{})
+	feedback := s.explodeWeaponAt(w, terrain, weapon, impact, shooter, shooterSide, tick, Vec3{}, 0)
 	feedback.publish(w)
 }
 
@@ -2330,7 +2342,7 @@ func (s *Service) ExplodeWeaponAt(w *units.World, terrain *world.Terrain, weapon
 // record carries the shooter-side byte separately from the shooter identity,
 // so a stack death record can route with its dying owner's side while retaining
 // its null shooter provenance [06 §12.2][06 §9.1].
-func (s *Service) explodeWeaponAt(w *units.World, terrain *world.Terrain, weapon *content.WeaponDef, impact Vec3, shooter pool.Handle, shooterSide uint8, tick uint32, observedVelocity Vec3) impactFeedback {
+func (s *Service) explodeWeaponAt(w *units.World, terrain *world.Terrain, weapon *content.WeaponDef, impact Vec3, shooter pool.Handle, shooterSide uint8, tick uint32, observedVelocity Vec3, full pool.Handle) impactFeedback {
 	if w == nil || weapon == nil {
 		return impactFeedback{}
 	}
@@ -2432,11 +2444,15 @@ func (s *Service) explodeWeaponAt(w *units.World, terrain *world.Terrain, weapon
 			}
 			uv := UnitForArea{Handle: u.Handle, Pos: Vec3{X: u.X, Y: u.Y, Z: u.Z}, Min: min, Max: max}
 			dist := DistanceToBox(impact, uv) // integer [06 §9.3]
-			if dist >= radius {
+			// The one recipient a Modern direct hit names takes the blast whole:
+			// the radius test and the falloff multiplier are the only two steps it
+			// skips, so every gate above and every scaler below still apply.
+			whole := full != 0 && h == full
+			if dist >= radius && !whole {
 				return // strict < radius [06 §9.3]
 			}
 			falloff := float32(1)
-			if dist != 0 {
+			if dist != 0 && !whole {
 				falloff = Falloff(float32(dist), float32(radius), float32(weapon.EdgeEffectiveness)) // [06 §9.3] float32
 			}
 			p := &Projectile{Pos: impact, Shooter: shooter, ShooterSide: shooterSide, Velocity: observedVelocity}

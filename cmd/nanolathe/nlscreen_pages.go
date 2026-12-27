@@ -1077,6 +1077,33 @@ func (s *nlScreen) gameplayCards() []nlCard {
 		// from the running content, so a pack that renames the Hulk shows its
 		// own carrier instead.
 		transport,
+		// A directly hit unit takes the whole blast under Modern rules. The card
+		// sits beside the transport pair because it is the same kind of choice:
+		// this build's own answer to an order the battle already has, read at
+		// battle entry and off under every other rule set.
+		{
+			key: "directhitfull", label: "Direct hits take full damage", pics: []string{"armsub", "corship"}, kind: nlSwitch, steps: []string{"Off", "On"},
+			get: func(d *nlDraft) int { return onOff(d.pres.DirectHitFull != settings.DirectHitFullOff) },
+			// The stored answer is the off value, so zero keeps the Modern
+			// default on and only an explicit Off is written.
+			set: func(d *nlDraft, v int) {
+				d.pres.DirectHitFull = 0
+				if v == 0 {
+					d.pres.DirectHitFull = settings.DirectHitFullOff
+				}
+			},
+			copy: func(to, from *nlDraft) { to.pres.DirectHitFull = from.pres.DirectHitFull },
+			valueText: func(d *nlDraft) string {
+				if d.pres.DirectHitFull == settings.DirectHitFullOff {
+					return "Off"
+				}
+				return "On"
+			},
+			desc: func(*nlDraft, int) string {
+				return "Modern gameplay only. A weapon whose blast is wider than the direct-hit bound still deals its whole damage to the unit it actually hit, while everything else caught in the blast keeps the retail edge falloff. Off restores retail, where a wide blast fades even on the unit it hit — a submarine's torpedo barely scratches the ship above it. Takes effect in the next battle."
+			},
+			scene: func(*nlDraft, int) string { return "naval" },
+		},
 		// The three that are about what the battlefield shows while you play,
 		// rather than about how it is drawn: the fog's memory of what you have
 		// seen, and the range guide a building site carries while you place it.

@@ -177,6 +177,12 @@ type Session struct {
 	scriptViewBuf map[pool.Handle]scriptViewUnit
 
 	Gameplay gameplay.Mode
+	// DirectHitFull is the battle-entry answer to Modern's "Direct hits take full
+	// damage" preference: DirectHitFullDefault leaves the rule set's own answer,
+	// which is on, and DirectHitFullOff turns it off. Only a Modern battle reads
+	// it; directHitFullDamage drops it for every other set, so switching rules
+	// mid-battle re-projects it rather than carrying it across.
+	DirectHitFull int8
 	// Community is the resolved, session-owned feature table (DESIGN_COMMUNITY_PATCH §3).
 	Community community.Features
 	// EntryCommunity preserves battle-entry parameters across live rule switches.

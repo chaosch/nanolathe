@@ -129,6 +129,16 @@ func skirmishBattleRequest(opts Options, cs *contentSet, cfg session.SkirmishCon
 	// the unit pool [05 R-SHARE-01 §7][08 R-SKIR-01 §6]. The command-line
 	// override also applies to menu starts and direct map captures.
 	cfg.ApplyDefaults()
+	// The Modern direct-hit preference rides the same way the unit limit does:
+	// a setup record that already carries an answer — the direct-map and
+	// Survival starts, a restored save — keeps it, and a zero answer takes the
+	// persisted Game-page choice.
+	if cfg.DirectHitFull == session.DirectHitFullDefault {
+		cfg.DirectHitFull = session.DirectHitFullOn
+		if !loadedSettings().DirectHitFullEnabled() {
+			cfg.DirectHitFull = session.DirectHitFullOff
+		}
+	}
 	if opts.UnitLimit != 0 {
 		cfg.UnitLimit = opts.UnitLimit
 	}

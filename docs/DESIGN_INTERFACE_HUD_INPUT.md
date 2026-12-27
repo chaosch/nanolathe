@@ -5465,7 +5465,14 @@ and editable dimensions through the host transaction in DESIGN_PRESENTATION_CLIE
 switches of DESIGN_GPU_RENDERER §30, plus Commander arrival (§36). Gameplay
 holds the transport card, the fog's memory of seen structures and the two
 placement guides — weapon rings (§20) and sensor rings — all default on and
-independent of gameplay mode. Their
+independent of gameplay mode. Direct hits (Off / On) sits directly after the
+transport card, because it is that same kind of choice: this build's own answer
+to an order a battle already has. It is Modern-only and defaults to On — a blast
+wider than the direct-hit bound hands the unit it actually contacted its whole
+damage while every other recipient keeps the retail edge falloff
+(DESIGN_WEAPONS_PROJECTILES "Modern direct hits") — and the card reports its
+rule boundary and refuses the choice under Strict 3.1 and Community 3.9, which
+keep retail's walk. Its preview uses the naval roster, the case the card names. Their
 previews use the existing opening recorder and prospective-building ghost/range
 pass on a quiet Greenhaven skirmish; their compare renders each treatment on and
 off without touching authoritative state. The placement example moves the

@@ -1497,6 +1497,35 @@ acceptance, health/provenance, non-kind-1 callback absence, delayed
 finalization, and finalizer order. Existing arithmetic, area and death-order
 tests remain independent.
 
+### Modern direct hits
+
+Retail's impact walk splits on a hard-coded sixteen: a blast whose authored area
+is at most sixteen hands the contacted unit its whole damage and returns, while a
+wider one skips that arm entirely and runs the shared area walk, where the
+contacted unit is an ordinary recipient `[06 §9.3]` `[06 R-WPN-02 §10]`. That
+walk's radius is `area >> 1`, its distance is `DistanceToBox` in three
+dimensions, and its multiplier is the quadratic edge falloff whose missing `EDGE`
+default is zero. A wide blast therefore fades even on the unit it hit, and it can
+lose that unit altogether when the impact sits far enough outside the victim's
+box — the ordinary case where the projectile is still below the waterline when
+it detonates and the ship's box starts above it.
+
+Modern replaces exactly two steps, for one recipient. `ServiceConfig` carries
+`DirectHitFullDamage`; `bindRuleServices` projects it from the battle's
+`Session.DirectHitFull` answer under the Modern set only; and battle entry fills
+that answer from the persisted Game-page preference, whose default is on. The
+impact pass then hands `explodeWeaponAt` the contacted handle as its one
+full-damage recipient, and that unit skips the radius test and the falloff
+multiplier — nothing else. Routing, the shooter exclusion, deduplication, the
+alive and owner gates, the water and off-map gates, armour and both veterancy
+steps still apply, so a direct hit cannot damage a unit the blast could not.
+
+With the preference off — and under Strict 3.1 and Community 3.9 in every case —
+the pass hands zero and the walk is retail's throughout. The switch takes effect
+in the next battle. It reaches a single-player battle through the persisted
+preference; a lobby room and a retail save image carry no field for it yet, so an
+online battle plays the Modern default.
+
 ### 2.10 Death
 
 `Cause` is the death-cause nibble; the packed death byte is cause in the high
@@ -1967,6 +1996,11 @@ retail, reproduced deliberately [I11]. Three entries in
   unreachable on stock content and kept as the clone-retail contract for any
   map that does author it (§4).
 
+* **Modern direct hits.** Under the Modern set a blast wider than the direct-hit
+  bound hands the unit it actually contacted its whole damage, while every other
+  recipient keeps the retail radius test and edge falloff (Game page, default on).
+  This is a rule-set divergence, not an arithmetic one: with the switch off, and
+  under Strict 3.1 and Community 3.9, the walk above reproduces retail exactly.
 One further entry is adjacent but content-owned: closed SC24 records that retail
 never parses loose `weapons\*.tdf`. Catalog discovery drops the loose VFS
 winner without reopening a shadowed archive copy. Combat consumes that catalog;

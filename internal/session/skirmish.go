@@ -219,6 +219,14 @@ type SkirmishConfig struct {
 	// the profile file, not the lobby screen [08 R-SKIR-01 §6].
 	UnitLimit int
 
+	// DirectHitFull carries the Modern "Direct hits take full damage"
+	// preference into battle entry: DirectHitFullDefault leaves the rule set's
+	// own answer, which is on, and DirectHitFullOff turns it off. The lobby does
+	// not offer it — it comes from the persisted gameplay preference — so every
+	// single-player Modern battle plays what the Game page showed. An online
+	// room has no field for it yet and keeps the default.
+	DirectHitFull int8
+
 	// AlliedSight makes each team of a single-player skirmish — the players
 	// sharing an ally group other than 5 — one side for line of sight, the
 	// explored map and radar. It is a Nanolathe lobby choice with no retail
@@ -911,6 +919,7 @@ func composeSkirmish(entry skirmishEntry, options SkirmishEntryOptions, audio vf
 	s := &Session{
 		checkpointAdmission: entry.checkpointAdmission,
 		Gameplay:            cfg.Gameplay.Normalize(),
+		DirectHitFull:       cfg.DirectHitFull,
 		CommunitySources:    options.CommunitySources,
 		Community:           entryFeatures,
 		EntryCommunity:      entryFeatures,

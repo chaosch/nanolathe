@@ -418,6 +418,14 @@ type Service struct {
 	// is no direct unit [06 §8.2][06 §9.1].
 	OpaqueLiquidMode bool `json:"-"`
 
+	// DirectHitFullDamage makes a directly hit unit take the blast whole even
+	// when the weapon's area of effect is larger than the direct-hit bound
+	// (docs/DESIGN_WEAPONS_PROJECTILES.md "Modern direct hits"). The session
+	// projects it from the Modern rule set and the battle-entry preference, so
+	// a Strict 3.1 or Community 3.9 battle keeps every blast on retail's radius
+	// test and edge falloff.
+	DirectHitFullDamage bool `json:"-"`
+
 	// weaponByID is the catalog's per-identifier weapon lookup, bound once per
 	// catalog. Binding a method value allocates, and the projectile phase needs
 	// the lookup every tick, so the bound value and the catalog it came from

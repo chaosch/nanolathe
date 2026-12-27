@@ -768,6 +768,15 @@ func composeBattleEntryDetachedWithModels(sess *session.Session, cat *content.Ca
 	if sess == nil {
 		return nil, fmt.Errorf("nanolathe: battle composition failed: no session")
 	}
+	// The Game page's Modern direct-hit choice reaches every battle entry here.
+	// A skirmish setup record already carries the answer; a campaign, a
+	// restored save and a settings preview do not, so a battle without one
+	// takes the persisted preference and re-projects the rules onto the
+	// combat service, which is idempotent.
+	if sess.DirectHitFull == session.DirectHitFullDefault && !loadedSettings().DirectHitFullEnabled() {
+		sess.DirectHitFull = session.DirectHitFullOff
+		sess.RebindRules()
+	}
 	terrain := sess.World
 	if terrain == nil {
 		return nil, fmt.Errorf("nanolathe: battle composition failed: the session carries no terrain")

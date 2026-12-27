@@ -534,6 +534,17 @@ func RuleSetForMode(mode gameplay.Mode) RuleSet {
 	}
 }
 
+// Direct hits take full damage is a Modern-only battle preference: a blast whose
+// area of effect is larger than the direct-hit bound still hands the unit it
+// actually hit its whole damage, while every other recipient keeps the radius
+// test and the edge falloff. The battle entry answers it; the zero value means
+// the rule set's own default, which is on.
+const (
+	DirectHitFullDefault int8 = iota
+	DirectHitFullOn
+	DirectHitFullOff
+)
+
 // BaseModeOf answers the reserved base for a selection word, so a host control
 // can show which of the three shipped layers a third-party selection derives
 // from.
@@ -619,6 +630,7 @@ func (s *Session) bindRuleServices(set RuleSet) {
 	}
 	if s.Combat != nil {
 		s.Combat.Rules = set.Combat
+		s.Combat.DirectHitFullDamage = s.directHitFullDamage(set)
 	}
 	if s.Build != nil {
 		s.Build.Rules = set.Construction
@@ -648,6 +660,17 @@ func (s *Session) bindRuleServices(set RuleSet) {
 			m.ConstructionRules = set.Construction
 		}
 	}
+}
+
+// directHitFullDamage answers whether this battle hands a directly hit unit its
+// whole blast. The preference exists only under the Modern rule set; Strict 3.1
+// and Community 3.9 keep retail's radius test and edge falloff whatever the
+// lobby chose.
+func (s *Session) directHitFullDamage(set RuleSet) bool {
+	if s == nil || set.Base != gameplay.Modern {
+		return false
+	}
+	return s.DirectHitFull != DirectHitFullOff
 }
 
 // orderRules is the rule set a newly composed queue binding carries. A session

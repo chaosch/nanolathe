@@ -31,30 +31,38 @@ type ServiceConfig struct {
 	HealthLost       func(victim, attacker *units.Unit, lost int32)
 	Features         *features.Service
 	OpaqueLiquidMode bool
+	// DirectHitFullDamage makes a directly hit unit take the blast whole even
+	// when the weapon's area of effect is larger than the direct-hit bound
+	// (docs/DESIGN_WEAPONS_PROJECTILES.md "Modern direct hits"). The session
+	// projects it from the Modern rule set and the battle-entry preference; on
+	// any other set, or with the preference off, it stays false and every blast
+	// keeps retail's radius test and edge falloff.
+	DirectHitFullDamage bool
 }
 
 // NewService copies configuration without invoking any callback.
 func NewService(c ServiceConfig) *Service {
 	s := &Service{
-		Community:        c.Community,
-		Rules:            c.Rules,
-		infectionThreat:  c.InfectionThreat,
-		visitOffMapFiled: c.VisitOffMapFiled,
-		isOffMapFiled:    c.IsOffMapFiled,
-		TransportDeaths:  c.TransportDeaths,
-		dangerNotice:     c.DangerNotice,
-		impactNotice:     c.ImpactNotice,
-		ProjectileWind:   c.ProjectileWind,
-		Slots:            c.Slots,
-		Records:          c.Records,
-		events:           c.Events,
-		visibility:       c.Visibility,
-		controlByte:      c.ControlByte,
-		Reaction:         c.Reaction,
-		damageActivity:   c.DamageActivity,
-		healthLost:       c.HealthLost,
-		Features:         c.Features,
-		OpaqueLiquidMode: c.OpaqueLiquidMode,
+		Community:           c.Community,
+		Rules:               c.Rules,
+		infectionThreat:     c.InfectionThreat,
+		visitOffMapFiled:    c.VisitOffMapFiled,
+		isOffMapFiled:       c.IsOffMapFiled,
+		TransportDeaths:     c.TransportDeaths,
+		dangerNotice:        c.DangerNotice,
+		impactNotice:        c.ImpactNotice,
+		ProjectileWind:      c.ProjectileWind,
+		Slots:               c.Slots,
+		Records:             c.Records,
+		events:              c.Events,
+		visibility:          c.Visibility,
+		controlByte:         c.ControlByte,
+		Reaction:            c.Reaction,
+		damageActivity:      c.DamageActivity,
+		healthLost:          c.HealthLost,
+		Features:            c.Features,
+		OpaqueLiquidMode:    c.OpaqueLiquidMode,
+		DirectHitFullDamage: c.DirectHitFullDamage,
 	}
 	// Install the shared guard before the Service can be copied: a copy made
 	// while the guard is still nil would allocate a second mutex of its own.

@@ -42,6 +42,13 @@ func configurationUnavailable(key string, mode gameplay.Mode, p settings.Present
 				return "Enable camera zoom first."
 			}
 		}
+	case "directhitfull":
+		// The switch edits how the Modern damage walk treats the unit a blast
+		// landed on. Strict 3.1 and Community 3.9 keep retail's radius test and
+		// edge falloff, so the control is inert there and says so.
+		if base != gameplay.Modern {
+			return "Requires Modern rules. Strict 3.1 and Community 3.9 always fade a wide blast, direct hit included."
+		}
 	case "radardots":
 		if !session.RuleSetForMode(mode).Visibility.MainViewRadarDots() {
 			return "Requires rules that enable Modern radar dots."
