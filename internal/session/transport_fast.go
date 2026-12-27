@@ -14,6 +14,7 @@ package session
 import (
 	"sort"
 
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -1809,6 +1810,41 @@ func (s *Session) routeAttachFly(u *units.Unit, r *orders.TransportRoute, tick u
 	return s.routeAttachEngine(u, r, tick)
 }
 
+// The fast leg hands a piece over in a single tick and has no arm swing to show
+// for it, so the hand-over is marked with a retail effect entry played at the
+// piece's feet: the burst it disappears into when it is lifted, and the one it
+// appears out of when it is set down. The attach/detach opcodes author no
+// explosion of their own, so the two names live here, once, and every hull and
+// both directions read them from this table [DESIGN_TRANSPORT_ROUTES §5].
+//
+// The defaults are the small entries on purpose. Measured in anims/fx.gaf the
+// candidates span: Explode5 19x19 px, Explode4 31x18, smoke 1 21x19, smoke 2
+// 25x23, alfboom1 123x49, alfboom2 126x53, Explosion/Explode3 51x34. The last
+// four are hull-death sized and would cover the piece they are supposed to
+// reveal; the artifact the hull leaves on screen has to stay smaller than the
+// piece leaving or arriving in it.
+const (
+	routeTransportLoadBurstArt = "Explode5"
+	routeTransportDropBurstArt = "Explode5"
+)
+
+// routeTransportBurst admits one authored burst at a point. It goes through the
+// same fixed-pool admission debris impacts already use, so the entry's own frame
+// holds are read from compiled content and no duration is invented here: a host
+// without the bank draws nothing rather than holding a static first frame.
+func (s *Session) routeTransportBurst(tick uint32, art string, x, y, z numeric.Fixed) {
+	if s == nil || art == "" || s.ensurePublicationState() == nil || s.publication.effects == nil {
+		return
+	}
+	s.publication.effects.Admit(tick, frame.Event{
+		Kind:    frame.KindExplosion,
+		Tick:    tick,
+		Graphic: art,
+		AssetID: content.DefaultEffectBank,
+		X:       x, Y: y, Z: z,
+	})
+}
+
 func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
 	commit := sessionTransportCommit{s: s}
 	attached := 0
@@ -1818,10 +1854,15 @@ func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tic
 			break
 		}
 		s.claimRouteCargo(candidate.Handle, r.ID)
+		// The attach rewrites the piece's position onto the carrier in place, so
+		// the burst is aimed at the cell it was lifted from before the call, not
+		// at the hull it rides after it.
+		liftX, liftY, liftZ := candidate.X, candidate.Y, candidate.Z
 		if !commit.AttachCargo(u.Handle, candidate.Handle) {
 			s.releaseRouteCargo(candidate.Handle)
 			break
 		}
+		s.routeTransportBurst(tick, routeTransportLoadBurstArt, liftX, liftY, liftZ)
 		attached++
 	}
 	if attached == 0 {
@@ -1976,6 +2017,9 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 		if !commit.DetachCargo(u.Handle, cargo.Handle, x, z) {
 			break
 		}
+		// The piece is already standing on the cell it was set down on, so its own
+		// position is the feet the burst belongs at.
+		s.routeTransportBurst(tick, routeTransportDropBurstArt, cargo.X, cargo.Y, cargo.Z)
 		landed = append(landed, cargo.Handle)
 		dropped++
 	}

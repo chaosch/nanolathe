@@ -186,6 +186,25 @@ There is no fallback that reaches for a cell away from the hull: a hull that has
 not arrived holds its cargo and flies on.
 
 
+The hand-over is marked at the piece's feet. The fast leg links and releases in
+a single tick with no arm swing to show for it, so every lift and every set-down
+admits one retail effect entry: the burst a piece disappears into, and the one
+it appears out of. The attach rewrites the piece's position onto the hull in
+place, so the lift burst is aimed at the cell the piece stood on before the
+call rather than under the hull it now rides; the release burst stands on the
+cell the piece was set down on. Both go through the same fixed-pool admission
+debris impacts use, so their frame holds are read from compiled content and no
+duration is authored here [routeTransportBurst, routeTransportLoadBurstArt,
+routeTransportDropBurstArt].
+
+The entry names are the small ones on purpose. In `anims/fx.gaf` the
+death-sized candidates dwarf a piece: `alfboom2` spans 126x53 pixels and
+`alfboom1` 123x49, against 19x19 for `Explode5` and 31x18 for `Explode4`. An
+artifact wider than the piece it is meant to reveal hides the hand-over instead
+of showing it, so both directions default to `Explode5`, and the two constants
+are the only place a mod or a player-side trial changes them.
+
+
 ### Stops are lamps
 
 A berth is not a second set of coordinates computed from the box: it is a lamp.

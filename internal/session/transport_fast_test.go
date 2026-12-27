@@ -1392,3 +1392,162 @@ func TestFastLegAirCarrierWaitsForItsStop(t *testing.T) {
 		t.Fatalf("stop moved from (%d,%d) to (%d,%d)", x, z, x2, z2)
 	}
 }
+
+// The stop is the lamp farthest from the water, not the one nearest the hull.
+// A box on a coast has lamps a cell or two from the sea; parking there is
+// parking in the surf, so shore distance decides and the hull only breaks a tie.
+func TestFastLegAirCarrierStopsAwayFromTheWater(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	// Four cells of sea along the low x edge. The drop box sits well inland, so
+	// every lamp is dry -- but the ones on its near edge are ten cells from the
+	// water and the ones on its far edge are twelve.
+	s.World = &world.Terrain{CellW: 32, CellH: 32, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][4] = 4
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	for cz := 0; cz < 32; cz++ {
+		for cx := 0; cx < 4; cx++ {
+			s.World.Plot[cz*32+cx][4] = 0
+		}
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(204), numeric.FixedFromInt(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+	u.X, u.Z = numeric.FixedFromInt(204), numeric.FixedFromInt(32)
+
+	// The near lamps are nine cells from the water, the far ones twelve. The
+	// hull is closest to the near lamps; it still parks on the far run.
+	x, _, ok := s.routeAirDropRamp(s.routes.Route(id), u)
+	if !ok {
+		t.Fatal("no stop")
+	}
+	if want := numeric.Fixed(int64(252) << 16); x != want {
+		t.Fatalf("stop x = %d, want %d (the lamp run farthest from the sea)", x, want)
+	}
+}
+
+// The hand-over has to be visible: a piece the fast leg lifts vanishes where it
+// stood, not under the hull it now rides, so the burst is aimed at the cell the
+// piece occupied before the attach rewrote it.
+func TestFastLegBurstsWhereThePieceWasLiftedFrom(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	truck, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[[2]int32]bool, 2)
+	for i := 0; i < 2; i++ {
+		h, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(int64(22+i*2)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Creation clamps a point it cannot walk into; the pieces stand where the
+		// test says they do before the leg touches them.
+		piece := s.Units.Unit(h)
+		piece.X, piece.Z = numeric.FixedFromInt(30), numeric.FixedFromInt(int64(22+i*2))
+		want[[2]int32{int32(piece.X.Raw() >> 16), int32(piece.Z.Raw() >> 16)}] = true
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	s.stepTransportRoutes(1)
+
+	views := s.ensurePublicationState().effects.Snapshot()
+	if len(views) != 2 {
+		t.Fatalf("bursts = %d, want 2 (one per piece lifted)", len(views))
+	}
+	seen := make(map[[2]int32]bool, 2)
+	for _, v := range views {
+		if v.Graphic != routeTransportLoadBurstArt {
+			t.Fatalf("burst art = %q, want %q", v.Graphic, routeTransportLoadBurstArt)
+		}
+		seen[[2]int32{int32(v.X.Raw() >> 16), int32(v.Z.Raw() >> 16)}] = true
+	}
+	for cell := range want {
+		if !seen[cell] {
+			t.Fatalf("no burst at the lifted piece's cell %v, bursts at %v", cell, seen)
+		}
+	}
+}
+
+// The other half of the same hand-over: the piece appears out of the burst, so
+// the effect stands on the cell it was set down on and not on the hull above it.
+func TestFastLegBurstsUnderThePieceItSetsDown(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
+	s.World.Plot = make([]world.PlotCell, 32*32)
+	for i := range s.World.Plot {
+		s.World.Plot[i][4] = 4
+		s.World.Plot[i][8], s.World.Plot[i][9] = 0xFF, 0xFF
+	}
+	_ = s.World.ApplySchema(nil, 0)
+	carrierDef.BMCode = 1
+	carrierDef.CanFly = true
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+
+	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cargo, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(220), numeric.FixedFromInt(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: plane, AllocSeq: s.Units.Unit(plane).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	u := s.Units.Unit(plane)
+	u.X, u.Z = numeric.FixedFromInt(220), numeric.FixedFromInt(40)
+	u.Attachment.Cargo = append(u.Attachment.Cargo, cargo)
+	s.Units.Unit(cargo).Attachment.Carrier = plane
+
+	if !s.routeDropEngine(u, s.routes.Route(id), 7) {
+		t.Fatal("the hold was not set down over dry ground inside the box")
+	}
+	piece := s.Units.Unit(cargo)
+	views := s.ensurePublicationState().effects.Snapshot()
+	if len(views) != 1 {
+		t.Fatalf("bursts = %d, want 1", len(views))
+	}
+	if got := views[0]; got.Graphic != routeTransportDropBurstArt {
+		t.Fatalf("burst art = %q, want %q", got.Graphic, routeTransportDropBurstArt)
+	}
+	if got := views[0]; got.X != piece.X || got.Z != piece.Z {
+		t.Fatalf("burst at (%d,%d), want under the piece (%d,%d)", got.X, got.Z, piece.X, piece.Z)
+	}
+}
