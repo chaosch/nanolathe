@@ -170,10 +170,16 @@ The release happens at the stop, and then straight down. Three things gate it:
   box, and opening the hold as the hull comes near is the fling this rule exists
   to stop;
 - it has arrived at its stop, one cell from the lamp, not merely somewhere over
-  the box. The stop is fixed on the first ask and then kept, like a berth: asking
-  for "the nearest dry lamp" every tick answered with a different lamp as the
-  hull crossed, and a lamp run pitched at two berths puts one inside the arrival
-  radius of every cell in a small box [routeAirStops];
+  the box. The stop is the lamp farthest from the water, not the one nearest the
+  hull: a box drawn on a coast has lamps a cell or two from the sea, and parking
+  there is parking in the surf. Shore distance is scanned on the plot grid -- the
+  same wet-cell test the release uses -- and the hull only breaks a tie. Off the
+  plot is not water, or every stop in an inland box would drift to the middle of
+  the map [routeShoreDistance, routeShoreWindow]. The stop is then fixed on the
+  first ask and kept, like a berth: asking for "the nearest dry lamp" every tick
+  answered with a different lamp as the hull crossed, and a lamp run pitched at
+  two berths puts one inside the arrival radius of every cell in a small box
+  [routeAirStops];
 - the piece goes down under the fuselage, in the cell the hull is over, so it
   appears exactly where the player is watching the aircraft. That cell is not
   footprint-tested -- the hull is standing on it and its own footprint would

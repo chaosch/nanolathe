@@ -265,6 +265,60 @@ func (s *Session) routeOverAirStop(u *units.Unit, r *orders.TransportRoute) bool
 	return dx*dx+dz*dz <= lim*lim
 }
 
+// routeShoreWindow is how far the shore scan looks, in cells: the box's longer
+// side plus a margin, so a lamp in the middle of the box can see the sea on
+// either hand rather than only the edge nearest it.
+func (s *Session) routeShoreWindow(box orders.RouteRect) int {
+	long, short := box.W, box.H
+	if short > long {
+		long, short = short, long
+	}
+	_ = short
+	cells := int(int64(long) / int64(16<<16))
+	cells += 16
+	if cells < 8 {
+		cells = 8
+	}
+	if cells > 128 {
+		cells = 128
+	}
+	return cells
+}
+
+// routeShoreDistance is how many cells lie between a point and the nearest water
+// cell, scanned in rings and capped at window. Water is a plot cell at or below
+// the sea line, the same test the release uses [routeWetCell], so a lamp on a
+// beach reads as a couple of cells from the sea rather than as dry land.
+func (s *Session) routeShoreDistance(x, z numeric.Fixed, window int) int {
+	if s == nil || s.World == nil || s.World.Plot == nil || s.World.CellW <= 0 || s.World.CellH <= 0 {
+		return window
+	}
+	cx := int(world.WorldToCell(x))
+	cz := int(world.WorldToCell(z))
+	wet := func(px, pz int) bool {
+		// Off the plot is not water: the map edge is not a sea wall, and counting
+		// it as one would push every stop in an inland box to the middle of the
+		// map.
+		if px < 0 || pz < 0 || px >= int(s.World.CellW) || pz >= int(s.World.CellH) {
+			return false
+		}
+		return s.World.Plot[pz*int(s.World.CellW)+px].Height() <= s.World.SeaLevel
+	}
+	for r := 1; r <= window; r++ {
+		for px := cx - r; px <= cx+r; px++ {
+			if wet(px, cz-r) || wet(px, cz+r) {
+				return r
+			}
+		}
+		for pz := cz - r + 1; pz <= cz+r-1; pz++ {
+			if wet(cx-r, pz) || wet(cx+r, pz) {
+				return r
+			}
+		}
+	}
+	return window + 1
+}
+
 // routeWetCell reports whether the plot cell under a point sits at or below the
 // sea line. It reads the cell's own height rather than the interpolated one: on
 // a beach the interpolation dips below the waterline a cell or two inland, and
@@ -882,18 +936,15 @@ func (s *Session) routeAirDropRamp(r *orders.TransportRoute, u *units.Unit) (num
 	}
 	box := r.Drop
 	var bestX, bestZ numeric.Fixed
-	bestD := int64(-1)
+	bestShore, bestD := -1, int64(-1)
 	near := routeFetchRange(u)
+	window := s.routeShoreWindow(box)
 	for _, side := range s.routeMatchingSides(r, box, false, u) {
 		for _, p := range routeSideLampSpots(box, side) {
 			// The lamp itself has to stand on land: a box drawn across the
 			// waterline can hide a wet lamp on an otherwise dry edge, and the
 			// piece would be released into the sea it is meant to avoid.
-			if !s.routeDry(p[0], p[1]) {
-				continue
-			}
-			d := int64(p[0]-u.X)*int64(p[0]-u.X) + int64(p[1]-u.Z)*int64(p[1]-u.Z)
-			if bestD >= 0 && d >= bestD {
+			if s.routeWetCell(p[0], p[1]) {
 				continue
 			}
 			// The spot has to sit by the rim, like a berth: a lamp that fell off
@@ -901,10 +952,20 @@ func (s *Session) routeAirDropRamp(r *orders.TransportRoute, u *units.Unit) (num
 			if !box.Near(p[0], p[1], routeBerthStand+near) {
 				continue
 			}
-			bestX, bestZ, bestD = p[0], p[1], d
+			// THE STOP IS THE FARTHEST LAMP FROM THE WATER, not the nearest one to
+			// the hull. A box drawn on a coast has lamps within a cell or two of
+			// the sea, and parking the aircraft on one of those is parking it on
+			// the beach: the piece goes down in the surf. Shore distance decides;
+			// the hull only breaks a tie.
+			shore := s.routeShoreDistance(p[0], p[1], window)
+			d := int64(p[0]-u.X)*int64(p[0]-u.X) + int64(p[1]-u.Z)*int64(p[1]-u.Z)
+			if shore < bestShore || (shore == bestShore && bestD >= 0 && d >= bestD) {
+				continue
+			}
+			bestX, bestZ, bestShore, bestD = p[0], p[1], shore, d
 		}
 	}
-	if bestD < 0 {
+	if bestShore < 0 {
 		return 0, 0, false
 	}
 	if s.routeAirStops == nil {
