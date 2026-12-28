@@ -102,6 +102,11 @@ func routeHoldOpen(u *units.Unit) bool {
 // the box has had its time, nobody is walking in, and the hull is carrying
 // something. An empty hull never goes to the drop.
 func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uint32, slot routeSlot) bool {
+	// A flying carrier works its two lamps and nothing else, on every route. The
+	// sheet decides which lamp that is; the cycle does not change with it.
+	if u != nil && u.Def != nil && u.Def.CanFly {
+		return s.routeAirJob(u, r, tick, slot)
+	}
 	loaded := len(u.Attachment.Cargo)
 	if routeHoldOpen(u) && !s.routeReadyToDrop(u, r, tick) {
 		// Anything under the arm is taken where the hull stands, berth or not.
@@ -166,6 +171,15 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 		return false
 	}
 	return false
+}
+
+// routeGatherOrSeek is the load pass's one call for a carrier that works from
+// the ground: a hull calls the pieces in, and a ship that arrives with a hold not
+// yet full is exactly the case the call is for. A flying carrier never reaches
+// here -- it goes to the piece itself [routeAirJob], because a piece called to a
+// point under an aircraft walks to a mark that then flies away.
+func (s *Session) routeGatherOrSeek(u *units.Unit, r *orders.TransportRoute, tick uint32) {
+	s.routeGather(u, r, tick)
 }
 
 // routeReadyToDrop reports whether a carrier with a partial hold should stop
@@ -388,6 +402,11 @@ func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box order
 			if x, z, ok := s.routeAirDropRamp(r, u); ok {
 				return s.routeMoveTo(u, x, z, u.Y, tick)
 			}
+		} else if x, z, ok := s.routeEdgeBerth(r, u, box, slot); ok {
+			// The load end is a lamp of the box, not the middle of it: a carrier
+			// that waits on no lamp can start its run from anywhere, which is the
+			// "it never used the L point" report.
+			return s.routeMoveTo(u, x, z, u.Y, tick)
 		}
 		cx, cz := box.Center()
 		return s.routeMoveTo(u, cx, cz, u.Y, tick)

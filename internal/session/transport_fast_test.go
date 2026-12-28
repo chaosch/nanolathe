@@ -103,34 +103,49 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 	s.setTransportLeg(TransportLegFast)
 	u := s.Units.Unit(plane)
 	// The hull only lifts what is under its fuselage [04 §10.2 VTOL_Pickup
-	// phase 1], and this fixture runs no flight model, so a pass is staged by
-	// putting the hull over the piece the route picked.
+	// phase 1], and this fixture runs no flight model, so every leg is staged by
+	// placing the hull where the leg would have flown it.
+	toLamp := func() {
+		t.Helper()
+		x, z, ok := s.routeEdgeBerth(s.routes.Route(id), u, routeTestBox(0, 0), routeSlot{})
+		if !ok {
+			t.Fatal("no load lamp for the carrier")
+		}
+		u.X, u.Z = x, z
+	}
 	flyOver := func() {
 		t.Helper()
-		cand := s.routeNextLoad(s.routes.Route(id), u)
+		cand := s.routeAirCargo(s.routes.Route(id), u)
 		if cand == nil {
 			t.Fatal("no piece on offer")
 		}
 		u.X, u.Z = cand.X, cand.Z
 	}
 
-	// Trip one: the hull is sent for a piece, then arrives over it.
+	// Trip one: the hull goes to its load lamp, is sent for a piece, then arrives
+	// over it.
+	toLamp()
 	s.stepTransportRoutes(1)
 	flyOver()
 	s.stepTransportRoutes(2)
 	if got := len(u.Attachment.Cargo); got != 1 {
 		t.Fatalf("first load: hold %d, want 1", got)
 	}
-	// Carry it to the drop box and let the leg set it down. The hull is placed
-	// there instead of flown, because the point of the test is the route's
-	// state machine and not the flight model.
-	u.X, u.Z = numeric.FixedFromInt(220), numeric.FixedFromInt(20)
+	// Carry it to the drop stop and let the leg set it down. The hull is placed
+	// there instead of flown, because the point of the test is the route's state
+	// machine and not the flight model -- and the stop it releases at is its drop
+	// lamp, not the middle of the drop box.
+	rx, rz, ok := s.routeAirDropRamp(s.routes.Route(id), u)
+	if !ok {
+		t.Fatal("no drop stop for the carrier")
+	}
+	u.X, u.Z = rx, rz
 	s.stepTransportRoutes(2)
 	if got := len(u.Attachment.Cargo); got != 0 {
 		t.Fatalf("first drop: hold %d, want 0", got)
 	}
-	// Trip two: back to the box, and it must load again rather than idle.
-	u.X, u.Z = numeric.FixedFromInt(30), 0
+	// Trip two: back to its lamp, and it must load again rather than idle.
+	toLamp()
 	s.stepTransportRoutes(3)
 	flyOver()
 	s.stepTransportRoutes(4)
@@ -188,11 +203,12 @@ func TestFastLegAirCarrierOnlyLiftsUnderTheFuselage(t *testing.T) {
 	}
 }
 
-// A cruising hull overshoots the mark it was aimed at. Once it is through the
-// pass -- inside twice the arrival radius and opening the range again -- the
-// piece is taken, instead of the hull turning back for a second run. This is the
-// run that made the pass "take forever" when the ring was one cell wide.
-func TestFastLegAirCarrierTakesThePieceItFlewPast(t *testing.T) {
+// An aircraft lifts nothing until it stands on its own load lamp: the run is
+// lamp, piece, lamp, and a hull left anywhere but the lamp is not on the run. It
+// used to search from wherever it hung, which is the "it never used the L point"
+// report. Once off the lamp the run is the hull's own, and only the piece it is
+// over leaves the ground.
+func TestFastLegAirCarrierWaitsAtItsLoadLamp(t *testing.T) {
 	s, carrierDef, cargoDef := dispatchFixture(t)
 	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
 	s.World.Plot = make([]world.PlotCell, 32*32)
@@ -224,15 +240,33 @@ func TestFastLegAirCarrierTakesThePieceItFlewPast(t *testing.T) {
 	s.setTransportLeg(TransportLegFast)
 	u := s.Units.Unit(plane)
 
-	// Past the piece and opening the range: the hull last saw it thirty units
-	// away and is now eighty out, which is inside twice the arrival radius.
-	u.X, u.Z = numeric.FixedFromInt(30), numeric.FixedFromInt(-24)
-	s.routeChase = map[pool.Handle]routeChaseRec{
-		u.Handle: {cargo: cargo, dist2: 30 * 30},
-	}
+	_ = cargo
+	// Away from its lamp: the leg it is given is the lamp, and a lift does not
+	// happen off the run.
+	u.X, u.Z = numeric.FixedFromInt(150), numeric.FixedFromInt(20)
 	s.stepTransportRoutes(1)
+	if got := len(u.Attachment.Cargo); got != 0 {
+		t.Fatalf("lifted away from its lamp: hold %d, want 0", got)
+	}
+	// On the lamp, then over the piece: taken there and only there.
+	x, z, ok := s.routeEdgeBerth(s.routes.Route(id), u, routeTestBox(0, 0), routeSlot{})
+	if !ok {
+		t.Fatal("no load lamp for the carrier")
+	}
+	u.X, u.Z = x, z
+	s.stepTransportRoutes(2)
+	if got := len(u.Attachment.Cargo); got == 0 {
+		// The lamp is not over the piece, so the run's next leg is the piece
+		// itself. This fixture has no flight model, so that leg is staged.
+		cand := s.routeAirCargo(s.routes.Route(id), u)
+		if cand == nil {
+			t.Fatal("no piece on offer after the lamp")
+		}
+		u.X, u.Z = cand.X, cand.Z
+		s.stepTransportRoutes(3)
+	}
 	if got := len(u.Attachment.Cargo); got != 1 {
-		t.Fatalf("flew past the piece: hold %d, want 1", got)
+		t.Fatalf("over the piece: hold %d, want 1", got)
 	}
 }
 
