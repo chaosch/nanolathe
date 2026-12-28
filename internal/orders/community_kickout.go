@@ -51,6 +51,13 @@ func KickoutRewrite(u *units.Unit, x, y, z numeric.Fixed, tick uint32, already b
 		return false
 	}
 	move := NewNodeForOrder(moveID, 0, x, y, z, tick, u.Handle, false)
+	// A kick-out is the simulation's own hand, not the player's. The piece was
+	// set down by a route and is being walked out of the drop box behind it, so
+	// the record carries the automatic tags and reports nothing when it arrives:
+	// an untagged record captions "Arrived" the instant the piece stops, which is
+	// one line per piece per drop on the message line -- and none of them is
+	// something the player asked for [moveGroundHandler, VTOL_Move phase 2].
+	move.Flags |= FlagAutoOp | FlagRouteDriven
 	old := q.Head()
 	if old == nil {
 		q.Push(moveID, move)

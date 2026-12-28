@@ -777,6 +777,19 @@ func (s *Session) routeDropDeadMove(u *units.Unit, r *orders.TransportRoute, tic
 	if id := n.ID; id != orders.Lookup("Move_Ground") && id != orders.Lookup("VTOL_Move") {
 		return
 	}
+	// An air leg is never judged by the grounded-goal test. The flight model
+	// carries the leg inside the aircraft and holds no path request and no bound
+	// ground goal, so every air record reads as dead on the second tick after it
+	// was pushed: the mark was refused, rewritten to the nearest water, refused
+	// again, and what the player saw was an aircraft taking off, settling and
+	// taking off again over a mark that kept moving under it. A refusal that
+	// quick is also what put an order on the aircraft every other tick. The air
+	// leg is timed instead: the stall watch measures whether the aircraft is
+	// closing on the goal and only refuses a leg that has moved it nowhere for
+	// the whole window [routeWatchStall].
+	if u.Def != nil && u.Def.CanFly {
+		return
+	}
 	// Two shapes of a dead leg. The mover's own "cannot get there" is the first
 	// [04 R-PATH-01 §7]. The second is a route search that published a leg the
 	// follower then dropped without reaching the goal: no bound goal, no
@@ -2820,10 +2833,11 @@ func gatherGoal(c, u *units.Unit, box orders.RouteRect) (numeric.Fixed, numeric.
 // routeLeg is one order the route gave a carrier: where it was sent, when, and
 // where the carrier stood at that moment.
 type routeLeg struct {
-	x, z   numeric.Fixed
-	tick   uint32
-	fromX  numeric.Fixed
-	fromZ  numeric.Fixed
+	x, z  numeric.Fixed
+	tick  uint32
+	dist  int64 // squared distance to the goal when this leg was last fed
+	fromX numeric.Fixed
+	fromZ numeric.Fixed
 }
 
 // routeRetryLeg is the shortest gap between two copies of one leg. It is a guard
@@ -2883,15 +2897,23 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 			return false
 		}
 	}
-	// One walk, one order, and the walk is judged by whether the mover holds it,
-	// not by a stopwatch. A carrier with a live path request is walking the leg:
-	// asking again replaces its approach record, and one replacement per tick is
-	// exactly the "it is issued a move the whole way in" the owner reported. A
-	// carrier with no request is not walking anything -- it was refused, or it
-	// stopped short -- and gets the leg again at once, minus a two-tick guard so
-	// a mover that has not answered the last order yet is not stacked with
-	// copies. That guard is what keeps a hull stuck short of its mark closing
-	// instead of waiting where it stands.
+	// One leg, one order, and the leg is judged by the book this pass keeps, not
+	// by the mover's own bookkeeping. The two mover families answer differently
+	// -- a ground mover holds a path request while it walks, a flight mover holds
+	// nothing at all and its record retires on the first outcome bit, including
+	// the replaced bit that every re-install raises -- so neither "has a
+	// request" nor "the record is still queued" is a liveness test that covers
+	// both. Two facts are common to both, and they are the ones read here: the
+	// goal, and whether the carrier is getting closer to it.
+	//
+	// Same goal and closing on it: the leg is being flown, say nothing. Same
+	// goal and standing still: the carrier was refused, or it stopped short, and
+	// the leg is asked for again only once the stall window has run out, which
+	// is the same window the stall watch uses to call a leg dead
+	// [routeWatchStall]. Re-asking sooner is what put an order on a carrier every
+	// tick or two while it closed, and the order replaced its own approach
+	// record each time.
+	dist := int64(x-u.X)*int64(x-u.X) + int64(z-u.Z)*int64(z-u.Z)
 	if last, ok := s.routeLeg[u.Handle]; ok {
 		dx, dz := last.x-x, last.z-z
 		if dx < 0 {
@@ -2901,26 +2923,27 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 			dz = -dz
 		}
 		if dx <= sameGoal && dz <= sameGoal {
-			// Walking is read two ways because the movers answer differently: a
-			// ground mover holds a path request for the leg, while the flight model
-			// carries the leg in the aircraft itself and holds no request at all.
-			// Place moved since the order is the one test that covers both -- it
-			// is true for a hull under way and for an aircraft climbing, and false
-			// only when the unit is standing where it was sent.
-			moved := u.X != last.fromX || u.Z != last.fromZ
-			walking := moved || (s.Movement != nil && s.Movement.HasPathRequest(u.Handle))
-			if walking {
-				if moved {
-					last.fromX, last.fromZ = u.X, u.Z
-					s.routeLeg[u.Handle] = last
-				}
+			if dist < last.dist {
+				// Closing: the leg is alive, and the window restarts here.
+				last.tick, last.dist = tick, dist
+				s.routeLeg[u.Handle] = last
 				return false
 			}
-			if tick-last.tick < routeRetryLeg {
+			if tick-last.tick < routeStallWindow {
 				return false
 			}
 		}
 	}
+	// The queue is the whole test, because the record IS the leg for both mover
+	// families. An air move completes on any of the three outcome bits and never
+	// re-arms, so an aircraft's record can retire while the aircraft is still
+	// short of its mark. Holding the re-issue back on "it has moved since the
+	// order" therefore left it hanging in mid-air: the record was gone, no new
+	// one came until the aircraft had come to rest, and what the player saw was
+	// an aircraft that took off, stalled, settled, took off again. Reading the
+	// queue re-issues exactly when the leg has ended and not one tick before: a
+	// leg still listed is the leg being flown, a leg that has retired is asked
+	// for again at once.
 	// Flagged as an auto op: this move belongs to the route, not to a player
 	// hand order. The dispatcher skips a carrier whose queue head is a hand
 	// order, so an unflagged leg that can never complete parks that hull for
@@ -2929,7 +2952,7 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 	if s.routeLeg == nil {
 		s.routeLeg = make(map[pool.Handle]routeLeg, 8)
 	}
-	s.routeLeg[u.Handle] = routeLeg{x: x, z: z, tick: tick, fromX: u.X, fromZ: u.Z}
+	s.routeLeg[u.Handle] = routeLeg{x: x, z: z, tick: tick, dist: dist, fromX: u.X, fromZ: u.Z}
 	return true
 }
 

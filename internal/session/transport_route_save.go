@@ -115,15 +115,21 @@ func (s *Session) RestoreTransportRoutes(rec *TransportRouteRecord) error {
 		}
 		for _, m := range e.Members {
 			h := pool.Handle(m.Slot)
-			if s.Units != nil {
-				u := s.Units.Unit(h)
-				if u == nil || u.Dying || u.Owner != e.Owner || u.AllocationSerial != m.Seq {
-					continue
-				}
-			} else {
+			if s.Units == nil {
 				continue
 			}
-			_ = s.routes.Assign(e.ID, orders.RouteMember{Handle: h, AllocSeq: m.Seq})
+			u := s.Units.Unit(h)
+			if u == nil || u.Dying || u.Owner != e.Owner {
+				continue
+			}
+			// The slot is the identity a save carries, not the allocation
+			// serial: a restore hands every body a fresh serial (the checkpoint
+			// allocator counts again from zero), so comparing the recorded one
+			// matched nothing and the member was dropped on every load -- the
+			// route came back with its boxes and not one hull, and a battle
+			// loaded from disk never moved again. The current serial is what the
+			// per-tick member test reads, so that is what the member records.
+			_ = s.routes.Assign(e.ID, orders.RouteMember{Handle: h, AllocSeq: u.AllocationSerial})
 		}
 		s.routes.RestoreCursor(e.ID, e.Cursor)
 	}
