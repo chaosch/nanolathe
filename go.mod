@@ -1,4 +1,4 @@
-module github.com/chaosch/nanolathe
+module github.com/nanolathe-gg/nanolathe
 
 go 1.27.1
 
