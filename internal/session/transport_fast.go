@@ -289,6 +289,7 @@ func (s *Session) routeAtDrop(u *units.Unit, r *orders.TransportRoute) bool {
 // would release in whichever cell it crossed first.
 const routeAirStopWorld = numeric.Fixed(int64(16) << 16)
 
+
 // routeOverAirStop reports whether an aircraft is at the stop it unloads at: in
 // the drop box, over ground, and within the arrival radius of the dry lamp it
 // was sent to. All three are needed. "In the box" alone lets a hull crossing the
@@ -307,20 +308,24 @@ func (s *Session) routeOverAirStop(u *units.Unit, r *orders.TransportRoute) bool
 	if !r.Drop.Contains(u.X, u.Z) {
 		return false
 	}
-	near := func(x, z numeric.Fixed) bool {
+	// The box decides what is a release at all; this radius decides arrival.
+	reach := func(x, z numeric.Fixed, stand numeric.Fixed) bool {
 		dx := int64(u.X - x)
 		dz := int64(u.Z - z)
-		lim := int64(routeAirStopWorld)
+		lim := int64(stand)
 		return dx*dx+dz*dz <= lim*lim
 	}
-	if x, z, ok := s.routeEdgeBerth(r, u, r.Drop, routeSlot{}); ok && near(x, z) {
+	// The lamp is a point in the air and the ramp is ground the fuselage can sit
+	// exactly over; both are judged by the one-cell radius, so "over the stop"
+	// keeps meaning the same thing on every route.
+	if x, z, ok := s.routeEdgeBerth(r, u, r.Drop, routeSlot{}); ok && reach(x, z, routeAirStopWorld) {
 		return true
 	}
 	// A carrier that took the shore-clearest ramp instead of a lane lamp still
 	// releases on arrival: both stops are its own, and which one it reached is
 	// the difference between a lane lamp and a ramp, not between arriving and
 	// not arriving.
-	if x, z, ok := s.routeAirDropRamp(r, u); ok && near(x, z) {
+	if x, z, ok := s.routeAirDropRamp(r, u); ok && reach(x, z, routeAirStopWorld) {
 		return true
 	}
 	return false
@@ -2812,6 +2817,21 @@ func gatherGoal(c, u *units.Unit, box orders.RouteRect) (numeric.Fixed, numeric.
 	return clampTo(gx, box.X, box.X+box.W), clampTo(gz, box.Z, box.Z+box.H)
 }
 
+// routeLeg is one order the route gave a carrier: where it was sent, when, and
+// where the carrier stood at that moment.
+type routeLeg struct {
+	x, z   numeric.Fixed
+	tick   uint32
+	fromX  numeric.Fixed
+	fromZ  numeric.Fixed
+}
+
+// routeRetryLeg is the shortest gap between two copies of one leg. It is a guard
+// against stacking copies on a mover that has not yet taken the last one up, not
+// a wait: whether the leg is re-issued is decided by the mover's own path
+// request [routeMoveTo], and a carrier with a live request is never re-asked.
+const routeRetryLeg uint32 = 2
+
 // routeMoveTo drives one unit to a point, as a plain move order: the route does
 // not own a path planner and the movement layer already has one.
 func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32) bool {
@@ -2863,11 +2883,53 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 			return false
 		}
 	}
+	// One walk, one order, and the walk is judged by whether the mover holds it,
+	// not by a stopwatch. A carrier with a live path request is walking the leg:
+	// asking again replaces its approach record, and one replacement per tick is
+	// exactly the "it is issued a move the whole way in" the owner reported. A
+	// carrier with no request is not walking anything -- it was refused, or it
+	// stopped short -- and gets the leg again at once, minus a two-tick guard so
+	// a mover that has not answered the last order yet is not stacked with
+	// copies. That guard is what keeps a hull stuck short of its mark closing
+	// instead of waiting where it stands.
+	if last, ok := s.routeLeg[u.Handle]; ok {
+		dx, dz := last.x-x, last.z-z
+		if dx < 0 {
+			dx = -dx
+		}
+		if dz < 0 {
+			dz = -dz
+		}
+		if dx <= sameGoal && dz <= sameGoal {
+			// Walking is read two ways because the movers answer differently: a
+			// ground mover holds a path request for the leg, while the flight model
+			// carries the leg in the aircraft itself and holds no request at all.
+			// Place moved since the order is the one test that covers both -- it
+			// is true for a hull under way and for an aircraft climbing, and false
+			// only when the unit is standing where it was sent.
+			moved := u.X != last.fromX || u.Z != last.fromZ
+			walking := moved || (s.Movement != nil && s.Movement.HasPathRequest(u.Handle))
+			if walking {
+				if moved {
+					last.fromX, last.fromZ = u.X, u.Z
+					s.routeLeg[u.Handle] = last
+				}
+				return false
+			}
+			if tick-last.tick < routeRetryLeg {
+				return false
+			}
+		}
+	}
 	// Flagged as an auto op: this move belongs to the route, not to a player
 	// hand order. The dispatcher skips a carrier whose queue head is a hand
 	// order, so an unflagged leg that can never complete parks that hull for
 	// good; flagged, the head stays replaceable and the next pass may re-plan.
-	q.Push(id, orders.Node{Owner: u.Handle, GoalX: x, GoalY: y, GoalZ: z, CreationTick: tick, Flags: orders.FlagAutoOp})
+	q.Push(id, orders.Node{Owner: u.Handle, GoalX: x, GoalY: y, GoalZ: z, CreationTick: tick, Flags: orders.FlagAutoOp | orders.FlagRouteDriven})
+	if s.routeLeg == nil {
+		s.routeLeg = make(map[pool.Handle]routeLeg, 8)
+	}
+	s.routeLeg[u.Handle] = routeLeg{x: x, z: z, tick: tick, fromX: u.X, fromZ: u.Z}
 	return true
 }
 

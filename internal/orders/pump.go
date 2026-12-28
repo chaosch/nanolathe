@@ -50,6 +50,13 @@ const (
 	// and the one emitter of [R-ORDER-02 §2] in its two bearing forms; cleanup
 	// emits the StopBuilding counterpart on every removal path.
 	FlagStopBuildingPending
+	// FlagRouteDriven marks a leg the transport route issued on its own behalf:
+	// a carrier's own leg, or a move the route waved an idle piece toward the
+	// box with. Such a record is never the player's order and must never put a
+	// line on the message strip when it arrives -- the caption belongs to a hand
+	// order. It rides alongside FlagAutoOp because a record that loses one of
+	// the two still must not caption; the arrival gates read both.
+	FlagRouteDriven
 )
 
 // The record's movement state, as the movement outcome bits of
@@ -602,7 +609,7 @@ func moveGroundHandler(u *units.Unit, n *Node, satisfied uint32, _ uint32) Code 
 		// closes, every one of those records arrives, and captioning them put one
 		// "Arrived" line per carrier per tick on the message line. The caption
 		// belongs to a hand order, the one the player is waiting on.
-		if n.Flags&FlagAutoOp == 0 {
+		if n.Flags&(FlagAutoOp|FlagRouteDriven) == 0 {
 			workStatus(u, statusArrived, "Arrived")
 		}
 		return 5

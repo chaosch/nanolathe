@@ -519,8 +519,12 @@ func attackKamikazeHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32
 		return Code(1) // *advance* [04 R-ORD-01 §3]
 	case 1:
 		if satisfied&0x20 != 0 {
-			// Status 6 (`Arrived`) is the caption half [04 R-ORD-01 §1].
-			workStatus(u, statusArrived, "Arrived")
+			// Status 6 (`Arrived`) is the caption half [04 R-ORD-01 §1]. An
+			// automatic leg says nothing, the same gate the other two kind-6
+			// raisers use.
+			if n.Flags&(FlagAutoOp|FlagRouteDriven) == 0 {
+				workStatus(u, statusArrived, "Arrived")
+			}
 			spawnImmediateSelfDestruct(u, n)
 			return Code(5) // *complete* [04 R-ORD-01 §3]
 		}

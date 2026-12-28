@@ -44,17 +44,35 @@ func TestPassiveRepairMaskAndSignedQuantum(t *testing.T) {
 }
 
 func TestPassiveRepairStrictAndDisabledCaller(t *testing.T) {
-	u := &units.Unit{Def: &content.UnitDef{HealTime: 27}, Remaining: 0.5}
+	// A completed unit: every set keeps the retail caller's work and cadence.
+	done := &units.Unit{Def: &content.UnitDef{HealTime: 27}}
 	for _, tc := range []struct {
 		rules   Rules
 		enabled bool
 	}{{StrictRules{}, true}, {CommunityRules{}, false}, {&ModernRules{}, false}} {
 		s := &Service{Community: community.Features{HealTimeBitmask: tc.enabled}}
-		if work, admitted := tc.rules.PassiveRepairWork(s, u, 8); !admitted || work != 7 {
+		if work, admitted := tc.rules.PassiveRepairWork(s, done, 8); !admitted || work != 7 {
 			t.Fatalf("%T lost retail work/completion behavior: %d,%v", tc.rules, work, admitted)
 		}
-		if _, admitted := tc.rules.PassiveRepairWork(s, u, 4); admitted {
+		if _, admitted := tc.rules.PassiveRepairWork(s, done, 4); admitted {
 			t.Fatalf("%T lost retail cadence", tc.rules)
+		}
+	}
+	// A nanoframe: Strict and Community keep the executable's caller, which has
+	// no completion gate [05 R-WORK-01 §3]; Modern refuses the frame instead.
+	frame := &units.Unit{Def: &content.UnitDef{HealTime: 27}, Remaining: 0.5}
+	for _, tc := range []struct {
+		rules    Rules
+		enabled  bool
+		admitted bool
+	}{
+		{StrictRules{}, true, true},
+		{CommunityRules{}, false, true},
+		{&ModernRules{}, false, false},
+	} {
+		s := &Service{Community: community.Features{HealTimeBitmask: tc.enabled}}
+		if _, admitted := tc.rules.PassiveRepairWork(s, frame, 8); admitted != tc.admitted {
+			t.Fatalf("%T admitted=%v, want %v on a nanoframe", tc.rules, admitted, tc.admitted)
 		}
 	}
 }

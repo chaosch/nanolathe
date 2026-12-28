@@ -274,6 +274,16 @@ type Session struct {
 	// from where the hull floats instead. Presentation-free runtime state, like
 	// routeStates: rebuilt from the world, never saved.
 	routeUnreach map[routeBerthKey]bool
+	// routeLeg is the point each carrier was last sent to, the tick that order
+	// went out, and where the carrier stood when it did. A walk in progress is
+	// one order: the mover takes the leg into itself and drops the queue record,
+	// so the queue alone cannot tell a walking carrier from an idle one. The
+	// stored position is how the two are told apart -- a carrier whose place
+	// changed since the order is walking it, and is not asked again. One that
+	// has not moved for a while is asked again [routeRetryLeg], which is what
+	// keeps a hull stopped short of its mark closing the rest of the way.
+	// Runtime state only, rebuilt from the world, never saved.
+	routeLeg map[pool.Handle]routeLeg
 	// routeReroll records the marks a mover has already refused once, so the
 	// berth is re-asked of the box only on the first refusal: a box with no
 	// reachable water at all must not have its mark rewritten every tick.

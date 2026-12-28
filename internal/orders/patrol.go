@@ -384,7 +384,7 @@ func vtolMoveHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32) Code
 		// Only the last record captions, and only a hand order does: an automatic
 		// record is the route asking again while it closes, not something the
 		// player is waiting to hear about.
-		if !hasSuccessor(u, n) && n.Flags&FlagAutoOp == 0 {
+		if !hasSuccessor(u, n) && n.Flags&(FlagAutoOp|FlagRouteDriven) == 0 {
 			workStatus(u, statusArrived, "Arrived")
 		}
 		return 5 // *complete*

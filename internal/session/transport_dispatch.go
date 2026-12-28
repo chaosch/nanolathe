@@ -378,11 +378,40 @@ func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, l
 		// lifting it means reaching into the space another hull works in, and
 		// the piece is usually that hull's own cargo.
 		crowded := s.routeCrowdedByCarrier(c, carrier)
-		if best == nil || (bestCrowded && !crowded) || (bestCrowded == crowded && d < bestDist) {
+		if best == nil || (bestCrowded && !crowded) ||
+			(bestCrowded == crowded && routePickBetter(c, best, d, bestDist)) {
 			best, bestDist, bestCrowded = c, d, crowded
 		}
 	})
 	return best
+}
+
+// routePieceSize is a piece's size in the two words every load gate reads: the
+// footprint's width and depth, signed, exactly as the admission gate compares
+// width against the carrier's transportsize. Nothing here invents a volume.
+func routePieceSize(u *units.Unit) (int32, int32) {
+	if u == nil || u.Def == nil {
+		return 0, 0
+	}
+	return int32(int16(u.Def.FootprintX)), int32(int16(u.Def.FootprintZ))
+}
+
+// routePickBetter reports whether candidate c displaces best under the load
+// order: the largest piece the gates already admitted goes first, so a trip
+// takes the freight that is hardest to fit while the room is there, and only a
+// tie in both footprint words is settled by the shorter walk. The gates decide
+// what may be lifted at all [orders.TransportCandidateFits]; this decides which
+// of the pieces that pass goes first.
+func routePickBetter(c, best *units.Unit, d, bestDist int64) bool {
+	cx, cz := routePieceSize(c)
+	bx, bz := routePieceSize(best)
+	if cx != bx {
+		return cx > bx
+	}
+	if cz != bz {
+		return cz > bz
+	}
+	return d < bestDist
 }
 
 // routeCrowdedByCarrier reports whether a piece stands within a couple of hull

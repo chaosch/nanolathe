@@ -181,6 +181,18 @@ func (s *Session) routeNumberedLaneOf(r *orders.TransportRoute, u *units.Unit) i
 		return 3 + at%3
 	}
 	if at := routeIndexIn(others, h); at >= 0 {
+		// Amphibians work the front row while it is not full: the ships hold the
+		// front slots 0..2 in class order, so the slots they left are the front
+		// ones an amphibian may take. With the front row taken it moves to the
+		// middle row -- the lanes a bigger sheet has beyond the six-lane one, and
+		// skipped when the sheet has none -- and only then to the back row the
+		// aircraft work.
+		if front := 3; len(keels) < front {
+			return len(keels) + at%(front-len(keels))
+		}
+		if mid := len(NumberedLanes(r.Load, r.Drop)) - 6; mid > 0 {
+			return 6 + at%mid
+		}
 		return 3 + at%3
 	}
 	return -1
@@ -252,8 +264,23 @@ func (s *Session) routeAirCargo(r *orders.TransportRoute, u *units.Unit) *units.
 	if s == nil || s.Units == nil || r == nil || u == nil {
 		return nil
 	}
+	// Outside the box first: a piece standing beside the load lamp, within the
+	// arm plus the gather margin, is the nearest lift there is -- it is already
+	// where the aircraft is, and asking it in would move it away from the arm.
+	// The owner's order is exactly this precedence. Only then the box itself.
+	if got := s.routeAirPick(r, u, false); got != nil {
+		return got
+	}
+	return s.routeAirPick(r, u, true)
+}
+
+// routeAirPick is one pass of the aircraft's load search: inBox selects the
+// pieces inside the load rectangle, and its complement the ones just outside it
+// that are still within the carrier's own reach and still on the load side.
+func (s *Session) routeAirPick(r *orders.TransportRoute, u *units.Unit, inBox bool) *units.Unit {
 	var best *units.Unit
 	var bestDist int64
+	reach := int64(routeFetchRange(u) + routeGatherSlack)
 	s.Units.ForEachPlayerSliceLive(int(r.Owner), func(c *units.Unit) {
 		if c == nil || c == u || c.Dying || c.Owner != r.Owner {
 			return
@@ -266,19 +293,53 @@ func (s *Session) routeAirCargo(r *orders.TransportRoute, u *units.Unit) *units.
 		if c.Def != nil && c.Def.CanLoad {
 			return
 		}
-		if !r.Load.Contains(c.X, c.Z) {
+		if r.Load.Contains(c.X, c.Z) != inBox {
 			return
 		}
 		if r.Drop.Near(c.X, c.Z, routeGatherSlack) {
 			return
 		}
+		dx := int64(c.X) - int64(u.X)
+		dz := int64(c.Z) - int64(u.Z)
+		// Outside the box the arm decides, in both axes, exactly as the hull's
+		// own load search does: a piece out of arm's length is not lifted however
+		// idle it stands, it is walked in instead [routeAirJob].
+		if !inBox {
+			if dx < 0 {
+				dx = -dx
+			}
+			if dz < 0 {
+				dz = -dz
+			}
+			if dx > reach || dz > reach {
+				return
+			}
+			// The rim, not the whole gather reach: a piece one ring outside the
+			// box is beside the lamp and is lifted first, but a piece two dozen
+			// cells out is one the gather walks in, not one the aircraft flies
+			// to. Reaching that far let a fuselage pick up whatever idled near
+			// the far end of the route and never touch the box it was drawn for.
+			if !r.Load.Near(c.X, c.Z, routeGatherSlack) {
+				return
+			}
+			if !routeIsCargoHere(r, c.X, c.Z) {
+				return
+			}
+			dx = int64(c.X) - int64(u.X)
+			dz = int64(c.Z) - int64(u.Z)
+		}
+		// The same gates the load executor applies, asked before the aircraft
+		// flies: cantbetransported, canload, an empty hold and the size byte. The
+		// hull's own scan has always asked them; the air pass did not, and a piece
+		// the executor would refuse was flown to and then declined on every tick.
+		if !orders.TransportCandidateFits(s.Units, u, c) {
+			return
+		}
 		if !s.routeCargoIdle(c, r, u) {
 			return
 		}
-		dx := int64(c.X) - int64(u.X)
-		dz := int64(c.Z) - int64(u.Z)
 		d2 := dx*dx + dz*dz
-		if best == nil || d2 < bestDist {
+		if best == nil || routePickBetter(c, best, d2, bestDist) {
 			best, bestDist = c, d2
 		}
 	})
@@ -344,6 +405,11 @@ func (s *Session) routeAirJob(u *units.Unit, r *orders.TransportRoute, tick uint
 	}
 	c := s.routeAirCargo(r, u)
 	if c == nil {
+		// Nothing to lift and nothing beside the arm: wave the idle pieces in,
+		// the same call a hull makes from its berth. The mark is near the
+		// aircraft, not on it -- a piece walked onto the spot an aircraft holds
+		// has nothing under it to be lifted from.
+		s.routeGather(u, r, tick)
 		s.noteRouteState(r.ID, frame.TransportRouteNoCargo)
 		return false
 	}

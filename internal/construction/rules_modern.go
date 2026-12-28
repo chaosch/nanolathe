@@ -1,6 +1,7 @@
 package construction
 
 import (
+	"math"
 	"slices"
 
 	"github.com/nanolathe-gg/nanolathe/internal/movement"
@@ -33,6 +34,27 @@ type ModernRules struct{ CommunityRules }
 // Community placement admission only; its longer kickout wait does not replace
 // the Modern yielding policy (DESIGN_COMMUNITY_PATCH §11).
 func (*ModernRules) BlockedSiteLimit(*Service) uint32 { return 10 }
+
+// PassiveRepairWork refuses an unfinished unit under Modern: a nanoframe does
+// not self-heal. Retail's helper carries no build-fraction test — its only gate
+// is `health < maxdamage` — so a frame there repairs itself up to `maxdamage`
+// while its remaining fraction stands still, which makes the health bar and the
+// script health percentage run ahead of the build and lets a frame be delivered
+// at full health. Under Modern a frame's health belongs to the construction
+// step alone: only the shared work step's progress gain moves it, and refusing
+// here spends neither health nor energy. Completed units keep the Community
+// caller unchanged, including its own bitmask arm.
+func (r *ModernRules) PassiveRepairWork(s *Service, target *units.Unit, tick uint32) (int32, bool) {
+	if target == nil || target.Def == nil {
+		return 0, false
+	}
+	// The exact float store, not a tolerance: a frame starts at 1 and only the
+	// completion transition writes 0 [05 R-WORK-01 §1].
+	if math.Float32bits(target.Remaining) != 0 {
+		return 0, false
+	}
+	return r.CommunityRules.PassiveRepairWork(s, target, tick)
+}
 
 // OverbuildExtractors admits the Modern extractor-overbuild exception: the
 // covering definition and the covered unit must both extract metal, belong to

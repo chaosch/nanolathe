@@ -3284,6 +3284,17 @@ func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
 	if u := s.Units.Unit(carrier); u != nil && u.Def != nil && u.Def.CanFly {
 		if bridge := u.ScriptBridge(); bridge != nil {
 			piece = int(bridge.QueryTransport().Values[0])
+			// Retail's air load order is query, then BeginTransport, then the
+			// attachment [04 §10.2 phase 3]. The callback carries the cargo
+			// definition's model total height, and the carrier's script lowers
+			// its own hang piece by that height before the attachment is
+			// committed: ARMATLAS.BOS is `BeginTransport(height) { move link to
+			// y-axis (0 - height) now; }`. Skipping it leaves the cargo on the
+			// piece's rest position inside the fuselage, which is why a piece
+			// larger than the aircraft covers it whole.
+			if cv := s.Units.Unit(cargo); cv != nil && cv.Def != nil {
+				bridge.DeferredWake("BeginTransport", []int32{cv.Def.ModelTopFixed}, nil)
+			}
 		}
 	}
 	return s.Movement.ScriptAttachCargo(s.Units, carrier, cargo, piece, 1)
@@ -3328,12 +3339,26 @@ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z num
 	// piece out from under the fuselage onto a neighbour cell -- they were
 	// written for a piece choosing its own spot -- and that is the cargo
 	// appearing beside the aircraft rather than under it.
+	// An aircraft's release starts with the carrier script's zero-argument
+	// EndTransport, before the detach [04 §10.2]: that is where the script lifts
+	// the hang piece it lowered in BeginTransport back up (ARMATLAS.BOS
+	// EndTransport). The callback is queued on every accepted release below and
+	// on nothing else -- a refused site must not raise the hook while the piece
+	// is still aboard.
+	var bridge *cob.CallbackBridge
 	if c := s.Units.Unit(carrier); c != nil && c.Def != nil && c.Def.CanFly {
+		bridge = c.ScriptBridge()
 		if ok, _ := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z); ok {
+			if bridge != nil {
+				bridge.Deferred("EndTransport", nil, nil)
+			}
 			return true
 		}
 	}
 	if ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z); ok {
+		if bridge != nil {
+			bridge.Deferred("EndTransport", nil, nil)
+		}
 		return true
 	}
 	// Fast load/unload places the cargo from the route itself: there is no arm
@@ -3341,6 +3366,9 @@ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z num
 	// refuse is not a reason to keep a full hold at sea. The direct release only
 	// refuses open water.
 	ok, why := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z)
+	if ok && bridge != nil {
+		bridge.Deferred("EndTransport", nil, nil)
+	}
 	if !ok {
 		sessionUnloadRefusals++
 		if sessionUnloadRefusals%50 == 1 {

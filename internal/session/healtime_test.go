@@ -169,6 +169,46 @@ func TestHealTimeZeroAndBelowFourAreInert(t *testing.T) {
 	}
 }
 
+// TestHealTimeSkipsAnUnfinishedFrameUnderModern locks the Modern rule: an
+// unfinished unit is a nanoframe, and the passive arm refuses it whether or not
+// its health is below `maxdamage`. It spends neither health nor energy, so a
+// frame's health stays the construction step's business alone.
+func TestHealTimeSkipsAnUnfinishedFrameUnderModern(t *testing.T) {
+	s, def := healTimeFixture(t, 27)
+	s.Build.Rules = &construction.ModernRules{}
+	h := healTimeSpawn(t, s, def, 2990)
+	s.Units.Unit(h).Remaining = 1 // a nanoframe: remaining fraction untouched
+
+	for tick := uint32(1); tick <= 240; tick++ {
+		s.stepUnitPhase(tick)
+	}
+	if got := s.Units.Unit(h).Health; got != 2990 {
+		t.Fatalf("health = %d, want 2990: Modern refuses a nanoframe", got)
+	}
+	if buckets := s.Econ.UnitBuckets(h); buckets != nil && buckets[economy.Energy].Requested != 0 {
+		t.Fatalf("energy requested = %v, want 0: a refused frame is not billed", buckets[economy.Energy].Requested)
+	}
+}
+
+// TestHealTimeStillHealsAFrameUnderStrict guards the seam: the refusal belongs
+// to Modern, so the retail sets keep the executable's caller, which has no
+// completion gate — a frame there heals to `maxdamage` [05 R-WORK-01 §3].
+func TestHealTimeStillHealsAFrameUnderStrict(t *testing.T) {
+	s, def := healTimeFixture(t, 27)
+	h := healTimeSpawn(t, s, def, 2990)
+	s.Units.Unit(h).Remaining = 1
+
+	for tick := uint32(1); tick <= 240; tick++ {
+		s.stepUnitPhase(tick)
+	}
+	if got := s.Units.Unit(h).Health; got != 3000 {
+		t.Fatalf("health = %d, want 3000: Strict's caller has no completion gate", got)
+	}
+	if buckets := s.Econ.UnitBuckets(h); buckets != nil && buckets[economy.Energy].Requested != 10 {
+		t.Fatalf("energy requested = %v, want 10: ten firings to the clamp", buckets[economy.Energy].Requested)
+	}
+}
+
 // TestHealTimeDrawsNoRandomNumber locks the determinism half of
 // [05 R-WORK-01 §3, "repair's randomness"]: the helper itself and the
 // `healtime` path draw nothing. A self-healing unit therefore cannot shift the
