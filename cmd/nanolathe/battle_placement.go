@@ -274,10 +274,11 @@ func (b *battleSession) worldOverlayArmed(cur *frame.Frame) bool {
 // button, and the cursor (`cursorfindsite` versus `cursortoofar`) carries the
 // validity as well.
 //
-// The footprint outline retail draws is replaced here by a short thick arrow
-// on the leading edge: it keeps the same validity colour, but it also names
-// the turn the site will be built on, which an outline never did. The arrow is
-// part of the ghost, not a second overlay, so it cannot outlive the site check.
+// The footprint outline retail draws is kept: two adjacent strokes in the same
+// validity colour. A short thick arrow is added on the leading edge — same
+// colour, same rectangle — because the turn the site will be built on is a word
+// the outline never carried; both are part of the ghost, so neither can outlive
+// the site check.
 //
 // Retail suppresses the ghost whenever the pointer leaves the world viewport,
 // so it never appears over the side panel or the minimap.
@@ -345,6 +346,17 @@ func (b *battleSession) drawBuildGhost(c *client.Client) {
 	if cheat {
 		facing = b.cheatPlacementFacing()
 	}
+	// The footprint outline is retail's own ghost: two adjacent one-pixel
+	// strokes, which read as one solid two-pixel border [07 §9]. Scale the whole
+	// border rather than the separation between its strokes: ViewScale stores
+	// half steps, so casting it to pixels creates a gap even at native zoom
+	// (DESIGN_GPU_RENDERER §14.2).
+	thickness := int(viewScaleOf(b).Px(2))
+	for inset := 0; inset < thickness; inset++ {
+		c.UIFrameRect(int(l)+inset, int(t)+inset, int(r-l)-2*inset, int(btm-t)-2*inset, col)
+	}
+	// The facing arrow stays on top of the outline: it names the turn the site
+	// will be built on, which the outline alone never did.
 	b.drawFacingArrow(c, l, t, r, btm, facing, col)
 }
 

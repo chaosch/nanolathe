@@ -910,7 +910,6 @@ func (h *retailBattleHUD) draw(c *client.Client, b *battleSession, presented cli
 		}
 		b.drawBuildGhost(c)
 		b.drawCommunityBuildPreview(c)
-		b.drawCommunityExitHint(c)
 		b.drawCommunityReclaimSnap(c)
 		b.drawCommandDrag(c)
 		b.drawCommunityOrderDrag(c)
