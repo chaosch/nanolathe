@@ -727,7 +727,11 @@ func nlStageTransport(st *nlStage) {
 	// Fifty-four pieces sit in the box at once, so the box is wide enough to
 	// hold them without piling them on each other: ten columns, seven rows of
 	// two cells apiece, plus a row of tanks at the back.
-	const boxW, boxH = int32(22 * cell), int32(14 * cell)
+	// The box stands on end: fourteen cells across, twenty-two along the canal, so
+	// its long edges are its sides and the lamps of those edges line up two
+	// columns of three. The crossing is the same crossing -- the same bank, the
+	// same canal, the same water -- with the plate turned a quarter.
+	const boxW, boxH = int32(14 * cell), int32(22 * cell)
 	rows := func(z int32) [][2]int32 {
 		var out [][2]int32
 		start := int32(-1)
@@ -910,72 +914,82 @@ func nlStageTransport(st *nlStage) {
 			break
 		}
 	}
-	// Each carrier starts on a mark that suits how it moves, well clear of the
-	// load box and of its neighbours: the crossing opens with them taking their
-	// own marks, not with the whole group piled on one cell. A ship starts on
-	// water it can float on, a hovercraft or a walker on the bank behind the box,
-	// an aircraft in the air over the water. Fourteen cells above and below the
-	// box line: close enough to reach its mark in a few seconds, far enough that
-	// the opening frame is not a scrum.
-	landX := func(x, z int32) int32 {
-		for xx := x; xx > cell; xx -= cell {
-			if !water(xx, z) {
-				return xx
-			}
-		}
-		return 0
-	}
+	// THREE HULLS, AND EVERY AIRCRAFT TYPE THREE TIMES OVER. The crossing is a
+	// water crossing: a unit that can beach or hover takes a berth the sheet never
+	// gave it, so the only carriers staged here are the ones that stay on the
+	// water and the ones that fly. The hulls are taken in content order, one each,
+	// up to three.
+	var ships, airs []string
 	for _, name := range carriers {
 		def, _ := s.Catalog.Unit(name)
-		for k := 0; k < 2; k++ {
-			var u *units.Unit
-			// The three classes start far apart on the compass, as asked: the
-			// ships out on the middle of the canal, the aircraft away to the
-			// north, the hulls that can beach away to the south. Each class
-			// also splits its two hulls, so nothing opens in one clump.
-			clear := func(z int32) int32 {
-				if z < 64 {
-					return 64
+		if def == nil {
+			continue
+		}
+		switch {
+		case def.CanFly:
+			airs = append(airs, name)
+		case def.MinWaterDepth > 0:
+			ships = append(ships, name)
+		}
+	}
+	type planSlot struct {
+		name string
+		fly  bool
+	}
+	var plan []planSlot
+	// Three hulls of every hull type, like the aircraft: three channels need three
+	// ships each, and the sheet hands a class's units out over its three lanes in
+	// turn, so a type with three hulls puts one on each channel.
+	for _, n := range ships {
+		for i := 0; i < 3; i++ {
+			plan = append(plan, planSlot{name: n})
+		}
+	}
+	for _, n := range airs {
+		for i := 0; i < 3; i++ {
+			plan = append(plan, planSlot{name: n, fly: true})
+		}
+	}
+	// Each carrier starts on a mark that suits how it moves, well clear of the
+	// load box and of its neighbours: the crossing opens with them taking their
+	// own marks, not with the whole group piled on one cell. The hulls stand in
+	// the middle of the canal, the aircraft in the air over the water, spread the
+	// length of the crossing so the opening frame is not a scrum.
+	clear := func(z int32) int32 {
+		if z < 64 {
+			return 64
+		}
+		if z > w.PlayBottom-64 {
+			return w.PlayBottom - 64
+		}
+		return z
+	}
+	si, ai := 0, 0
+	nShips, nAirs := len(ships), len(plan)-len(ships)
+	for _, p := range plan {
+		var u *units.Unit
+		if p.fly {
+			z := clear(zc + int32(ai-(nAirs-1)/2)*14*cell)
+			ai++
+			u = st.airOrUnit(p.name, s.LocalOwner, loadX+boxW/2, z, 0)
+		} else {
+			// Middle of the canal, not the near bank: the run in is the crossing
+			// the scene is about.
+			z := clear(zc + int32(si-(nShips-1)/2)*12*cell)
+			si++
+			midX := (x0 + x1) / 2
+			for _, dx := range []int32{0, 2 * cell, -2 * cell, 4 * cell, -4 * cell, 8 * cell, -8 * cell} {
+				if u = placeExact(p.name, midX+dx, z, 4); u != nil {
+					break
 				}
-				if z > w.PlayBottom-64 {
-					return w.PlayBottom - 64
-				}
-				return z
 			}
-			switch {
-			case def != nil && def.CanFly:
-				// Twelve cells above and below the box line, inside the frame the
-				// two boxes set: an aircraft parked thirty-four cells out is off
-				// the panel entirely, and a carrier nobody can see reads as one
-				// the scene never staged.
-				z := clear(zc + int32(k*2-1)*12*cell)
-				u = st.airOrUnit(name, s.LocalOwner, loadX+boxW/2, z, 0)
-			case def != nil && def.MinWaterDepth > 0:
-				// Middle of the canal, not the near bank: the run in is the
-				// crossing the scene is about.
-				z := clear(zc - 22*cell + int32(k)*44*cell)
-				midX := (x0 + x1) / 2
-				for _, dx := range []int32{0, 2 * cell, -2 * cell, 4 * cell, -4 * cell, 8 * cell, -8 * cell} {
-					if u = placeExact(name, midX+dx, z, 4); u != nil {
-						break
-					}
-				}
-			default:
-				// A hull's breadth is three cells and the pair must not share a
-				// berth: eighteen cells between two beaching carriers is more
-				// than a hull body apart on either axis.
-				z := clear(zc + 26*cell + int32(k)*18*cell)
-				if x := landX(loadX-2*cell, z); x != 0 {
-					u = placeExact(name, x, z, 3)
-				}
-			}
-			if u == nil {
-				continue
-			}
-			placed++
-			if u.AllocationSerial != 0 {
-				roster = append(roster, orders.RouteMember{Handle: u.Handle, AllocSeq: u.AllocationSerial})
-			}
+		}
+		if u == nil {
+			continue
+		}
+		placed++
+		if u.AllocationSerial != 0 {
+			roster = append(roster, orders.RouteMember{Handle: u.Handle, AllocSeq: u.AllocationSerial})
 		}
 	}
 	if len(carriers) == 0 {
@@ -1101,6 +1115,11 @@ func nlStageTransport(st *nlStage) {
 		} else {
 			s.SetTransportLeg(session.TransportLegRetail)
 		}
+		// This card shows the crossing's numbered lane sheet: six lanes, ships on
+		// 0,1,2 and aircraft on 3,4,5, each working its own pair of lamps. Only the
+		// berths of this preview come off the sheet; the dispatcher below it is
+		// untouched.
+		s.UseNumberedLanes()
 		id, err := s.TransportRoutes().Create(s.LocalOwner,
 			orders.RouteRect{X: load[0], Z: load[1], W: load[2], H: load[3]},
 			orders.RouteRect{X: drop[0], Z: drop[1], W: drop[2], H: drop[3]})

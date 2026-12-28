@@ -210,6 +210,10 @@ func (s *Session) transportRouteFrameStatus(tick uint32) []frame.TransportRouteV
 			LoadX: r.Load.X, LoadZ: r.Load.Z, LoadW: r.Load.W, LoadH: r.Load.H,
 			DropX: r.Drop.X, DropZ: r.Drop.Z, DropW: r.Drop.W, DropH: r.Drop.H,
 			Members: uint8(len(r.Members)), Tick: tick,
+			// Numbered tells the painter this route stands on the crossing's
+			// numbered sheet, so the plate lights that sheet's six lamps and the
+			// six lanes are drawn between them.
+			Numbered: s.routeNumberedLanes,
 		})
 	}
 	return s.routeViews

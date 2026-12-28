@@ -126,7 +126,7 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 			// Alongside with nothing in the arm: wave in what stands near, take
 			// again: the second pass is what lifts a gathered piece on the tick
 			// it arrives rather than a tick later.
-			s.routeGather(u, r, tick)
+			s.routeGatherOrSeek(u, r, tick)
 			if s.routeAttachBatch(u, r, tick) {
 				return true
 			}
@@ -146,7 +146,7 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 			}
 			// Alongside with an empty box: wave in what stands near, so the next
 			// pass lifts it rather than a tick later.
-			s.routeGather(u, r, tick)
+			s.routeGatherOrSeek(u, r, tick)
 			if s.routeAttachBatch(u, r, tick) {
 				return true
 			}
@@ -595,6 +595,14 @@ type routeBerthKey struct {
 // down when the route is drawn or a hull joins it [routeLockAllBerths] and read
 // back from there; only a carrier the table has no entry for is measured here.
 func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
+	// The numbered sheet replaces the berth of one end outright: a carrier works
+	// the lamp its lane names. The rest of the dispatcher -- reach, load, gather,
+	// drop -- reads the point and is not told where it came from.
+	if s != nil && s.routeNumberedLanes && r != nil && u != nil {
+		if x, z, ok := s.routeNumberedBerth(r, u, box); ok {
+			return x, z, true
+		}
+	}
 	if s != nil && r != nil && u != nil && s.routeBerths != nil {
 		drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
 		key := routeBerthKey{handle: u.Handle, drop: drop}

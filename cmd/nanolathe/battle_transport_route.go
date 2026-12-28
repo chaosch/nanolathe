@@ -215,6 +215,24 @@ func drawTransportRoutes(cl *client.Client, cur *frame.Frame) {
 	for _, r := range cur.Routes {
 		drawRouteRect(cl, cur, r, true)
 		drawRouteRect(cl, cur, r, false)
+		if r.Numbered {
+			drawNumberedLanes(cl, cur, r)
+		}
+	}
+}
+
+// drawNumberedLanes draws the crossing's six lanes: lamp to lamp, straight, in
+// the sheet's order. Nothing is routed, bent or checked here -- the sheet is what
+// the dispatcher walks, and the picture is the sheet.
+func drawNumberedLanes(cl *client.Client, cur *frame.Frame, r frame.TransportRouteView) {
+	lanes := session.NumberedLanes(
+		orders.RouteRect{X: r.LoadX, Z: r.LoadZ, W: r.LoadW, H: r.LoadH},
+		orders.RouteRect{X: r.DropX, Z: r.DropZ, W: r.DropW, H: r.DropH})
+	color := routeInk(cl, cur, r, true)
+	for _, lane := range lanes {
+		a := dragPoint{int32(lane[0][0].Floor()), int32(lane[0][1].Floor())}
+		z := dragPoint{int32(lane[1][0].Floor()), int32(lane[1][1].Floor())}
+		routeLineWeight(cl, a, z, color, 1)
 	}
 }
 
