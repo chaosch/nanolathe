@@ -319,6 +319,10 @@ type battleSession struct {
 	routePendingRow  int
 	routePendingLeft int
 	routeKnown       map[uint32]bool
+	// routeLanes shows the numbered sheet's six lanes over the boxes when the
+	// route stands on that sheet. It is a look at the sheet, not at the world,
+	// so it starts switched off and "+lru" turns it on (battle_chat_commands.go).
+	routeLanes bool
 	// routeHold is the press-and-hold erase in flight. Presentation only: the
 	// erase itself touches the list and, when both ends are gone, sends the
 	// delete command, and a dropped frame means the hold has not reached its

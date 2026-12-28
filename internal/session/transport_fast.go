@@ -299,17 +299,31 @@ func (s *Session) routeOverAirStop(u *units.Unit, r *orders.TransportRoute) bool
 	if u == nil || r == nil {
 		return false
 	}
+	// The stop is the carrier's own U lamp, the one point it was sent to. What
+	// stands under the lamp does not decide the release: the hold opens on
+	// arrival, not on the ground having a free cell or a piece already there.
+	// The shore-clearest ramp is only a fallback for a carrier whose lane gave no
+	// lamp, so the point it flies to and the point it releases at stay one point.
 	if !r.Drop.Contains(u.X, u.Z) {
 		return false
 	}
-	x, z, ok := s.routeAirDropRamp(r, u)
-	if !ok {
-		return false
+	near := func(x, z numeric.Fixed) bool {
+		dx := int64(u.X - x)
+		dz := int64(u.Z - z)
+		lim := int64(routeAirStopWorld)
+		return dx*dx+dz*dz <= lim*lim
 	}
-	dx := int64(u.X - x)
-	dz := int64(u.Z - z)
-	lim := int64(routeAirStopWorld)
-	return dx*dx+dz*dz <= lim*lim
+	if x, z, ok := s.routeEdgeBerth(r, u, r.Drop, routeSlot{}); ok && near(x, z) {
+		return true
+	}
+	// A carrier that took the shore-clearest ramp instead of a lane lamp still
+	// releases on arrival: both stops are its own, and which one it reached is
+	// the difference between a lane lamp and a ramp, not between arriving and
+	// not arriving.
+	if x, z, ok := s.routeAirDropRamp(r, u); ok && near(x, z) {
+		return true
+	}
+	return false
 }
 
 // routeShoreWindow is how far the shore scan looks, in cells: the box's longer
@@ -399,6 +413,13 @@ func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box order
 		// [routeAirDropRamp]. Over the load box it still aims at the middle --
 		// there is nothing to stand a piece on, only something to pick up.
 		if routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load) {
+			// The unload end is the carrier's own U lamp, the same point the hold
+			// waits for [routeOverAirStop]. Sending it at the shore-clearest ramp
+			// instead left it standing on one lamp while the release looked for the
+			// other, and it hovered there without letting go.
+			if x, z, ok := s.routeEdgeBerth(r, u, box, slot); ok {
+				return s.routeMoveTo(u, x, z, u.Y, tick)
+			}
 			if x, z, ok := s.routeAirDropRamp(r, u); ok {
 				return s.routeMoveTo(u, x, z, u.Y, tick)
 			}
@@ -614,10 +635,12 @@ type routeBerthKey struct {
 // down when the route is drawn or a hull joins it [routeLockAllBerths] and read
 // back from there; only a carrier the table has no entry for is measured here.
 func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
-	// The numbered sheet replaces the berth of one end outright: a carrier works
-	// the lamp its lane names. The rest of the dispatcher -- reach, load, gather,
-	// drop -- reads the point and is not told where it came from.
-	if s != nil && s.routeNumberedLanes && r != nil && u != nil {
+	// The numbered sheet is the plan of every route, drawn by hand or staged: a
+	// carrier works the lamp its lane names. There is no second plan behind it --
+	// the edge berth below is the fallback for a box that yields no lamps at all.
+	// The rest of the dispatcher -- reach, load, gather, drop -- reads the point
+	// and is not told where it came from.
+	if s != nil && r != nil && u != nil {
 		if x, z, ok := s.routeNumberedBerth(r, u, box); ok {
 			return x, z, true
 		}
@@ -764,7 +787,7 @@ func (s *Session) routeDropDeadMove(u *units.Unit, r *orders.TransportRoute, tic
 			return
 		}
 	}
-	s.routeRefuseMark(u, r, n)
+	s.routeRefuseMark(u, r, n, tick)
 }
 
 // routeStandOff is the point `dist` away from (nx, nz) toward (x, z), measured
@@ -846,7 +869,7 @@ func (s *Session) routeWatchStall(u *units.Unit, r *orders.TransportRoute, tick 
 		return
 	}
 	delete(s.routeStall, u.Handle)
-	s.routeRefuseMark(u, r, n)
+	s.routeRefuseMark(u, r, n, tick)
 }
 
 // routeRefuseMark handles one refused mark, once. The mark is rewritten to the
@@ -854,7 +877,7 @@ func (s *Session) routeWatchStall(u *units.Unit, r *orders.TransportRoute, tick 
 // there; a second refusal means the box has no water it can reach at all, and
 // the route works from where the hull floats -- the arm-reach test
 // [routeAtBerth] -- instead of asking for a cell it can never hold.
-func (s *Session) routeRefuseMark(u *units.Unit, r *orders.TransportRoute, n *orders.Node) {
+func (s *Session) routeRefuseMark(u *units.Unit, r *orders.TransportRoute, n *orders.Node, tick uint32) {
 	if s == nil || u == nil || r == nil || n == nil {
 		return
 	}
@@ -1126,6 +1149,12 @@ const (
 // pitch, which is what makes a berth a lamp: one geometry, read by the drawing
 // and by the dispatcher alike.
 func routeSideLampSpots(box orders.RouteRect, side int) [][2]numeric.Fixed {
+	// The lamps are the plate's own run: the skin draws them with this pitch and
+	// the dispatcher takes them from the same list, so the number of lamps is a
+	// property of the box's size, not of a constant here. A fourteen-cell side
+	// carries its two corners, a twenty-two-cell one its corners and a midpoint;
+	// a box big enough for four or five steps a side carries ten or twelve lamps
+	// and the sheet's six pairs name the first six of them.
 	inset, pitch := numeric.Fixed(routeLampInset<<16), numeric.Fixed(routeLampPitch<<16)
 	var lo, hi numeric.Fixed
 	if tx, _ := sideTangent(side); tx != 0 {

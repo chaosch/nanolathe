@@ -1225,10 +1225,6 @@ type TransportRouteView struct {
 	// can tell "nothing to carry" from "nowhere to put it".
 	State uint8
 	Tick  uint32
-	// Numbered marks a route standing on the crossing's numbered lane sheet: the
-	// plate lights the sheet's six lamps and the six lanes are drawn lamp to lamp
-	// between the two boxes.
-	Numbered bool
 }
 
 // SurvivalStatus is one tick's Survival director state: the wave the phase

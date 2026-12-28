@@ -597,7 +597,14 @@ func moveGroundHandler(u *units.Unit, n *Node, satisfied uint32, _ uint32) Code 
 		// event, never as sim audio [I6]. This is the same call the two other
 		// kind-6 raisers make — `Attack_Kamikaze` phase 1 (combat.go) and
 		// `VTOL_Move` phase 2 (patrol.go).
-		workStatus(u, statusArrived, "Arrived")
+		//
+		// An automatic record says nothing: a route re-asks its leg while a carrier
+		// closes, every one of those records arrives, and captioning them put one
+		// "Arrived" line per carrier per tick on the message line. The caption
+		// belongs to a hand order, the one the player is waiting on.
+		if n.Flags&FlagAutoOp == 0 {
+			workStatus(u, statusArrived, "Arrived")
+		}
 		return 5
 	}
 	return 9 // [R-P0-01] drop when further records else 30+RNG30 wait

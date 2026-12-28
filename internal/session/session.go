@@ -262,9 +262,6 @@ type Session struct {
 	// spot drift with the hull, the tide line and whichever water the arm could
 	// reach, which is a carrier parked somewhere other than its own drop box.
 	routeBerths map[routeBerthKey][2]numeric.Fixed
-	// routeNumberedLanes puts the berths on the crossing's numbered lane sheet
-	// instead of the edge plan. The preview scene sets it; a battle does not.
-	routeNumberedLanes bool
 	// routeAirRun is the aircraft that have left their load lamp and are on a run
 	// into the box. An empty one that is not on a run has to go back to its lamp
 	// first: the run is lamp, piece, lamp, and only the middle leg is a search.

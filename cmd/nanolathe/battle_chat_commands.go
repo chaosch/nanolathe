@@ -10,6 +10,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/formats"
 	"github.com/nanolathe-gg/nanolathe/internal/audio"
 	"github.com/nanolathe-gg/nanolathe/internal/economy"
+	"github.com/nanolathe-gg/nanolathe/internal/i18n"
 	"github.com/nanolathe-gg/nanolathe/internal/render"
 	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/settings"
@@ -340,6 +341,28 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 		_ = b.enqueueLocalBattleCommand(session.HumanCommand{Kind: session.HumanGive, Give: session.HumanGiveCommand{
 			Player: int(uint8(localCommandInt(words, 1))), Resource: resource, Amount: float32(localCommandInt(words, 2)),
 		}})
+	case "lrq":
+		// One line per route member: what the route is asking of it and what the
+		// mover holds. Read-only, and the only way to tell a refused mark from a
+		// leg the path layer is still walking.
+		if b.sess != nil {
+			if ring := b.messageRing(); ring != nil {
+				for _, line := range b.sess.RouteDebugLines() {
+					ring.PostSilent(line, 0, b.currentTick())
+				}
+			}
+		}
+	case "lru":
+		// The numbered sheet's lanes are a local look at the sheet, not a
+		// command to the sim: nothing here reaches the session.
+		b.routeLanes = !b.routeLanes
+		text := i18n.T("Transport lanes hidden")
+		if b.routeLanes {
+			text = i18n.T("Transport lanes shown")
+		}
+		if ring := b.messageRing(); ring != nil {
+			ring.PostSilent(text, 0, b.currentTick())
+		}
 	case "logo":
 		logo := localCommandInt(words, 1)
 		player := int(uint8(localCommandInt(words, 2)))

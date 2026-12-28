@@ -1115,11 +1115,6 @@ func nlStageTransport(st *nlStage) {
 		} else {
 			s.SetTransportLeg(session.TransportLegRetail)
 		}
-		// This card shows the crossing's numbered lane sheet: six lanes, ships on
-		// 0,1,2 and aircraft on 3,4,5, each working its own pair of lamps. Only the
-		// berths of this preview come off the sheet; the dispatcher below it is
-		// untouched.
-		s.UseNumberedLanes()
 		id, err := s.TransportRoutes().Create(s.LocalOwner,
 			orders.RouteRect{X: load[0], Z: load[1], W: load[2], H: load[3]},
 			orders.RouteRect{X: drop[0], Z: drop[1], W: drop[2], H: drop[3]})

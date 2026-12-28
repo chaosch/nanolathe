@@ -3,7 +3,6 @@ package session
 import (
 	"testing"
 
-	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/movement"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -115,6 +114,12 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 	}
 	flyOver := func() {
 		t.Helper()
+		// A lamp can stand within the overhead radius of a piece, in which case the
+		// step above has already lifted it and there is nothing left on offer. The
+		// lift is still the one the leg makes over the piece, not a remote grab.
+		if len(u.Attachment.Cargo) > 0 {
+			return
+		}
 		cand := s.routeAirCargo(s.routes.Route(id), u)
 		if cand == nil {
 			t.Fatal("no piece on offer")
@@ -851,14 +856,15 @@ func TestRouteSidePlanSharesOverTheWatersides(t *testing.T) {
 	}
 }
 
-// A pair of hulls that both drive and float waits one above the box and one
-// below it, each centred on its own edge, whatever the ground under those edges
-// is. Reading the edge off the terrain put both of them on the one dry edge and
-// their marks on the same patch of sand.
-func TestBeachHullsTakeTheTopAndBottomEdges(t *testing.T) {
+// A pair of hulls that both drive and float takes the load-side lamps of its
+// sheet lanes, lane 0 and lane 1, rather than one above the box and one below
+// it. The sheet is the only thing that says where a berth sits: the terrain
+// under an edge no longer picks it, and neither does the edge's own direction.
+func TestBeachHullsTakeTheirSheetLamps(t *testing.T) {
 	s, carrierDef, _ := dispatchFixture(t)
 	carrierDef.BMCode = 1
-	carrierDef.CanHover = true
+	// A hull with a draught is a ship, and ships work lanes 0..2 of the sheet.
+	carrierDef.MinWaterDepth = 8
 	s.World = &world.Terrain{CellW: 64, CellH: 64, SeaLevel: 0}
 	s.World.Plot = make([]world.PlotCell, 64*64)
 	for i := range s.World.Plot {
@@ -878,6 +884,7 @@ func TestBeachHullsTakeTheTopAndBottomEdges(t *testing.T) {
 	s.Movement.BindWorld(s.Units)
 	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
 	box := orders.RouteRect{X: at(16), Z: at(8), W: at(16), H: at(16)}
+	drop := orders.RouteRect{X: at(40), Z: at(8), W: at(16), H: at(16)}
 	a, err := s.Units.Create(carrierDef, 0, at(18), at(10), at(10))
 	if err != nil {
 		t.Fatal(err)
@@ -886,7 +893,7 @@ func TestBeachHullsTakeTheTopAndBottomEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.routes.Create(0, box, orders.RouteRect{X: at(40), Z: at(8), W: at(16), H: at(16)})
+	id, err := s.routes.Create(0, box, drop)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,66 +908,80 @@ func TestBeachHullsTakeTheTopAndBottomEdges(t *testing.T) {
 	if !okA || !okB {
 		t.Fatalf("no beach berth: a=%v b=%v", okA, okB)
 	}
-	mid := box.X + box.W/2
-	// A berth is a lamp, and the lamps are painted inside the plate: each mark
-	// sits the skin's own inset in from its edge, not a stand off the rim.
-	inset := numeric.Fixed(routeLampInset << 16)
-	top, bottom := box.Z+inset, box.Z+box.H-inset
-	if !((az == top && bz == bottom) || (az == bottom && bz == top)) {
-		t.Fatalf("berths at z=%d and z=%d, want one on the top edge's lamp (%d) and one on the bottom's (%d)",
-			int(az)>>20, int(bz)>>20, int(top)>>20, int(bottom)>>20)
+	lanes := NumberedLanes(box, drop)
+	// One lane per lamp: a box of this size carries four, and every one of them
+	// gets a lane.
+	if len(lanes) != len(FrameLamps(box)) {
+		t.Fatalf("the box carries %d lamps but %d lanes", len(FrameLamps(box)), len(lanes))
 	}
-	// A short edge carries only its two corner lamps, so a berth on it is one of
-	// the ends and never the middle: the stops are the lamps, not a spacing rule
-	// of their own.
-	lamps := frame.RouteLampRun(int64(box.X+inset), int64(box.X+box.W-inset), int64(numeric.Fixed(routeLampPitch<<16)))
-	if len(lamps) != 2 {
-		t.Fatalf("a sixteen-cell edge shows %d lamps, want its two corners", len(lamps))
+	laneA, laneB := s.routeNumberedLaneOf(r, s.Units.Unit(a)), s.routeNumberedLaneOf(r, s.Units.Unit(b))
+	if laneA < 0 || laneB < 0 || laneA == laneB {
+		t.Fatalf("lanes %d and %d: the two hulls must each take one", laneA, laneB)
 	}
-	if !(ax == numeric.Fixed(lamps[0]) || ax == numeric.Fixed(lamps[1])) ||
-		!(bx == numeric.Fixed(lamps[0]) || bx == numeric.Fixed(lamps[1])) {
-		t.Fatalf("berths at x=%d and x=%d, want a corner lamp (%d or %d), not the centre %d",
-			int(ax)>>20, int(bx)>>20, int(lamps[0])>>20, int(lamps[1])>>20, int(mid)>>20)
+	if ax != lanes[laneA][0][0] || az != lanes[laneA][0][1] {
+		t.Fatalf("hull a berths at (%d,%d), want its lane %d's load lamp (%d,%d)",
+			int(ax)>>20, int(az)>>20, laneA, int(lanes[laneA][0][0])>>20, int(lanes[laneA][0][1])>>20)
+	}
+	if bx != lanes[laneB][0][0] || bz != lanes[laneB][0][1] {
+		t.Fatalf("hull b berths at (%d,%d), want its lane %d's load lamp (%d,%d)",
+			int(bx)>>20, int(bz)>>20, laneB, int(lanes[laneB][0][0])>>20, int(lanes[laneB][0][1])>>20)
+	}
+	// Every berth it takes is one of the lamps the plate paints, so the drawing
+	// and the dispatcher cannot drift apart.
+	lamps := FrameLamps(box)
+	onLamp := func(x, z numeric.Fixed) bool {
+		for _, p := range lamps {
+			if p[0] == x && p[1] == z {
+				return true
+			}
+		}
+		return false
+	}
+	if !onLamp(ax, az) || !onLamp(bx, bz) {
+		t.Fatalf("berths (%d,%d) and (%d,%d) are not lamps of the plate",
+			int(ax)>>20, int(az)>>20, int(bx)>>20, int(bz)>>20)
+	}
+	if ax == bx && az == bz {
+		t.Fatalf("both hulls berth on the one lamp (%d,%d)", int(ax)>>20, int(az)>>20)
 	}
 }
 
-// A stop is a lamp, and the lamps are the skin's own run: two berths apart,
-// inset from the rim, anchored on the middle of the edge. A box narrow enough
-// for only one lamp offers its middle and nothing else -- the mark a lone
-// carrier takes.
+// The plate carries six lamps whatever its size: the four corners and the
+// midpoint of each long side. Nothing here spreads a lamp run by a pitch, so a
+// small box keeps its corners instead of losing them to a spacing rule.
 func TestBerthsSitOnTheSkinsLamps(t *testing.T) {
 	at := func(c int64) numeric.Fixed { return numeric.Fixed(c << 20) }
-	small := orders.RouteRect{X: at(0), Z: at(0), W: at(16), H: at(16)}
-	short := routeSideLampSpots(small, routeSideZMin)
 	inset := numeric.Fixed(routeLampInset << 16)
-	if len(short) != 2 {
-		t.Fatalf("a sixteen-cell edge shows %d lamps, want its two corners", len(short))
+	box := orders.RouteRect{X: at(16), Z: at(8), W: at(16), H: at(24)}
+	lamps := FrameLamps(box)
+	if len(lamps) != 6 {
+		t.Fatalf("a tall box carries %d lamps, want six", len(lamps))
 	}
-	if short[0][0] != small.X+inset || short[1][0] != small.X+small.W-inset {
-		t.Fatalf("corner lamps at x=%d and %d, want %d and %d",
-			short[0][0], short[1][0], small.X+inset, small.X+small.W-inset)
+	// The corners are the box's own, inset by the skin's own margin; the two
+	// extra lamps sit on the long sides' midpoints.
+	// A tall box has short top and bottom sides and long left and right ones, so
+	// the midpoints land on the sides: the ring runs clockwise from the top-left.
+	want := [][2]numeric.Fixed{
+		{box.X + inset, box.Z + inset},
+		{box.X + box.W - inset, box.Z + inset},
+		{box.X + box.W - inset, box.Z + box.H/2},
+		{box.X + box.W - inset, box.Z + box.H - inset},
+		{box.X + inset, box.Z + box.H - inset},
+		{box.X + inset, box.Z + box.H/2},
 	}
-	if want := small.Z + inset; short[0][1] != want {
-		t.Fatalf("corner lamp at z=%d, want the skin inset %d", short[0][1], want)
-	}
-	// A wide edge carries the run the drawing carries: every extra lamp is one
-	// pitch further out, so the stops and the lights stay the same list.
-	wide := orders.RouteRect{X: at(0), Z: at(0), W: at(64), H: at(16)}
-	spots := routeSideLampSpots(wide, routeSideZMin)
-	if len(spots) < 3 {
-		t.Fatalf("a sixty-four cell edge shows %d lamps, want three or more", len(spots))
-	}
-	// The run is the skin's: the two end lamps are the corners, and the rest is
-	// spread evenly between them, so every gap matches the first within the
-	// rounding the split does.
-	gap := spots[1][0] - spots[0][0]
-	for i := 1; i < len(spots); i++ {
-		if got := spots[i][0] - spots[i-1][0]; got != gap {
-			t.Fatalf("lamps %d and %d are %d apart, want the even split %d", i-1, i, got, gap)
+	for i, p := range want {
+		if lamps[i][0] != p[0] || lamps[i][1] != p[1] {
+			t.Fatalf("lamp %d at (%d,%d), want (%d,%d)", i, int(lamps[i][0])>>20, int(lamps[i][1])>>20, int(p[0])>>20, int(p[1])>>20)
 		}
 	}
-	if gap <= 0 {
-		t.Fatalf("lamp gap %d, want a positive step", gap)
+	// A wide box swaps which pair of sides is the long one, and still carries six.
+	wide := orders.RouteRect{X: at(0), Z: at(0), W: at(24), H: at(16)}
+	sideLamps := routeSideLampSpots(wide, routeSideZMin)
+	if len(sideLamps) != 3 {
+		t.Fatalf("a wide box's side carries %d lamps, want its two corners and the middle", len(sideLamps))
+	}
+	if mid := wide.X + wide.W/2; sideLamps[1][0] != mid {
+		t.Fatalf("the side's middle lamp sits at x=%d, want %d", int(sideLamps[1][0])>>20, int(mid)>>20)
 	}
 }
 

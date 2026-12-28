@@ -381,8 +381,11 @@ func vtolMoveHandler(u *units.Unit, n *Node, satisfied uint32, tick uint32) Code
 		return 1 // advance
 	case 2:
 		// The pump dispatched this phase, so one of the three bits arrived.
-		if !hasSuccessor(u, n) {
-			workStatus(u, statusArrived, "Arrived") // only the last record captions
+		// Only the last record captions, and only a hand order does: an automatic
+		// record is the route asking again while it closes, not something the
+		// player is waiting to hear about.
+		if !hasSuccessor(u, n) && n.Flags&FlagAutoOp == 0 {
+			workStatus(u, statusArrived, "Arrived")
 		}
 		return 5 // *complete*
 	default:

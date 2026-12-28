@@ -26,7 +26,9 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/hud"
+	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/palette"
+	"github.com/nanolathe-gg/nanolathe/internal/session"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/world"
 	"github.com/nanolathe-gg/nanolathe/vfs"
@@ -1775,28 +1777,15 @@ func drawRouteSkin(cl *client.Client, cur *frame.Frame, r frame.TransportRouteVi
 		if lampW < 6 {
 			lampW = 6
 		}
-		// Inset by the lamp's own half plus the gap, so every lamp lies wholly
-		// inside the plate instead of straddling its edge.
-		inset := int64(routeLampWorld/2 + routeLampInsetWorld)
-		// The top and bottom runs carry the corners: their first and last lamps
-		// are the box's own four corners.
-		for _, px := range routeLampRun(x0+inset, x1-inset, routeLampPitch) {
-			top, topDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(px), int32(z0 + inset)})
-			bottom, bottomDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(px), int32(z1 - inset)})
-			center := left.X + int32((px-x0)*boxScreenW/boxWorldW)
-			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, topDepth), int(center)-lampW/2, int(top.Y)-lampW/2, lampW, viewW, viewH)
-			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, bottomDepth), int(center)-lampW/2, int(bottom.Y)-lampW/2, lampW, viewW, viewH)
-		}
-		// The side runs leave their ends alone: those two positions are the same
-		// two corner points the runs above already lit, and a lamp painted twice
-		// in the same place is a lamp that flickers against the water pass.
-		for _, pz := range routeLampRunSides(z0+inset, z1-inset, routeLampPitch) {
-			leftEdge, leftDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(x0 + inset), int32(pz)})
-			rightEdge, rightDepth := routeProjectSurfaceDepth(cl, dragPoint{int32(x1 - inset), int32(pz)})
-			lx := left.X + int32(inset*boxScreenW/boxWorldW)
-			rx := left.X + int32((x1-x0-inset)*boxScreenW/boxWorldW)
-			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, leftDepth), int(lx)-lampW/2, int(leftEdge.Y)-lampW/2, lampW, viewW, viewH)
-			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, rightDepth), int(rx)-lampW/2, int(rightEdge.Y)-lampW/2, lampW, viewW, viewH)
+		// The plate lights the lamps the dispatcher takes, from the one function
+		// that names them [session.FrameLamps], so a lamp on screen and a berth are
+		// one point. The box is handed over in the route's own units (one cell is
+		// 1<<20, so a world unit shifts up by 16). Painted once per lamp, so a
+		// corner is not lit twice and does not flicker against the water pass.
+		lampBox := orders.RouteRect{X: numeric.Fixed(x0 << 16), Z: numeric.Fixed(z0 << 16), W: numeric.Fixed((x1 - x0) << 16), H: numeric.Fixed((z1 - z0) << 16)}
+		for _, p := range session.FrameLamps(lampBox) {
+			spot, depth := routeProjectSurfaceDepth(cl, dragPoint{int32(p[0].Floor()), int32(p[1].Floor())})
+			blitRouteLamp(cl, routeLampFrame(steps, r.Tick, depth), int(spot.X)-lampW/2, int(spot.Y)-lampW/2, lampW, viewW, viewH)
 		}
 	}
 

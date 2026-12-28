@@ -215,25 +215,51 @@ func drawTransportRoutes(cl *client.Client, cur *frame.Frame) {
 	for _, r := range cur.Routes {
 		drawRouteRect(cl, cur, r, true)
 		drawRouteRect(cl, cur, r, false)
-		if r.Numbered {
-			drawNumberedLanes(cl, cur, r)
-		}
 	}
 }
 
 // drawNumberedLanes draws the crossing's six lanes: lamp to lamp, straight, in
 // the sheet's order. Nothing is routed, bent or checked here -- the sheet is what
 // the dispatcher walks, and the picture is the sheet.
-func drawNumberedLanes(cl *client.Client, cur *frame.Frame, r frame.TransportRouteView) {
+//
+// A lane that stays on ground a wheel can take and a lane that does not are
+// drawn in two inks, so a leg the sheet sends over the water reads at once
+// against one that runs along the beach.
+func drawNumberedLanes(cl *client.Client, cur *frame.Frame, r frame.TransportRouteView, dry []bool) {
+	// Both ends have to stand: one box alone is a half-drawn line, and the lanes
+	// of a pair are the pair.
+	if cl == nil || r.LoadW <= 0 || r.LoadH <= 0 || r.DropW <= 0 || r.DropH <= 0 {
+		return
+	}
 	lanes := session.NumberedLanes(
 		orders.RouteRect{X: r.LoadX, Z: r.LoadZ, W: r.LoadW, H: r.LoadH},
 		orders.RouteRect{X: r.DropX, Z: r.DropZ, W: r.DropW, H: r.DropH})
-	color := routeInk(cl, cur, r, true)
-	for _, lane := range lanes {
+	onLand := cl.GUIColor(hud.GhostColorLegal)
+	var overWater uint8
+	if overWater = cl.GUIColor(hud.GhostColorIllegal); overWater == onLand {
+		overWater = routeInk(cl, cur, r, true)
+	}
+	for i, lane := range lanes {
+		color := onLand
+		if i < len(dry) && !dry[i] {
+			color = overWater
+		}
 		a := dragPoint{int32(lane[0][0].Floor()), int32(lane[0][1].Floor())}
 		z := dragPoint{int32(lane[1][0].Floor()), int32(lane[1][1].Floor())}
 		routeLineWeight(cl, a, z, color, 1)
 	}
+}
+
+// routeLaneDry asks the session which of the sheet's six lanes run on ground a
+// wheel can take. The painter has no session of its own, so the caller that does
+// hands this in.
+func routeLaneDry(sess *session.Session, r frame.TransportRouteView) []bool {
+	if sess == nil {
+		return nil
+	}
+	return sess.NumberedLaneDry(
+		orders.RouteRect{X: r.LoadX, Z: r.LoadZ, W: r.LoadW, H: r.LoadH},
+		orders.RouteRect{X: r.DropX, Z: r.DropZ, W: r.DropW, H: r.DropH})
 }
 
 // drawTransportRoutesVisible paints the pair each line holds: an end the
@@ -278,6 +304,12 @@ func (b *battleSession) drawTransportRoutesVisible(cl *client.Client, cur *frame
 				v.DropX, v.DropZ, v.DropW, v.DropH = line.drop[0], line.drop[1], line.drop[2], line.drop[3]
 			}
 			drawRouteRect(cl, cur, v, false)
+		}
+		// The sheet's lanes are a look at the sheet, off until "+lru" asks for
+		// them. They are painted from the ends this pass just drew, so a line
+		// whose end is still being dragged shows its lanes where the box is.
+		if b.routeLanes {
+			drawNumberedLanes(cl, cur, v, routeLaneDry(b.sess, v))
 		}
 	}
 	// Pairs still in the list and not yet published: they are on screen from

@@ -1,11 +1,11 @@
 package session
 
 // The numbered lane sheet, and the one cycle a flying carrier works on every
-// route. The sheet itself is the crossing's own rule for which berth of one box
-// answers which berth of the other: the preview scene sets that switch, and a
-// battle keeps the edge plan. The aircraft cycle below is not behind that switch
-// -- a lift over the piece and a release over the stop are how a flying carrier
-// works on any route, and the sheet only decides which lamps are its stops.
+// route. The sheet is the crossing's own rule for which berth of one box answers
+// which berth of the other, and every route reads it: a battle and a preview
+// differ only in who drew the boxes. The lamp count follows the box, so the sheet
+// is written as "these six pairs first, then every lamp still unpaired faces its
+// mirror" rather than as six fixed lamps.
 
 import (
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
@@ -18,14 +18,6 @@ import (
 // The lamp inset the sheet works with is the box's own lamp inset, declared with
 // the berth geometry in transport_fast.go, so a lamp named here and a lamp drawn
 // on the plate are one point.
-
-// UseNumberedLanes puts this session on the crossing's numbered lane sheet. The
-// preview scene calls it before it publishes its route; a battle never does.
-func (s *Session) UseNumberedLanes() {
-	if s != nil {
-		s.routeNumberedLanes = true
-	}
-}
 
 // FrameLamps is the lamps of one box in ring order, walked clockwise from the
 // top-left corner: the box's own lamp run, the same lamps the plate paints, so
@@ -66,9 +58,15 @@ func FrameLamps(box orders.RouteRect) [][2]numeric.Fixed {
 //	LRU 3 = (4, 3)   LRU 4 = (0, 1)   LRU 5 = (5, 2)
 var routeNumberedPairs = [6][2]int{{1, 0}, {2, 5}, {3, 4}, {4, 3}, {0, 1}, {5, 2}}
 
-// NumberedLanes is the six lanes of a box pair, each as (load point, unload
-// point). The box with the smaller X is the left one, whatever order the two
-// boxes were published in: the sheet is written left box against right box.
+// NumberedLanes is the lanes of a box pair, each as (load point, unload point).
+// The box with the smaller X is the left one, whatever order the two boxes were
+// published in: the sheet is written left box against right box.
+//
+// The six pairs of routeNumberedPairs are the whole sheet for a six-lamp box, and
+// they are the first six lanes of a bigger one: a box that carries eight or ten
+// lamps has its remaining lamps paired the same way the six are, each lamp facing
+// the lamp of the other box it looks at. So the sheet is exhaustive whatever the
+// boxes' size -- no lamp is left without a lane, and no lamp is used twice.
 func NumberedLanes(load, drop orders.RouteRect) [][2][2]numeric.Fixed {
 	var out [][2][2]numeric.Fixed
 	left, right := load, drop
@@ -80,20 +78,73 @@ func NumberedLanes(load, drop orders.RouteRect) [][2][2]numeric.Fixed {
 	}
 	lLamps := FrameLamps(left)
 	rLamps := FrameLamps(right)
+	if len(lLamps) == 0 || len(rLamps) == 0 {
+		return nil
+	}
+	usedL := make([]bool, len(lLamps))
+	usedR := make([]bool, len(rLamps))
+	cut := func(li, ri int) {
+		usedL[li], usedR[ri] = true, true
+		rl := rLamps[ri]
+		if !swapped {
+			out = append(out, [2][2]numeric.Fixed{lLamps[li], rl})
+			return
+		}
+		// The route's own load end is the right box here, so the sheet's right
+		// lamp is this lane's load stop.
+		out = append(out, [2][2]numeric.Fixed{rl, lLamps[li]})
+	}
 	for _, p := range routeNumberedPairs {
 		if p[0] >= len(lLamps) || p[1] >= len(rLamps) {
 			continue
 		}
-		rl := rLamps[p[1]]
-		if !swapped {
-			out = append(out, [2][2]numeric.Fixed{lLamps[p[0]], rl})
+		if usedL[p[0]] || usedR[p[1]] {
 			continue
 		}
-		// The route's own load end is the right box here, so the sheet's right
-		// lamp is this lane's load stop.
-		out = append(out, [2][2]numeric.Fixed{rl, lLamps[p[0]]})
+		cut(p[0], p[1])
+	}
+	for li := range lLamps {
+		if usedL[li] {
+			continue
+		}
+		if ri := routeLampFacing(left, right, lLamps[li], rLamps, usedR); ri >= 0 {
+			cut(li, ri)
+		}
 	}
 	return out
+}
+
+// routeLampFacing is the lamp of the other box that one lamp looks at: the lamp
+// reflected across the line between the two boxes, taking the nearest lamp of the
+// other box that no lane has taken yet. Boxes side by side mirror across a
+// vertical line and boxes one above the other across a horizontal one.
+func routeLampFacing(left, right orders.RouteRect, p [2]numeric.Fixed, lamps [][2]numeric.Fixed, used []bool) int {
+	lcx, lcz := int64(left.X+left.W/2), int64(left.Z+left.H/2)
+	rcx, rcz := int64(right.X+right.W/2), int64(right.Z+right.H/2)
+	dx, dz := lcx-rcx, lcz-rcz
+	if dx < 0 {
+		dx = -dx
+	}
+	if dz < 0 {
+		dz = -dz
+	}
+	tx, tz := int64(p[0]), int64(p[1])
+	if dx >= dz {
+		tx = (lcx+rcx)/2*2 - int64(p[0])
+	} else {
+		tz = (lcz+rcz)/2*2 - int64(p[1])
+	}
+	best, bestD := -1, int64(0)
+	for i, q := range lamps {
+		if used[i] {
+			continue
+		}
+		ex, ez := int64(q[0])-tx, int64(q[1])-tz
+		if d := ex*ex + ez*ez; best < 0 || d < bestD {
+			best, bestD = i, d
+		}
+	}
+	return best
 }
 
 // routeNumberedLaneOf is which lane of the sheet one carrier works: the ships
@@ -155,6 +206,11 @@ func (s *Session) routeNumberedBerth(r *orders.TransportRoute, u *units.Unit, bo
 		return 0, 0, false
 	}
 	lanes := NumberedLanes(r.Load, r.Drop)
+	if len(lanes) == 0 {
+		// A box too small to carry lamps has no sheet: the caller falls back to
+		// the edge plan.
+		return 0, 0, false
+	}
 	if k >= len(lanes) {
 		k %= len(lanes)
 	}
