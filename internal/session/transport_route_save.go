@@ -36,11 +36,11 @@ type TransportRouteRecord struct {
 // four 16.16 words the table stores, kept as raw bits so a save round-trips
 // exactly what the dispatcher compares.
 type TransportRouteRecordEntry struct {
-	ID      uint32                      `json:"id"`
-	Owner   uint8                       `json:"owner"`
-	Load    [4]int32                    `json:"load"`
-	Drop    [4]int32                    `json:"drop"`
-	Cursor  uint32                      `json:"cursor,omitempty"`
+	ID      uint32                       `json:"id"`
+	Owner   uint8                        `json:"owner"`
+	Load    [4]int32                     `json:"load"`
+	Drop    [4]int32                     `json:"drop"`
+	Cursor  uint32                       `json:"cursor,omitempty"`
 	Members []TransportRouteRecordMember `json:"members,omitempty"`
 }
 
@@ -50,6 +50,13 @@ type TransportRouteRecordEntry struct {
 type TransportRouteRecordMember struct {
 	Slot uint16 `json:"slot"`
 	Seq  uint64 `json:"seq"`
+	// Lane is the lamp the carrier worked when the save was written [orders
+	// .RouteMember.Lane]. It travels with the member because it is an assignment,
+	// not a derivation: a reloaded battle hands every hull back the lamp it
+	// stood on, and a carrier that joins afterwards takes a free lamp without
+	// moving anyone. An older save has no lane here, reads as unassigned, and
+	// the first dispatch pass places that hull once.
+	Lane int16 `json:"lane,omitempty"`
 }
 
 // RecordTransportRoutes snapshots the table for a save. A battle with no routes
@@ -73,7 +80,7 @@ func RecordTransportRoutes(s *Session) *TransportRouteRecord {
 			Cursor: r.Cursor,
 		}
 		for _, m := range r.Members {
-			e.Members = append(e.Members, TransportRouteRecordMember{Slot: uint16(m.Handle), Seq: m.AllocSeq})
+			e.Members = append(e.Members, TransportRouteRecordMember{Slot: uint16(m.Handle), Seq: m.AllocSeq, Lane: m.Lane})
 		}
 		rec.Routes = append(rec.Routes, e)
 	}
@@ -129,7 +136,7 @@ func (s *Session) RestoreTransportRoutes(rec *TransportRouteRecord) error {
 			// route came back with its boxes and not one hull, and a battle
 			// loaded from disk never moved again. The current serial is what the
 			// per-tick member test reads, so that is what the member records.
-			_ = s.routes.Assign(e.ID, orders.RouteMember{Handle: h, AllocSeq: u.AllocationSerial})
+			_ = s.routes.Assign(e.ID, orders.RouteMember{Handle: h, AllocSeq: u.AllocationSerial, Lane: m.Lane})
 		}
 		s.routes.RestoreCursor(e.ID, e.Cursor)
 	}

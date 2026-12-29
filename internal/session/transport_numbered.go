@@ -147,9 +147,16 @@ func routeLampFacing(left, right orders.RouteRect, p [2]numeric.Fixed, lamps [][
 	return best
 }
 
-// routeNumberedLaneOf is which lane of the sheet one carrier works: the ships
-// take 0,1,2 and the aircraft 3,4,5, each in the order the route lists them.
-func (s *Session) routeNumberedLaneOf(r *orders.TransportRoute, u *units.Unit) int {
+// routeNumberedLaneOf is the lane this carrier works, settled once and read
+// back afterwards. A carrier keeps the lamp it joined on for as long as it
+// stands on the route: a mate joining, dying or leaving never moves it, because
+// nothing here re-reads the roster to decide an assignment that already exists.
+//
+// The carrier's own record holds the answer [orders.RouteMember.Lane], so the
+// per-tick cost is one index into the members the caller has already walked
+// [routeSlot] instead of a class sweep of the roster. The sweep runs once, when
+// the carrier joins.
+func (s *Session) routeNumberedLaneOf(r *orders.TransportRoute, u *units.Unit, at int) int {
 	if s == nil || s.Units == nil || r == nil || u == nil {
 		return -1
 	}
@@ -159,51 +166,61 @@ func (s *Session) routeNumberedLaneOf(r *orders.TransportRoute, u *units.Unit) i
 		if o == nil || o.Dying || o.Owner != r.Owner {
 			continue
 		}
-		if o.Def != nil && o.Def.CanFly {
-			airs = append(airs, uint32(m.Handle))
+		if s.routeLaneClassOf(o) != class {
 			continue
 		}
-		if needsWater, _ := routeCarrierClass(o); needsWater {
-			keels = append(keels, uint32(m.Handle))
-			continue
+		if o.Handle == u.Handle {
+			return class, rank
 		}
-		others = append(others, uint32(m.Handle))
+		rank++
 	}
-	// The lane is the carrier's place within its own class, wrapped at three: the
-	// ships work 0,1,2 and the aircraft 3,4,5, so a class with six units puts two
-	// on every lane instead of three of them pushing into the other half of the
-	// sheet.
-	h := uint32(u.Handle)
-	if at := routeIndexIn(keels, h); at >= 0 {
-		return at % 3
-	}
-	if at := routeIndexIn(airs, h); at >= 0 {
-		return 3 + at%3
-	}
-	if at := routeIndexIn(others, h); at >= 0 {
-		// Amphibians work the front row while it is not full: the ships hold the
-		// front slots 0..2 in class order, so the slots they left are the front
-		// ones an amphibian may take. With the front row taken it moves to the
-		// middle row -- the lanes a bigger sheet has beyond the six-lane one, and
-		// skipped when the sheet has none -- and only then to the back row the
-		// aircraft work.
-		if front := 3; len(keels) < front {
-			return len(keels) + at%(front-len(keels))
-		}
-		if mid := len(NumberedLanes(r.Load, r.Drop)) - 6; mid > 0 {
-			return 6 + at%mid
-		}
-		return 3 + at%3
-	}
-	return -1
+	return class, rank
 }
 
-// routeIndexIn is where a handle sits in one class list, or -1.
-func routeIndexIn(list []uint32, h uint32) int {
-	for i, v := range list {
-		if v == h {
-			return i
+// routeLaneRow is the lanes a class takes, in order.
+func routeLaneRow(class, n int) []int {
+	span := func(lo, hi int) []int {
+		var out []int
+		for k := lo; k <= hi && k < n; k++ {
+			out = append(out, k)
 		}
+		return out
+	}
+	switch class {
+	case routeLaneKeel:
+		if out := span(0, 2); len(out) > 0 {
+			return out
+		}
+	case routeLaneAir:
+		if out := span(3, 5); len(out) > 0 {
+			return out
+		}
+	case routeLaneBeach:
+		var out []int
+		out = append(out, span(0, 2)...)
+		out = append(out, span(6, n-1)...)
+		out = append(out, span(3, 5)...)
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return span(0, n-1)
+}
+
+// routeLaneBoard is a box pair's lamp sheet, derived once and read back every
+// tick. The two rectangles are drawn once and do not move, so the sheet is a
+// property of the boxes, not of the frame: re-deriving it per carrier per tick
+// only spent work.
+type routeLaneBoard struct {
+	load, drop orders.RouteRect
+	lanes      [][2][2]numeric.Fixed
+}
+
+// routeLaneBoardOf returns the sheet for the route's current boxes, rebuilding
+// it only when a rectangle was redrawn.
+func (s *Session) routeLaneBoardOf(r *orders.TransportRoute) *routeLaneBoard {
+	if s == nil || r == nil {
+		return nil
 	}
 	return -1
 }
@@ -212,21 +229,19 @@ func routeIndexIn(list []uint32, h uint32) int {
 // on that end. It is the whole of this sheet's effect on the dispatcher -- the
 // dispatcher then walks the carrier to that point and works it exactly as it
 // works any other berth.
-func (s *Session) routeNumberedBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect) (numeric.Fixed, numeric.Fixed, bool) {
-	k := s.routeNumberedLaneOf(r, u)
+func (s *Session) routeNumberedBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
+	k := s.routeNumberedLaneOf(r, u, slot.index)
 	if k < 0 {
 		return 0, 0, false
 	}
-	lanes := NumberedLanes(r.Load, r.Drop)
-	if len(lanes) == 0 {
-		// A box too small to carry lamps has no sheet: the caller falls back to
-		// the edge plan.
+	board := s.routeLaneBoardOf(r)
+	if board == nil || len(board.lanes) == 0 {
 		return 0, 0, false
 	}
-	if k >= len(lanes) {
-		k %= len(lanes)
+	if k >= len(board.lanes) {
+		k %= len(board.lanes)
 	}
-	lane := lanes[k]
+	lane := board.lanes[k]
 	if routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load) {
 		return lane[1][0], lane[1][1], true
 	}

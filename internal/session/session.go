@@ -262,6 +262,11 @@ type Session struct {
 	// spot drift with the hull, the tide line and whichever water the arm could
 	// reach, which is a carrier parked somewhere other than its own drop box.
 	routeBerths map[routeBerthKey][2]numeric.Fixed
+	// routeBoards is each route's lamp sheet, derived once from its two boxes
+	// and rebuilt only when a box is redrawn [routeLaneBoardOf]. The sheet is
+	// geometry, so it never enters a save; the lamp a carrier works is kept on
+	// the member itself [orders.RouteMember.Lane].
+	routeBoards map[uint32]*routeLaneBoard
 	// routeAirRun is the aircraft that have left their load lamp and are on a run
 	// into the box. An empty one that is not on a run has to go back to its lamp
 	// first: the run is lamp, piece, lamp, and only the middle leg is a search.
@@ -274,6 +279,15 @@ type Session struct {
 	// from where the hull floats instead. Presentation-free runtime state, like
 	// routeStates: rebuilt from the world, never saved.
 	routeUnreach map[routeBerthKey]bool
+	// routeStands is the stand-off point measured once for a carrier whose own
+	// berth the mover refused, one entry per carrier and end. The point is a
+	// property of the refusal, not of the hull: measuring it again from where the
+	// carrier happens to float made the goal follow the carrier, one cell nearer
+	// every tick, and the leg book read every one of those as a new leg -- an
+	// order, and the acknowledgement sound that comes with it, on every tick of
+	// the approach. Presentation-free runtime state, rebuilt from the world, and
+	// cleared wherever the marks are cleared [routeClearRouteBerths].
+	routeStands map[routeBerthKey][2]numeric.Fixed
 	// routeLeg is the point each carrier was last sent to, the tick that order
 	// went out, and where the carrier stood when it did. A walk in progress is
 	// one order: the mover takes the leg into itself and drops the queue record,

@@ -289,7 +289,6 @@ func (s *Session) routeAtDrop(u *units.Unit, r *orders.TransportRoute) bool {
 // would release in whichever cell it crossed first.
 const routeAirStopWorld = numeric.Fixed(int64(16) << 16)
 
-
 // routeOverAirStop reports whether an aircraft is at the stop it unloads at: in
 // the drop box, over ground, and within the arrival radius of the dry lamp it
 // was sent to. All three are needed. "In the box" alone lets a hull crossing the
@@ -446,9 +445,26 @@ func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box order
 		if s.routeAtBerth(u, box) {
 			return false
 		}
-		nx, nz := box.Nearest(u.X, u.Z)
-		tx, tz := routeStandOff(nx, nz, u.X, u.Z, routeFetchRange(u)+routeBerthStand)
-		return s.routeMoveTo(u, tx, tz, u.Y, tick)
+		// The stand-off is measured once and then kept [routeStands]. It is the
+		// point on the line the hull already floats on that is nearest the box,
+		// and the hull can only reach it by standing still: re-measuring it from
+		// the hull's own position every tick moved the goal a cell closer each
+		// time, so the leg book saw a new leg on every tick and the carrier was
+		// handed an order for the whole approach -- one acknowledgement sound
+		// each, which is the noise the owner reported as soon as a second
+		// aircraft joined the route and pushed a hull onto this path.
+		key := routeBerthKey{handle: u.Handle, drop: drop}
+		if s.routeStands == nil {
+			s.routeStands = make(map[routeBerthKey][2]numeric.Fixed, 4)
+		}
+		stand, marked := s.routeStands[key]
+		if !marked {
+			nx, nz := box.Nearest(u.X, u.Z)
+			tx, tz := routeStandOff(nx, nz, u.X, u.Z, routeFetchRange(u)+routeBerthStand)
+			stand = [2]numeric.Fixed{tx, tz}
+			s.routeStands[key] = stand
+		}
+		return s.routeMoveTo(u, stand[0], stand[1], u.Y, tick)
 	}
 	// Every carrier of one class on a route shares one side of the box and takes
 	// its own even fraction of that side, so two hulls stand a berth apart on one
@@ -646,7 +662,7 @@ func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box or
 	// The rest of the dispatcher -- reach, load, gather, drop -- reads the point
 	// and is not told where it came from.
 	if s != nil && r != nil && u != nil {
-		if x, z, ok := s.routeNumberedBerth(r, u, box); ok {
+		if x, z, ok := s.routeNumberedBerth(r, u, box, slot); ok {
 			return x, z, true
 		}
 	}
@@ -731,6 +747,10 @@ func (s *Session) routeClearRouteBerths(id uint32) {
 			delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: false})
 			delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: true})
 		}
+		if s.routeStands != nil {
+			delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: false})
+			delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: true})
+		}
 	}
 }
 
@@ -745,6 +765,10 @@ func (s *Session) routeClearMemberBerths(m orders.RouteMember) {
 	if s.routeUnreach != nil {
 		delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: false})
 		delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: true})
+	}
+	if s.routeStands != nil {
+		delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: false})
+		delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: true})
 	}
 }
 
@@ -2518,9 +2542,11 @@ func (s *Session) routeHoldClock(u *units.Unit, tick uint32) {
 	if s.routeHoldAt == nil {
 		s.routeHoldAt = make(map[pool.Handle]uint32, 4)
 	}
-	if _, ok := s.routeHoldAt[u.Handle]; !ok {
-		s.routeHoldAt[u.Handle] = tick
-	}
+	// Restarted by every piece lifted, not stamped once per visit: the pause is
+	// how long the hull waits for the NEXT piece, so a box that keeps handing it
+	// freight keeps it loading, and the wait begins again the moment a lift
+	// succeeds.
+	s.routeHoldAt[u.Handle] = tick
 }
 
 // routeDropWait is one unload hand-off in flight: the callback name and the
@@ -2772,6 +2798,12 @@ func (s *Session) routeGather(u *units.Unit, r *orders.TransportRoute, tick uint
 		if _, claimed := s.routeCargo[c.Handle]; claimed {
 			return
 		}
+		// Nothing is waved in that this hull already failed to lift: a full deck
+		// refuses every piece the same way, and calling them in only walks the
+		// box full of cargo that will never move.
+		if s.routeRefusedBy(u.Handle, c.Handle) {
+			return
+		}
 		if s.routeWalkingTo(c, u, r.Load) {
 			return
 		}
@@ -2833,11 +2865,12 @@ func gatherGoal(c, u *units.Unit, box orders.RouteRect) (numeric.Fixed, numeric.
 // routeLeg is one order the route gave a carrier: where it was sent, when, and
 // where the carrier stood at that moment.
 type routeLeg struct {
-	x, z  numeric.Fixed
-	tick  uint32
-	dist  int64 // squared distance to the goal when this leg was last fed
-	fromX numeric.Fixed
-	fromZ numeric.Fixed
+	x, z   numeric.Fixed
+	tick   uint32
+	dist   int64 // squared distance to the goal when this leg was last fed
+	stalls int   // times this leg was re-asked without closing on it
+	fromX  numeric.Fixed
+	fromZ  numeric.Fixed
 }
 
 // routeRetryLeg is the shortest gap between two copies of one leg. It is a guard
@@ -2845,6 +2878,27 @@ type routeLeg struct {
 // a wait: whether the leg is re-issued is decided by the mover's own path
 // request [routeMoveTo], and a carrier with a live request is never re-asked.
 const routeRetryLeg uint32 = 2
+
+// routeStallMax bounds the backoff below.
+const routeStallMax uint32 = 480
+
+// routeStallBackoff is how long a leg that is not closing on its goal is left
+// alone before it is asked for again: the stall window the first time, then
+// doubling to a cap. The first re-ask is what recovers a leg the mover let go
+// of; the doubling is what keeps a mark nothing can reach -- a hull refused its
+// berth, a piece walled off from the box -- from putting an order, and the
+// carrier's acknowledgement with it, on the field once a second for the rest of
+// the battle. A leg that closes, or a goal that changes, still goes out at once.
+func routeStallBackoff(stalls int) uint32 {
+	w := routeStallWindow
+	for i := 0; i < stalls && w < routeStallMax; i++ {
+		w <<= 1
+	}
+	if w > routeStallMax {
+		w = routeStallMax
+	}
+	return w
+}
 
 // routeMoveTo drives one unit to a point, as a plain move order: the route does
 // not own a path planner and the movement layer already has one.
@@ -2914,6 +2968,7 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 	// tick or two while it closed, and the order replaced its own approach
 	// record each time.
 	dist := int64(x-u.X)*int64(x-u.X) + int64(z-u.Z)*int64(z-u.Z)
+	stalls := 0
 	if last, ok := s.routeLeg[u.Handle]; ok {
 		dx, dz := last.x-x, last.z-z
 		if dx < 0 {
@@ -2923,13 +2978,14 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 			dz = -dz
 		}
 		if dx <= sameGoal && dz <= sameGoal {
+			stalls = last.stalls + 1
 			if dist < last.dist {
 				// Closing: the leg is alive, and the window restarts here.
-				last.tick, last.dist = tick, dist
+				last.tick, last.dist, last.stalls = tick, dist, 0
 				s.routeLeg[u.Handle] = last
 				return false
 			}
-			if tick-last.tick < routeStallWindow {
+			if tick-last.tick < routeStallBackoff(last.stalls) {
 				return false
 			}
 		}
@@ -2952,7 +3008,7 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 	if s.routeLeg == nil {
 		s.routeLeg = make(map[pool.Handle]routeLeg, 8)
 	}
-	s.routeLeg[u.Handle] = routeLeg{x: x, z: z, tick: tick, dist: dist, fromX: u.X, fromZ: u.Z}
+	s.routeLeg[u.Handle] = routeLeg{x: x, z: z, tick: tick, dist: dist, stalls: stalls, fromX: u.X, fromZ: u.Z}
 	return true
 }
 

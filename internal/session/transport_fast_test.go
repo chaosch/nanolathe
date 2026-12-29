@@ -3,6 +3,7 @@ package session
 import (
 	"testing"
 
+	"github.com/nanolathe-gg/nanolathe/internal/content"
 	"github.com/nanolathe-gg/nanolathe/internal/movement"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
@@ -914,7 +915,7 @@ func TestBeachHullsTakeTheirSheetLamps(t *testing.T) {
 	if len(lanes) != len(FrameLamps(box)) {
 		t.Fatalf("the box carries %d lamps but %d lanes", len(FrameLamps(box)), len(lanes))
 	}
-	laneA, laneB := s.routeNumberedLaneOf(r, s.Units.Unit(a)), s.routeNumberedLaneOf(r, s.Units.Unit(b))
+	laneA, laneB := s.routeNumberedLaneOf(r, s.Units.Unit(a), 0), s.routeNumberedLaneOf(r, s.Units.Unit(b), 1)
 	if laneA < 0 || laneB < 0 || laneA == laneB {
 		t.Fatalf("lanes %d and %d: the two hulls must each take one", laneA, laneB)
 	}

@@ -80,6 +80,34 @@ func (r RouteRect) Center() (x, z numeric.Fixed) {
 type RouteMember struct {
 	Handle   pool.Handle
 	AllocSeq uint64
+	// Lane is the lamp the dispatcher settled this carrier on when it joined the
+	// route, stored as k+1 so the zero value means "no lamp yet" and a member
+	// built by any older caller still reads as one the dispatcher must place.
+	//
+	// It is assigned once and then read back, never recomputed: the lamps of a
+	// box pair are fixed points [session.NumberedLanes], and a carrier that is
+	// already working one of them does not move when a mate joins, dies or is
+	// taken off the route. Recomputing the lane from the roster on every tick is
+	// what made a hull switch lamps mid-approach -- and every switch is a fresh
+	// order on a carrier that was already on its way.
+	Lane int16
+}
+
+// LaneIndex is the lamp this carrier was assigned, or -1 when it has none yet.
+func (m RouteMember) LaneIndex() int {
+	if m.Lane <= 0 {
+		return -1
+	}
+	return int(m.Lane) - 1
+}
+
+// SetLane stores a lamp assignment; a negative index clears it.
+func (m *RouteMember) SetLane(k int) {
+	if k < 0 {
+		m.Lane = 0
+		return
+	}
+	m.Lane = int16(k + 1)
 }
 
 // TransportRoute is one route. ID never repeats within a battle, so a stale
@@ -273,6 +301,8 @@ func (t *RouteTable) Assign(id uint32, m RouteMember) error {
 			return nil
 		}
 		r.Members[i].AllocSeq = m.AllocSeq
+		// A recycled slot is a new body: the lamp is handed out again.
+		r.Members[i].Lane = m.Lane
 		return nil
 	}
 	if len(r.Members) >= RouteMembersMax {
@@ -413,7 +443,7 @@ func (t *RouteTable) Words(dst []uint32) []uint32 {
 		dst = append(dst, routeRectWords(r.Load)...)
 		dst = append(dst, routeRectWords(r.Drop)...)
 		for _, m := range r.Members {
-			dst = append(dst, uint32(m.Handle), uint32(m.AllocSeq), uint32(m.AllocSeq>>32))
+			dst = append(dst, uint32(m.Handle), uint32(m.AllocSeq), uint32(m.AllocSeq>>32), uint32(m.Lane))
 		}
 	}
 	return dst

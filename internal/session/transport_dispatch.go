@@ -352,7 +352,14 @@ func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, l
 		if dx > reach || dz > reach {
 			return
 		}
-		if !routeIsCargoHere(r, c.X, c.Z) {
+		// The arm is the reach, and the hull takes what it passes. The load box
+		// used to bound this scan as well, and a hull was therefore blind to the
+		// pieces it drove right past: an amphibian that could have collected a
+		// whole column on its way to the mark arrived empty and waited there.
+		// The box still decides what freight is at all -- the drop box vetoes,
+		// so a hull never lifts its own deliveries back -- but "inside the load
+		// box" is not a condition on a piece standing under the arm.
+		if r.Drop.Near(c.X, c.Z, routeGatherSlack) {
 			return
 		}
 		if lane && !s.routeLaneHolds(r, carrier, r.Load, c.X, c.Z) {
@@ -371,6 +378,12 @@ func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, l
 		// A candidate already promised to any route, this one included, is not
 		// a candidate: the job that promised it is still in the queue.
 		if _, claimed := s.routeCargo[c.Handle]; claimed {
+			return
+		}
+		// A piece this hull already asked for and the script would not lift is
+		// not a candidate again until the hull has been round: asking again is
+		// what turned a full hold into one ask per tick.
+		if s.routeRefusedBy(carrier.Handle, c.Handle) {
 			return
 		}
 		d := dx*dx + dz*dz
