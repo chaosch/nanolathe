@@ -73,13 +73,15 @@ const (
 	// one short move order; the whole box walking at once would flood the queue.
 	routeGatherBatch = 24
 
-	// routeHoldTimeout is how long a carrier with a partial hold keeps working
-	// the load box before it takes what it has to the drop: thirty seconds of
-	// simulation. A column walks in over seconds, so a hull that left the moment
-	// the box was momentarily empty would carry two pieces across the map while a
-	// hundred stood waiting in the box; a hull that waited for a full hold beside
-	// a box holding two pieces would wait for the rest of the battle.
-	routeHoldTimeout uint32 = 30 * 30
+	// routeHoldTimeout is how long a carrier keeps working the load box before it
+	// takes what it has to the drop: three seconds of simulation, counted from
+	// the moment the hull stops on its load lamp and restarted by every piece it
+	// lifts. The owner's rule is the walk-in: a piece the box waves in takes a
+	// couple of seconds to reach the arm, so a hull that has taken nothing for
+	// three seconds has nothing coming, and one that is still being fed never
+	// runs out of window. Thirty seconds was the older wait, and it held a hull
+	// at the box long after the box had given it everything it was going to get.
+	routeHoldTimeout uint32 = 3 * 30
 	// routeStallFloor is the shortest gap between two orders for the same mark,
 	// however far the hull has drifted from it. A re-ask is audible, and a mark
 	// that moves a cell per tick turned that into one acknowledgement a tick.
@@ -149,6 +151,15 @@ func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uin
 		delete(s.routeHoldFull, u.Handle)
 	}
 	if routeHoldOpen(u) && !s.routeReadyToDrop(u, r, tick) && !s.routeHoldFullBy(u.Handle) {
+		// Stopped on the load lamp is where the wait starts. The window used to
+		// open on the first piece lifted, so a hull that was given nothing stood
+		// at the box for the rest of the battle with its clock never running --
+		// the load side was never told the box had had its time. Opening it on
+		// arrival makes the three seconds mean what the owner asked for: no piece
+		// for three seconds, and the hull takes what it has to the drop.
+		if s.routeOnLoadMark(u, r, slot) {
+			s.routeHoldBegin(u, tick)
+		}
 		// The hull goes to its own load lamp and stays on that course until it
 		// stands there. What it passes under its arm is lifted on the way -- the
 		// owner's "take what is beside you" -- but a piece in reach is not a
@@ -333,15 +344,59 @@ func (s *Session) routeWalkOnlyJob(u *units.Unit, r *orders.TransportRoute, tick
 	// was missing: a hull that could not be given the leg turned round on the
 	// spot, and the turn was a new goal, which is an order -- and its
 	// acknowledgement -- on every tick of the pass.
-	if routeWithin(u.X, u.Z, x, z, routeBerthStand) {
-		s.routeWalkSide[u.Handle] = !drop
-		return false
-	}
-	// Stopped is arrived, within the reach the end reads at: the mover leaves a
+	//
+	// Stopped counts too, within the reach the end reads at: the mover leaves a
 	// hull where it can stand, not on the lamp, and a walk that waited for three
-	// cells of the lamp never turned round at all. The mark stays the goal; this
-	// only decides when the pass is over.
-	if routeStopped(u) && routeWithin(u.X, u.Z, x, z, routeRefuseReach) {
+	// cells of the lamp never turned round at all.
+	onMark := routeWithin(u.X, u.Z, x, z, routeBerthStand) ||
+		(routeStopped(u) && routeWithin(u.X, u.Z, x, z, routeRefuseReach))
+	if onMark {
+		// Work the end before turning round, with the same calls the lifting
+		// branches use. Nothing here is a second implementation: the pickup is
+		// routeAttachBatch, the wave-in is routeGather, the set-down is
+		// routeDropBatch -- what changes is only when the turn is taken.
+		//
+		// A call that reports work in flight holds the hull where it stands: a
+		// script's pickup and its set-down both finish over several ticks, and a
+		// hull that turned round mid-callback drove off with the arm still
+		// holding a piece.
+		//
+		// The turn is the guard against doing this twice. The side flips here,
+		// and the next arrival at this end is the next visit -- a hull that is
+		// stopped on its mark for a while keeps flipping nothing, because the
+		// flip has already happened and the leg it is given is the other end.
+		if drop {
+			// Set down first, turn afterwards: the hold is emptied at this end
+			// before the hull is sent back to the load side. A set-down that
+			// reports work in flight keeps the hull here, and the turn waits for
+			// it -- driving off mid-callback left the script's arm holding a piece
+			// over nothing.
+			if s.routeDropBatch(u, r, tick) {
+				return false
+			}
+			s.routeWalkSide[u.Handle] = !drop
+			return false
+		}
+		// The load end holds the hull until it is full or its wait runs out.
+		// Taking a piece keeps it here: the clock is stamped again by the lift
+		// [routeHoldClock], so every piece bought the hull another window. With
+		// nothing lifted, the box is waved in -- idle pieces, pieces walking into
+		// the box, pieces walking to this hull -- and the window is what the next
+		// piece has to arrive inside. Out of time with room left, the hull takes
+		// what it has to the drop side; standing there any longer is a hull
+		// holding a route open for freight nobody is sending.
+		if s.routeAttachBatch(u, r, tick) {
+			return false
+		}
+		if routeDeckFull(u) {
+			s.routeWalkSide[u.Handle] = !drop
+			return false
+		}
+		s.routeGather(u, r, tick)
+		s.routeHoldBegin(u, tick)
+		if !s.routeHoldExpired(u, tick) {
+			return false
+		}
 		s.routeWalkSide[u.Handle] = !drop
 		return false
 	}
@@ -2874,6 +2929,40 @@ func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tic
 	s.routeHoldClock(u, tick)
 	s.noteRouteState(r.ID, frame.TransportRouteLoading)
 	return true
+}
+
+// routeHoldExpired reports whether the load end's wait has run out. The wait
+// starts when the hull takes its place and is stamped again by every piece it
+// lifts, so the question is only whether anything arrived inside the window --
+// an empty hold that was given nothing times out the same as a half hold, which
+// is what keeps a hull from standing beside an empty box for the rest of the
+// battle.
+func (s *Session) routeHoldExpired(u *units.Unit, tick uint32) bool {
+	if s == nil || u == nil {
+		return true
+	}
+	at, ok := s.routeHoldAt[u.Handle]
+	if !ok {
+		return false
+	}
+	return tick-at >= routeHoldTimeout
+}
+
+// routeHoldBegin opens a visit's wait the moment a hull stands on its load lamp.
+// Only the first call of a visit counts: the clock is restarted by each piece
+// lifted [routeHoldClock], and a hull that keeps standing here does not restart
+// its own window by standing.
+func (s *Session) routeHoldBegin(u *units.Unit, tick uint32) {
+	if s == nil || u == nil {
+		return
+	}
+	if s.routeHoldAt == nil {
+		s.routeHoldAt = make(map[pool.Handle]uint32, 4)
+	}
+	if _, ok := s.routeHoldAt[u.Handle]; ok {
+		return
+	}
+	s.routeHoldAt[u.Handle] = tick
 }
 
 // routeHoldClock stamps the first piece of a visit, which is what the wait
