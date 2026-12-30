@@ -676,8 +676,14 @@ func (s *System) ValidateRouteDropSite(w *units.World, cargoHandle pool.Handle, 
 		// The piece is still aboard, so its own slot in the occupancy plane
 		// sits exactly where it is about to be set down [ExplainUnloadSite].
 		Self: uint16(cargoHandle),
-		// Slope and waterline are the builder's question, not the release's.
-		SkipTerrainAggregates: true,
+		// The site is judged for its ground, not only for its bounds: a release
+		// that skips the terrain aggregates accepts a cell above the water line
+		// and under it, on the flat and on a cliff face, and the piece is then
+		// set down where nothing of its class could ever stand. The rules above
+		// already carry the cargo's own waterline and its profile's slope and
+		// depth limits, so the aggregates asked for here are the piece's own
+		// limits.
+		SkipTerrainAggregates: false,
 		Mobile:                true,
 	})
 	return err
