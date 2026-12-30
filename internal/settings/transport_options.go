@@ -59,8 +59,15 @@ func (o *TransportOptions) Normalize() {
 
 // Direct reports the preference as the dispatcher consumes it: true means the
 // fast branch.
+//
+// The routes switch decides it: a route is the fast leg. The route layer is
+// this build's own dispatch -- boxes drawn with L and U, carriers ordered onto
+// them, lamps handed out along the boxes' edges -- and it has no retail arm
+// swing to fall back on, so a route run with the retail mode selected would be
+// a route whose dispatcher is not the one that drew it. With the routes off the
+// mode is the player's own again and the retail leg is what they asked for.
 func (o TransportOptions) Direct() bool {
-	return o.Mode != TransportRetail
+	return o.Routes() || o.Mode != TransportRetail
 }
 
 // Routes reports whether the transport-route gestures are enabled.

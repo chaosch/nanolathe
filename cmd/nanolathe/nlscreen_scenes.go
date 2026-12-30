@@ -818,7 +818,7 @@ func nlStageTransport(st *nlStage) {
 	// A box is only good where all of it stands on the bank.
 	held := func(r [4]numeric.Fixed) bool {
 		bx, bz := int32(r[0].Floor()), int32(r[1].Floor())
-		for i := int32(0); i <= boxW; i += 2 * cell {
+		for i := int32(0); i <= boxW-3*cell; i += 2 * cell {
 			for j := int32(0); j <= boxH; j += 2 * cell {
 				if water(bx+i, bz+j) {
 					return false
@@ -827,10 +827,10 @@ func nlStageTransport(st *nlStage) {
 		}
 		return true
 	}
-	// One cell of gap: the box may not touch the water, and every cell it keeps
-	// between itself and the bank is a cell the pieces have to cross before the
-	// hull can reach them.
-	loadX, dropX := x0-cell-boxW, x1+cell
+	// The load box is set so its water-side edge stands three cells over the
+	// canal: the lamps of that edge sit on the water the hulls come in on, and
+	// the rest of the box is still dry ground, which is the part held() checks.
+	loadX, dropX := x0+3*cell-boxW, x1+cell
 	for i := 0; i < 10 && loadX > cell && !held(box(loadX)); i++ {
 		loadX -= 2 * cell
 	}
@@ -1119,8 +1119,23 @@ func nlStageTransport(st *nlStage) {
 			orders.RouteRect{X: load[0], Z: load[1], W: load[2], H: load[3]},
 			orders.RouteRect{X: drop[0], Z: drop[1], W: drop[2], H: drop[3]})
 		if err == nil {
+			// Members join through the session's own command stream, not by
+			// writing rows into the table. Assigning straight into the table
+			// skipped everything the battle layer does to a hull ordered onto a
+			// box -- locking the frame's berths, refusing a carrier that cannot
+			// stand on the lamps, clearing the lane a previous route left on it
+			// -- so the preview ran a roster no battle would ever produce and
+			// its lamps were nobody's. The command reaches the same payload on
+			// the next input boundary, so the preview is the battle's own route.
 			for _, m := range roster {
-				_ = s.TransportRoutes().Assign(id, m)
+				_ = s.EnqueueHumanCommand(session.HumanCommand{
+					Kind: session.HumanTransportRoute,
+					TransportRoute: session.HumanTransportRouteCommand{
+						Op:     session.TransportRouteAssign,
+						Route:  id,
+						Member: m,
+					},
+				})
 			}
 		}
 	}
