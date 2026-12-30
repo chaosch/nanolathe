@@ -437,6 +437,19 @@ func (s *Service) releaseOverbuiltExtractors(covered []pool.Handle) {
 	}
 	for _, h := range covered {
 		s.ReleasePlacement(h)
+		s.ClearBuilderLink(h)
+		// The covered extractor leaves the battle without passing the death
+		// finalizer, so the movement teardown that finalizer owns has to run
+		// here. The pool slot is lowest-free reusable in the same tick
+		// [P0-16 §6.3], and [04 R-COLL-01 §4] is what the stale stamp costs:
+		// the occupancy the covered extractor stamped stays in the collision
+		// grid, names whatever unit lands on its slot next, and that unit
+		// inherits a footprint at cells it never stood on — a product that
+		// reuses the slot then cannot path out of its own plant. Same order as
+		// freeNeverExistedProduct: release, unlink, forget movement, free.
+		if s.Movement != nil {
+			s.Movement.ForgetUnit(h)
+		}
 		if s.World != nil {
 			s.World.FreeImmediate(h)
 		}
