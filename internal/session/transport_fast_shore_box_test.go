@@ -164,6 +164,12 @@ func TestFastRouteShoreBoxKeepsCarriersWorking(t *testing.T) {
 	any := false
 	for i, h := range hulls {
 		u := sess.Units.Unit(h)
+		if u == nil || u.Dying {
+			// A skirmish map shoots back: a hull sunk during the run is a battle
+			// outcome, not a route jam, and it has no mark left to judge.
+			t.Logf("hull=%d gone from the field", h)
+			continue
+		}
 		onLoad := sess.routeOnMark(u, r, load)
 		onDrop := sess.routeOnMark(u, r, drop)
 		unreach := sess.routeUnreach[routeBerthKey{handle: h, drop: false}] ||

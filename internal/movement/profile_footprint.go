@@ -173,6 +173,21 @@ func (p Profile) IsPassableFootprint(t *world.Terrain, ax, az int32) bool {
 	return p.ClassifyFootprint(t, ax, az) != ClassBlocked
 }
 
+// CanOccupyCentered answers whether this profile's whole footprint can stand
+// with its centre on the given cell. It is the question a caller asks about a
+// point it wants to send a unit to: testing the single cell says only that the
+// centre is standable, and a six-by-six hull whose centre sits on the last wet
+// cell still hangs over the beach, where the commit refuses every step and the
+// hull never arrives -- and, once it is there, never leaves. Callers that pick
+// marks for a carrier must ask this one, not the per-cell predicate.
+func (p Profile) CanOccupyCentered(t *world.Terrain, cx, cz int32) bool {
+	if t == nil {
+		return true
+	}
+	fx, fz := p.footprintSize()
+	return p.IsPassableFootprint(t, cx-fx/2, cz-fz/2)
+}
+
 // IsPassableCommitCell applies the final movement validator to one covered
 // cell. Unlike path-layer classification, the final commit treats both slope
 // tiers as a strict maximum and does not aggregate heights across neighboring

@@ -151,13 +151,12 @@ func TestTransportRouteShipOnARealMap(t *testing.T) {
 		}
 		if tick%200 == 0 {
 			cand := "-"
-			if c := sess.routeNextLoad(sess.routes.Route(id), u); c != nil {
+			if c := sess.routeNextLoad(sess.routes.Route(id), u, true); c != nil {
 				cand = fmt.Sprintf("%s@%d,%d in=%v fit=%v idle=%v", c.Def.UnitName,
 					int(c.X)>>16, int(c.Z)>>16, load.Contains(c.X, c.Z),
 					orders.TransportCandidateFits(sess.Units, u, c),
 					sess.routeCargoIdle(c, sess.routes.Route(id), nil))
 			}
-			gx, gz, wok := sess.routeWaterGoal(u, drop)
 			q := orders.QueueOfUnit(u)
 			head := "none"
 			if q != nil && q.LenPrimary() > 0 {
@@ -165,10 +164,10 @@ func TestTransportRouteShipOnARealMap(t *testing.T) {
 					head = orders.DescriptorFor(n.ID).Name
 				}
 			}
-			t.Logf("t=%d ship=%d,%d cargo=%d moved=%v state=%s cand=%s head=%s mwd=%d wgoal=%v,%v ok=%v canmove=%v mode=%d speed=%d",
+			t.Logf("t=%d ship=%d,%d cargo=%d moved=%v state=%s cand=%s head=%s mwd=%d canmove=%v mode=%d speed=%d",
 				tick, int(u.X)>>16, int(u.Z)>>16, len(u.Attachment.Cargo), moved,
 				frameStateText(sess, id), cand, head, u.Def.MinWaterDepth,
-				int(gx)>>16, int(gz)>>16, wok, u.Def.CanMove, u.Move.Mode, int(u.Move.Speed)>>16)
+				u.Def.CanMove, u.Move.Mode, int(u.Move.Speed)>>16)
 		}
 		if loaded > 0 && len(u.Attachment.Cargo) == 0 {
 			dropped = loaded

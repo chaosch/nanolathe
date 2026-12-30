@@ -198,7 +198,7 @@ func TestFastLegAirCarrierOnlyLiftsUnderTheFuselage(t *testing.T) {
 		t.Fatalf("lifted from across the box: hold %d, want 0", got)
 	}
 	// Over it: the pass takes it, wherever the route decided the piece stands.
-	cand := s.routeNextLoad(s.routes.Route(id), u)
+	cand := s.routeNextLoad(s.routes.Route(id), u, true)
 	if cand == nil {
 		t.Fatal("no piece on offer")
 	}
@@ -281,13 +281,17 @@ func TestFastLegAirCarrierWaitsAtItsLoadLamp(t *testing.T) {
 // script's instead -- stock CORTSHIP authors `transportcapacity=5` and carries
 // seven or eight cormist. So a record that reads 1 must not clip the pass: the
 // hold is what the script (or, with no script at all, the linker) makes it.
-func TestFastLegIgnoresTransportCapacity(t *testing.T) {
+// The declared deck is the backstop behind the script's own count. A stock
+// carrier links fewer pieces than it declares, so the backstop never bites on
+// retail; a script with no count at all links the whole box for ever, which is
+// the Mayhem CORTSHIP seen carrying thirty-five cormist and never leaving.
+func TestFastLegStopsAtTheDeclaredDeck(t *testing.T) {
 	s, truck := fastFixture(t)
 	def := s.Units.Unit(truck.handle).Def
 	def.TransportCapacity = 1
 	s.stepTransportRoutes(1)
-	if got := len(s.Units.Unit(truck.handle).Attachment.Cargo); got != 2 {
-		t.Fatalf("linked %d pieces with transportcapacity=1, want the whole box (2)", got)
+	if got := len(s.Units.Unit(truck.handle).Attachment.Cargo); got != 1 {
+		t.Fatalf("linked %d pieces with transportcapacity=1, want 1", got)
 	}
 }
 
@@ -483,7 +487,7 @@ func TestHullBesideTheDropDoesNotLiftItsOwnDeliveries(t *testing.T) {
 	}
 	r := s.routes.Route(id)
 	u := s.Units.Unit(hull)
-	if got := s.routeNextLoad(r, u); got != nil {
+	if got := s.routeNextLoad(r, u, true); got != nil {
 		t.Fatalf("lifted %v from inside the drop box at %d,%d", got.Def.UnitName, int(got.X)>>20, int(got.Z)>>20)
 	}
 	// The same piece standing beside the load box is still cargo: the arm
@@ -491,13 +495,13 @@ func TestHullBesideTheDropDoesNotLiftItsOwnDeliveries(t *testing.T) {
 	c := s.Units.Unit(delivered)
 	c.X, c.Z = at(34), at(18)
 	u.X, u.Z = at(40), at(20)
-	if got := s.routeNextLoad(r, u); got == nil {
+	if got := s.routeNextLoad(r, u, true); got == nil {
 		t.Fatal("a piece eight cells outside the load box, within the arm, was not taken")
 	}
 	// The arm still decides reach: the same piece from thirty cells away is not
 	// lifted, it is gathered in first.
 	u.X, u.Z = at(60), at(60)
-	if got := s.routeNextLoad(r, u); got != nil {
+	if got := s.routeNextLoad(r, u, true); got != nil {
 		t.Fatalf("lifted %v from outside the arm", got.Def.UnitName)
 	}
 }
@@ -793,6 +797,9 @@ func TestFastLegKeepsLoadingWhileCargoStandsNear(t *testing.T) {
 	s, truck := fastFixture(t)
 	u := s.Units.Unit(truck.handle)
 	u.Def.TransportCapacity = 4
+	// The deck is the smaller of the two declarations: this fixture states the
+	// size on the carrier as well, so the count has to be the smaller one.
+	u.Def.TransportSize = 8
 	s.stepTransportRoutes(1)
 	if got := len(u.Attachment.Cargo); got != 2 {
 		t.Fatalf("hold %d after the first pass, want 2", got)
@@ -1605,5 +1612,294 @@ func TestFastLegBurstsUnderThePieceItSetsDown(t *testing.T) {
 	}
 	if got := views[0]; got.X != piece.X || got.Z != piece.Z {
 		t.Fatalf("burst at (%d,%d), want under the piece (%d,%d)", got.X, got.Z, piece.X, piece.Z)
+	}
+}
+
+// A refused berth keeps ONE stand-off point. Measuring it from the carrier's
+// own position every tick moved the goal a cell nearer each time, and the leg
+// book read every one of those as a new leg: an order -- and an acknowledgement
+// sound -- on every tick of the approach, which is what a route looked like once
+// a second aircraft joined it and pushed a hull onto this path.
+func TestFastLegRefusedBerthKeepsOneStandOff(t *testing.T) {
+	s, carrierDef, cargoDef := dispatchFixture(t)
+	carrierDef.BMCode = 1
+	cargoDef.BMCode = 1
+	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
+	s.Movement.BindWorld(s.Units)
+	hull, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routes.Assign(id, orders.RouteMember{Handle: hull, AllocSeq: s.Units.Unit(hull).AllocationSerial}); err != nil {
+		t.Fatal(err)
+	}
+	s.setTransportLeg(TransportLegFast)
+	r := s.routes.Route(id)
+	if r == nil {
+		t.Fatal("route missing")
+	}
+	s.routeUnreach = map[routeBerthKey]bool{{handle: hull, drop: true}: true}
+	u := s.Units.Unit(hull)
+	if !s.routeHullTo(r, u, r.Drop, 1, routeSlot{}) {
+		t.Fatal("the refused berth issued no leg at all")
+	}
+	first := s.routeLeg[hull]
+	// The hull moves along the leg it was given: the stand-off must not move.
+	u.X += numeric.Fixed(8 << 16)
+	u.Z += numeric.Fixed(8 << 16)
+	if s.routeHullTo(r, u, r.Drop, 2, routeSlot{}) {
+		t.Fatal("the stand-off followed the hull into a second leg")
+	}
+	if again := s.routeLeg[hull]; again.x != first.x || again.z != first.z {
+		t.Fatalf("stand-off moved from (%d,%d) to (%d,%d)", first.x, first.z, again.x, again.z)
+	}
+}
+
+// A leg that does not close is re-asked later and later, so a mark nothing can
+// reach stops costing an order -- and an acknowledgement -- every second.
+func TestFastStallBackoffDoublesAndCaps(t *testing.T) {
+	want := []uint32{30, 60, 120, 240, 480, 480}
+	for i, w := range want {
+		if got := routeStallBackoff(i); got != w {
+			t.Fatalf("stalls=%d: backoff %d, want %d", i, got, w)
+		}
+	}
+}
+
+// A lamp, once handed out, never moves. A newcomer fills what is free; the
+// carriers already working lamps keep theirs, including when the roster's class
+// counts change -- the old rank arithmetic slid every beach hull one lane along
+// the moment a second keel joined, and each slide was a fresh order on a hull
+// that was already on its way.
+func TestFastLanesSettleOnce(t *testing.T) {
+	s, hullDef, _ := dispatchFixture(t)
+	hullDef.BMCode = 1
+	hullDef.MinWaterDepth = 1
+	beachDef := *hullDef
+	beachDef.CanonicalKey = "routebeach"
+	beachDef.UnitName = "routebeach"
+	beachDef.MinWaterDepth = 0
+	s.Catalog.Units[beachDef.CanonicalKey] = &beachDef
+
+	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	mk := func(d *content.UnitDef) pool.Handle {
+		n++
+		h, err := s.Units.Create(d, 0, 0, numeric.FixedFromInt(n*4), numeric.FixedFromInt(20))
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if err := s.routes.Assign(id, orders.RouteMember{Handle: h, AllocSeq: s.Units.Unit(h).AllocationSerial}); err != nil {
+			t.Fatalf("assign: %v", err)
+		}
+		return h
+	}
+	lane := func(h pool.Handle) int {
+		r := s.routes.Route(id)
+		for i := range r.Members {
+			if r.Members[i].Handle == h {
+				return s.routeNumberedLaneOf(r, s.Units.Unit(h), i)
+			}
+		}
+		return -1
+	}
+	a := mk(hullDef)
+	d := mk(&beachDef)
+	e := mk(&beachDef)
+	a0, d0, e0 := lane(a), lane(d), lane(e)
+	if a0 < 0 || d0 < 0 || e0 < 0 {
+		t.Fatalf("no lanes: a=%d d=%d e=%d", a0, d0, e0)
+	}
+	// A second keel joins: the beach hulls do not move.
+	b := mk(hullDef)
+	if lane(a) != a0 || lane(d) != d0 || lane(e) != e0 {
+		t.Fatalf("adding a keel moved settled lanes: a %d->%d, d %d->%d, e %d->%d",
+			a0, lane(a), d0, lane(d), e0, lane(e))
+	}
+	if lane(b) == a0 {
+		t.Fatalf("the newcomer took the keel's lamp %d", a0)
+	}
+}
+
+// A piece the script would not lift is never asked for again on this visit: a
+// full deck answers every ask the same way, and asking once per tick is what
+// the player heard as a unit shouting its acknowledgement all battle.
+func TestFastRefusedPieceIsNotAskedAgain(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	r := s.routes.RouteAt(0)
+	if r == nil {
+		t.Fatal("no route")
+	}
+	var cargo []pool.Handle
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if c != nil && c.Handle != truck.handle {
+			cargo = append(cargo, c.Handle)
+		}
+	})
+	if len(cargo) != 2 {
+		t.Fatalf("fixture pieces %d, want 2", len(cargo))
+	}
+	for _, h := range cargo {
+		s.routeRefuse(u.Handle, h, 1)
+	}
+	if got := s.routeLoadScan(r, u, false, true); got != nil {
+		t.Fatalf("a refused piece is still a candidate (%d)", got.Handle)
+	}
+	s.routeGather(u, r, 1)
+	s.Units.ForEachPlayerSliceLive(0, func(c *units.Unit) {
+		if c == nil || c.Handle == truck.handle {
+			return
+		}
+		if q := orders.QueueOfUnit(c); q != nil && q.LenPrimary() != 0 {
+			t.Fatalf("a refused piece was waved in anyway")
+		}
+	})
+	// Round trip: emptying the hull for the drop clears the refusals, so the
+	// next visit starts from nothing.
+	s.routeRefuseClear(u.Handle)
+	if got := s.routeLoadScan(r, u, false, true); got == nil {
+		t.Fatal("the refusal survived the hull's trip to the drop")
+	}
+}
+
+// A hand order of any kind takes the hull off the route and hands it back. The
+// route itself never removes a member.
+func TestFastHandOrderTakesTheHullOffTheRoute(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	r := s.routes.RouteAt(0)
+	s.stepTransportRoutes(1)
+	if len(r.Members) != 1 {
+		t.Fatalf("members %d after a quiet tick, want 1", len(r.Members))
+	}
+	q := orders.QueueOfUnit(u)
+	if q == nil {
+		t.Fatal("no queue")
+	}
+	q.Push(orders.Lookup("Move_Ground"), orders.Node{
+		Owner: u.Handle,
+		GoalX: numeric.FixedFromInt(400), GoalY: 0, GoalZ: numeric.FixedFromInt(400),
+	})
+	s.stepTransportRoutes(2)
+	if len(r.Members) != 0 {
+		t.Fatalf("members %d after a hand order, want 0", len(r.Members))
+	}
+	if _, ok := s.routeLeg[u.Handle]; ok {
+		t.Fatal("the leg book outlived the membership")
+	}
+	if _, ok := s.routeBerths[routeBerthKey{handle: u.Handle}]; ok {
+		t.Fatal("the berth outlived the membership")
+	}
+}
+
+// Deleting a route puts its hulls back under the player's hand: the legs the
+// route left on them are gone, including one that can never be satisfied. A
+// route that is deleted while its legs stay on the hull leaves a unit that
+// cannot be ordered anywhere -- the record at the head re-arms for ever and
+// everything the player issues queues behind it.
+func TestRouteDeletionFreesTheHull(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	r := s.routes.RouteAt(0)
+	s.stepTransportRoutes(1)
+	q := orders.QueueOfUnit(u)
+	if q == nil {
+		t.Fatal("no queue")
+	}
+	// A leg the route put there that will never be satisfied.
+	q.Push(orders.Lookup("Move_Ground"), orders.Node{
+		Owner: u.Handle, GoalX: numeric.FixedFromInt(900), GoalZ: numeric.FixedFromInt(900),
+		CreationTick: 1, Flags: orders.FlagAutoOp | orders.FlagRouteDriven,
+	})
+	if q.HeadIsAuto() == false {
+		t.Fatal("the route leg is not at the head, the case is not set up")
+	}
+	id := r.ID
+	s.applyTransportRoute(HumanTransportRouteCommand{Op: TransportRouteRemove, Route: id}, 0, 2)
+	if s.routes.Route(id) != nil {
+		t.Fatal("the route survived the delete")
+	}
+	if q.LenPrimary() != 0 {
+		t.Fatalf("the hull still carries %d route records after the delete", q.LenPrimary())
+	}
+	if _, ok := s.routeLeg[u.Handle]; ok {
+		t.Fatal("the leg book outlived the route")
+	}
+}
+
+// A hand order takes the hull off the route even while it is parked in a load
+// wait, which is the hull the player could not order away: the dispatch
+// rotation answers one member per tick and stops at the first that took a job,
+// so the parked hull has to be released by a scan of its own.
+func TestHandOrderReleasesAHullParkedInALoadWait(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	r := s.routes.RouteAt(0)
+	s.stepTransportRoutes(1)
+	// Park it in a load wait the way the script path does.
+	if s.routePickWait == nil {
+		s.routePickWait = make(map[pool.Handle]routePickWait, 1)
+	}
+	s.routePickWait[u.Handle] = routePickWait{
+		pickup: "TransportPickup",
+		cargo:  9999,
+		base:   0,
+		until:  1000,
+		tries:  1,
+	}
+	q := orders.QueueForUnit(u)
+	if q == nil {
+		t.Fatal("no queue")
+	}
+	// The hand order is issued after the hull joined, which is the only order
+	// that counts against the route: whatever was on the queue when it joined is
+	// taken over instead [routeJoinOf].
+	q.Push(orders.Lookup("Move_Ground"), orders.Node{
+		Owner: u.Handle, GoalX: numeric.FixedFromInt(400), GoalZ: numeric.FixedFromInt(400),
+		CreationTick: 2,
+	})
+	s.stepTransportRoutes(2)
+	if len(r.Members) != 0 {
+		t.Fatalf("members %d after a hand order on a parked hull, want 0", len(r.Members))
+	}
+	if _, ok := s.routePickWait[u.Handle]; ok {
+		t.Fatal("the load wait outlived the membership")
+	}
+}
+
+// A hull that walked to the meeting point on its own move joins the route with
+// that move still on its queue. Joining is the player handing it over: the old
+// record is taken over, not read as "the player ordered it away", and the route
+// keeps the member. Reading it as a hand order dropped the whole roster on the
+// first tick -- the player's hulls all left the line, stood still, and the route
+// showed one or two members that happened to be mid-leg.
+func TestFastJoiningTakesOverAnOldHandOrder(t *testing.T) {
+	s, truck := fastFixture(t)
+	u := s.Units.Unit(truck.handle)
+	r := s.routes.RouteAt(0)
+	q := orders.QueueForUnit(u)
+	if q == nil {
+		t.Fatal("no queue")
+	}
+	// The move that walked it to the meeting point: a real hand order, issued
+	// before the hull was handed to the route.
+	q.Push(orders.Lookup("Move_Ground"), orders.Node{
+		Owner: u.Handle, GoalX: numeric.FixedFromInt(400), GoalZ: numeric.FixedFromInt(400),
+		CreationTick: 0,
+	})
+	s.stepTransportRoutes(1)
+	if len(r.Members) != 1 {
+		t.Fatalf("members %d after joining with an old hand order, want 1", len(r.Members))
+	}
+	if got := q.LenPrimary(); got != 0 {
+		t.Fatalf("the queue still carries %d records, want the join to take them over", got)
 	}
 }

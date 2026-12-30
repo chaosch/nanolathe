@@ -113,7 +113,7 @@ func TestTransportRouteCarriesOnARealMap(t *testing.T) {
 			t.Logf("lifted on the shipped map at tick %d", tick)
 		}
 		if tick%300 == 0 {
-			cand := sess.routeNextLoad(sess.routes.Route(id), u)
+			cand := sess.routeNextLoad(sess.routes.Route(id), u, true)
 			name := "-"
 			if cand != nil {
 				name = cand.Def.UnitName

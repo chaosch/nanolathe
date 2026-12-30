@@ -434,6 +434,7 @@ func (s *Session) Release() {
 	s.entries.release()
 }
 
+
 func (s *Session) init() {
 	if s.cfg.Revise != nil {
 		s.cfg.Revise()
@@ -481,6 +482,12 @@ func (s *Session) init() {
 			s.notified = StatusAlreadySatisfied
 		} else {
 			s.notified = StatusRejected
+			// Early exit 4 [04 R-PATH-01 §7.2]: the ray found nothing closer
+			// than the start's own heuristic, so there is no frontier to seed
+			// and nothing to publish. A carrier whose lamp sits behind a bank
+			// reaches this every time it aims at the lamp itself; the transport
+			// route asks the mover for the frontier cell first and aims there,
+			// which is where this answer becomes walkable rather than final.
 			if r.best >= startScaled {
 				s.done, s.resultStatus = true, StatusRejected
 				return

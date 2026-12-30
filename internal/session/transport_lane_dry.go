@@ -15,7 +15,7 @@ import (
 // so a leg the sheet sends over the water is told apart from one that runs on
 // the beach. A leg that leaves the map counts as not on land.
 func (s *Session) NumberedLaneDry(load, drop orders.RouteRect) []bool {
-	lanes := NumberedLanes(load, drop)
+	lanes, _ := s.routeNumberedLanes(load, drop)
 	out := make([]bool, len(lanes))
 	for i, lane := range lanes {
 		out[i] = s.laneOnLand(lane[0][0], lane[0][1], lane[1][0], lane[1][1])

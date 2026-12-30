@@ -39,6 +39,13 @@ const (
 	// puts half the hull over the box, where it fights the load for cells.
 	routeBerthStand = numeric.Fixed(3 * 16 << 16)
 
+	// routeOnLampReach is how close to its own load lamp a hull has to stand to
+	// count as "on the mark" while the box still holds freight it cannot reach.
+	// A mover stops on the nearest cell it may occupy, which is a cell or two
+	// short of a lamp drawn on the rim, so the test is a few cells wide and not
+	// exact.
+	routeOnLampReach = numeric.Fixed(3 * 16 << 16)
+
 	// routeGatherSlack widens the box for the gather: units idling just outside
 	// the drawn rectangle are exactly the ones a fast load hoovers up.
 	routeGatherSlack = numeric.Fixed(8 * 16 << 16)
@@ -73,6 +80,15 @@ const (
 	// hundred stood waiting in the box; a hull that waited for a full hold beside
 	// a box holding two pieces would wait for the rest of the battle.
 	routeHoldTimeout uint32 = 30 * 30
+	// routeStallFloor is the shortest gap between two orders for the same mark,
+	// however far the hull has drifted from it. A re-ask is audible, and a mark
+	// that moves a cell per tick turned that into one acknowledgement a tick.
+	routeStallFloor uint32 = 10 * 30
+	// routeLegTries is how many times one mark is asked for in a carrier's whole
+	// life on the route. Two: the order, and one retry for a leg the mover let go
+	// of without an answer. After that the mark stays silent until the boxes are
+	// redrawn, because a third ask is the metronome the owner called out.
+	routeLegTries = 2
 )
 
 // routeHoldOpen reports whether a hull's hold can take another piece at all.
@@ -93,6 +109,16 @@ func routeHoldOpen(u *units.Unit) bool {
 	if u.Def.CanFly && len(u.Attachment.Cargo) > 0 {
 		return false
 	}
+	// The deck is reject 3 of the nine [movement.CanTransport] and it is asked
+	// here as well as in the candidate scan, because the scan is not the only
+	// way a piece can come aboard: a carrier whose script answers the pickup
+	// callback puts the piece on the deck itself, and a hold that keeps asking
+	// past its declared capacity is what filled a five-deck hull with eight
+	// pieces and then never left the lamp. A definition that declares no count
+	// keeps its script's own deck.
+	if deck := int(u.Def.TransportCapacity); deck > 0 && len(u.Attachment.Cargo) >= deck {
+		return false
+	}
 	return true
 }
 
@@ -102,69 +128,118 @@ func routeHoldOpen(u *units.Unit) bool {
 // the box has had its time, nobody is walking in, and the hull is carrying
 // something. An empty hull never goes to the drop.
 func (s *Session) routeFastJob(u *units.Unit, r *orders.TransportRoute, tick uint32, slot routeSlot) bool {
+	// The diagnosis leg comes first, aircraft included. It is the route with both
+	// lifting ends taken out, so it has to be the same shape for every class: an
+	// aircraft that fell through to the air job still carried its load, still
+	// waited on a hold, and the walk run said nothing about whether it moves.
+	if s.routeWalkOnly {
+		return s.routeWalkOnlyJob(u, r, tick, slot)
+	}
 	// A flying carrier works its two lamps and nothing else, on every route. The
 	// sheet decides which lamp that is; the cycle does not change with it.
 	if u != nil && u.Def != nil && u.Def.CanFly {
 		return s.routeAirJob(u, r, tick, slot)
 	}
 	loaded := len(u.Attachment.Cargo)
-	if routeHoldOpen(u) && !s.routeReadyToDrop(u, r, tick) {
-		// Anything under the arm is taken where the hull stands, berth or not.
-		// Insisting on the berth first made a hull sail past a bank full of idle
-		// pieces because its mark had been placed on the far side of the box:
-		// the owner's rule is "close, then take what is beside you", and "close"
-		// is the transport arm's own reach, not a point on a rim.
-		if s.routeAttachBatch(u, r, tick) {
-			return true
-		}
-		// A piece this hold can still take keeps the hull on the load side. The
-		// question is asked with the same test the lift uses, so a hull that can
-		// take nothing more is empty of reasons to stay.
-		if s.routeNextLoad(r, u) != nil {
-			// The mark, not the arm: a hull that floats beside the box has not
-			// taken its place on the edge the plan gave it, and a gather issued
-			// from there calls pieces toward a point the route never chose.
-			if !s.routeOnMark(u, r, r.Load) {
-				s.routeHullTo(r, u, r.Load, tick, slot)
-				return false
-			}
-			// Alongside with nothing in the arm: wave in what stands near, take
-			// again: the second pass is what lifts a gathered piece on the tick
-			// it arrives rather than a tick later.
-			s.routeGatherOrSeek(u, r, tick)
-			if s.routeAttachBatch(u, r, tick) {
-				return true
-			}
-			if loaded == 0 {
+	if loaded == 0 {
+		// An empty hold begins a fresh visit. Whatever a script would not lift
+		// on the last pass says nothing about this one, and a hull that came back
+		// empty must not be locked out of loading for the rest of the battle by
+		// a mark left on it then.
+		delete(s.routeHoldFull, u.Handle)
+	}
+	if routeHoldOpen(u) && !s.routeReadyToDrop(u, r, tick) && !s.routeHoldFullBy(u.Handle) {
+		// The hull goes to its own load lamp and stays on that course until it
+		// stands there. What it passes under its arm is lifted on the way -- the
+		// owner's "take what is beside you" -- but a piece in reach is not a
+		// reason to stop short of the mark: that is what left carriers waiting a
+		// hull's length off the box, close enough to wave the freight in and too
+		// far to take it, with no gather issued from a spot the route never
+		// chose.
+		// The lamp is the goal only while the load side still has something for
+		// this hold: a hull that already carries freight and finds no candidate
+		// has no business turning back to the lamp, it belongs at the drop.
+		// A hull with nothing to take and nothing aboard stays put: the box is
+		// the load side's business, and a route that sends an empty hull at a
+		// lamp for an empty box only makes noise in the queue.
+		if s.routeNextLoad(r, u, true) == nil && loaded == 0 {
+			// Nothing in the box and nothing aboard: the hull still walks to its
+			// own lamp and waits there, so the next piece that arrives is taken
+			// from the mark rather than from wherever the hull happened to stop.
+			if s.routeOnLoadMark(u, r, slot) {
 				s.noteRouteState(r.ID, frame.TransportRouteNoCargo)
-			}
-			return false
-		}
-		if loaded == 0 {
-			// An empty carrier always closes on its berth, whatever the arm
-			// reaches: the box may still hold pieces further out than the test
-			// above can see, and a hull that waits where it stands is a route
-			// that never starts.
-			if !s.routeOnMark(u, r, r.Load) {
-				s.routeHullTo(r, u, r.Load, tick, slot)
 				return false
 			}
-			// Alongside with an empty box: wave in what stands near, so the next
-			// pass lifts it rather than a tick later.
-			s.routeGatherOrSeek(u, r, tick)
-			if s.routeAttachBatch(u, r, tick) {
+			if s.routeHullTo(r, u, r.Load, tick, slot) {
 				return true
 			}
 			s.noteRouteState(r.ID, frame.TransportRouteNoCargo)
 			return false
 		}
+		{
+			lifted := s.routeAttachBatch(u, r, tick)
+			// Freight in reach is work, not a detour: a hull that has just taken
+			// something stands where it is, and only one that has taken nothing
+			// keeps closing on its lamp.
+			// Only a hull that already carries something keeps closing on its lamp
+			// after a dry sweep; an empty one says nothing this tick, which is the
+			// cadence the retail leg has always had.
+			// A hull that carries something keeps closing on its lamp after a dry
+			// sweep, and so does a hull that is nowhere near the box yet: a carrier
+			// put back on a route from across the map has to walk to the load side
+			// on its own, and with only the loaded case asking for a leg it stood
+			// where the player left it until something was loaded onto it by hand.
+			// A hull already inside its arm is the case that must stay quiet --
+			// that is the retail leg's cadence, and it is what keeps a sweep that
+			// found nothing from becoming an order every tick.
+			if !lifted && !s.routeOnLoadMark(u, r, slot) && (loaded > 0 || !s.routeAtBerth(u, r.Load)) {
+				if s.routeHullTo(r, u, r.Load, tick, slot) {
+					return true
+				}
+				// The mover will not take another order for this end and the box
+				// is already inside the arm: work it from here rather than stand
+				// off a lamp that cannot be reached.
+				if !s.routeAtBerth(u, r.Load) {
+					return false
+				}
+			}
+			if !lifted {
+				// On the mark: wave in what stands near, take again. The second
+				// pass is what lifts a gathered piece on the tick it arrives
+				// rather than a tick later.
+				s.routeGatherOrSeek(u, r, tick)
+				if !s.routeAttachBatch(u, r, tick) {
+					s.noteRouteState(r.ID, frame.TransportRouteNoCargo)
+					return false
+				}
+			}
+			return true
+		}
 	}
 	if loaded > 0 {
+		// Leaving the load side with freight: this hull's refusals are done.
+		// The next visit starts clean, and a script that was full may have room
+		// by the time the hull comes back.
+		s.routeRefuseClear(u.Handle)
+		delete(s.routeHoldFull, u.Handle)
 		if !s.routeAtDrop(u, r) {
-			s.routeHullTo(r, u, r.Drop, tick, slot)
-			return false
+			if s.routeHullTo(r, u, r.Drop, tick, slot) {
+				return true
+			}
+			if !s.routeAtBerth(u, r.Drop) {
+				return false
+			}
 		}
 		if s.routeDropBatch(u, r, tick) {
+			return true
+		}
+		// Nothing in the hold can be set down at this box. A hull with room left
+		// goes back to the load side and keeps working -- carrying the one piece
+		// the yard will not fit is not a reason to stand here for the rest of the
+		// battle -- and a full hold waits out the refusal window, which expires
+		// on its own [routeDropBlockedWindow].
+		if !s.routeDropHoldsAnything(u, tick) && !routeDeckFull(u) {
+			s.routeHullTo(r, u, r.Load, tick, slot)
 			return true
 		}
 		s.noteRouteState(r.ID, frame.TransportRouteNoDrop)
@@ -189,14 +264,94 @@ func (s *Session) routeReadyToDrop(u *units.Unit, r *orders.TransportRoute, tick
 	if u == nil || len(u.Attachment.Cargo) == 0 {
 		return false
 	}
-	if s.routeGathering(r) {
-		return false
+	// The wait is the hold's own clock and nothing else. It used to be vetoed
+	// while any piece of the route was still walking into the load box, and a
+	// loaded hull therefore never left: the box always holds one more piece on
+	// its way in, the gather keeps refilling that queue, and the veto never
+	// lifted -- a hull standing at its load lamp with a full deck for the rest
+	// of the battle, taking a pickup ask (and its acknowledgement) every tick.
+	// The clock is restarted by each piece lifted [routeHoldClock], so a hull
+	// that is still filling keeps waiting, and a hull that can take nothing more
+	// leaves when the pause runs out.
+	// Nothing left to take: there is nothing to wait for either.
+	if s.routeHoldFullBy(u.Handle) {
+		return true
 	}
 	at, ok := s.routeHoldAt[u.Handle]
 	if !ok {
 		return false
 	}
 	return tick-at >= routeHoldTimeout
+}
+
+// SetRouteWalkOnly turns the diagnosis leg on or off and answers the state it
+// was left in. Nothing is simulated differently on disk: it is a live switch on
+// the session the player is looking at, and the side each hull is walking
+// towards is forgotten when it flips.
+func (s *Session) SetRouteWalkOnly(on bool) bool {
+	if s == nil {
+		return false
+	}
+	s.routeWalkOnly = on
+	s.routeWalkSide = nil
+	return on
+}
+
+// RouteWalkOnly reports whether the diagnosis leg is on.
+func (s *Session) RouteWalkOnly() bool {
+	return s != nil && s.routeWalkOnly
+}
+
+// routeWalkOnlyJob is the route with its two lifting ends taken out: the hull
+// walks to its own load lamp, turns round, walks to its own drop lamp, turns
+// round. It lifts nothing and sets nothing down. This is a diagnosis of the
+// mover and the dispatcher only -- if a carrier will not travel between the two
+// lamps with no loading state machine in the way, then the fault is in the leg
+// it is given or in the path it is asked for, and not in what it is carrying.
+//
+// A leg that cannot be issued any more is read as arrival: that is the same
+// answer the lifting ends give a mark the mover has refused, and on this mode
+// the only thing a hull does at an end is turn round.
+func (s *Session) routeWalkOnlyJob(u *units.Unit, r *orders.TransportRoute, tick uint32, slot routeSlot) bool {
+	if u == nil || r == nil {
+		return false
+	}
+	if s.routeWalkSide == nil {
+		s.routeWalkSide = make(map[pool.Handle]bool, 4)
+	}
+	drop := s.routeWalkSide[u.Handle]
+	target := r.Load
+	if drop {
+		target = r.Drop
+	}
+	x, z, ok := s.routeEdgeBerth(r, u, target, slot)
+	if !ok {
+		return false
+	}
+	// Turning round is standing on the mark, not failing to ask for it. Asking
+	// the leg and reading a refusal as arrival was the whole of what this mode
+	// was missing: a hull that could not be given the leg turned round on the
+	// spot, and the turn was a new goal, which is an order -- and its
+	// acknowledgement -- on every tick of the pass.
+	if routeWithin(u.X, u.Z, x, z, routeBerthStand) {
+		s.routeWalkSide[u.Handle] = !drop
+		return false
+	}
+	// Stopped is arrived, within the reach the end reads at: the mover leaves a
+	// hull where it can stand, not on the lamp, and a walk that waited for three
+	// cells of the lamp never turned round at all. The mark stays the goal; this
+	// only decides when the pass is over.
+	if routeStopped(u) && routeWithin(u.X, u.Z, x, z, routeRefuseReach) {
+		s.routeWalkSide[u.Handle] = !drop
+		return false
+	}
+	y := s.routeGroundY(x, z)
+	if u.Def != nil && u.Def.CanFly {
+		// A flight mover keeps its own altitude; the ground under the lamp is not
+		// where it flies.
+		y = u.Y
+	}
+	return s.routeMoveTo(u, x, z, y, tick)
 }
 
 // routeFetchRange is the reach of one carrier's own transport arm, in world
@@ -237,6 +392,134 @@ func (s *Session) routeAtBerth(u *units.Unit, box orders.RouteRect) bool {
 // the lamp. A hull that joins a route while it already floats beside the box
 // never had such an order, and reading "in arm range" as "arrived" parked it
 // there for good -- the mark was drawn and never visited.
+// routeStopped reports whether the carrier is standing still. Speed is the mover's
+// own answer: it is zero before a leg starts and zero after one ends, and the
+// route only asks whether the hull is still walking at its mark.
+func routeStopped(u *units.Unit) bool {
+	return u == nil || u.Move.Speed == 0
+}
+
+// routeRefuseReach is how close a carrier has to stand to a lamp before a refusal
+// may be read as an arrival at that end of the lane. It is the movement layer's
+// own frontier [internal/movement modernUnreachableFrontierCells]: a goal the
+// search cannot stand on is finished at the nearest cell inside six cells, so a
+// hull refused from further out is nowhere near the lamp and has arrived at
+// nothing. Reading the refusal without this distance turned a hull stopped on
+// the load side into a hull that had "arrived" at the drop lamp, and the hold was
+// opened from there: freight left the box it was standing in and appeared at the
+// far yard, one transport serving as a doorway.
+// Twelve cells, not six. Six is how far the search itself moves a goal it cannot
+// stand on, but that is not how far a hull can end up from the lamp: a hull
+// carries a footprint, stops a beam off the rim, and can be pushed aside by
+// traffic on the way in, so it settles eight or ten cells off a corner lamp while
+// the mover has already finished the order. With six, that hull was neither on the
+// lamp nor far enough refusals recorded to read as arrived, and the leg was never
+// closed -- which is a carrier standing still at a lamp it has already given up
+// on. The guard still does its job at twelve: the two lamps of one lane are on
+// opposite ends of a pair of boxes, so a refusal read at the wrong end would need
+// the boxes to be within twelve cells of each other, and a box that small has one
+// lamp, not a lane.
+// A cell is 16 world units, so a distance in cells is that many shifted by
+// sixteen: 12<<20. The earlier 12<<16 read as twelve world units, three
+// quarters of a cell, and at that span almost no stopped hull was ever inside
+// it -- the refusal was recorded and then never read back, so the leg was
+// re-asked once a second at a mark the hull had already given up on.
+// A distance given in cells is that many shifted by twenty: twelve cells is
+// 12<<20. Written as 12<<16 the constant is twelve world units, three quarters
+// of one cell, and a hull stopped clear of its lamp is never inside it -- the
+// refusal was recorded and then never read back, so the leg kept being asked
+// for once a second at a mark the carrier had already given up on.
+const routeRefuseReach = numeric.Fixed(12 << 20)
+
+// routeArrivedOrRefused is the arrival test at one end of a lane. Standing on the
+// lamp is arriving. So is the other answer the owner gave: a lamp the mover said
+// it cannot get there, on a hull that has stopped -- cannot get there and stopped
+// is arrived. A lamp no hull will ever stand on is not a reason to hold it at the
+// box; it works from where it stopped, which is what a player does by hand when a
+// transport ends up one cell short of its stop. The stopped half matters: while
+// the hull is still walking the mark is still the goal, and calling it arrived
+// would open the hold mid-run. The distance half matters more: the refusal is
+// only ever about the last few cells, and a hull refused a lamp from the other
+// side of the route has not arrived at it [routeRefuseReach].
+func (s *Session) routeArrivedOrRefused(u *units.Unit, x, z numeric.Fixed) bool {
+	if !s.routeMarkRefused(u, x, z) || !routeStopped(u) {
+		return false
+	}
+	return routeWithin(u.X, u.Z, x, z, routeRefuseReach)
+}
+
+// routeOnLoadMark reports whether the hull has taken its place at the load box,
+// which is the condition for gathering the box in and for stopping the approach.
+//
+// Two ways to hold it: the arm already reaches freight, which is the "take what
+// you pass" rule and needs no lamp at all; or the hull stands on the load lamp
+// this route gave it. Standing merely within reach of the box is not enough --
+// that is the state a hull parks in, one arm short of the freight behind the rim,
+// taking a pickup ask every tick and never loading. The lamp is a fixed point of
+// the sheet [routeNumberedBerth] and the sheet has already refused lamps this
+// carrier cannot stand on, so walking to it terminates.
+func (s *Session) routeOnLoadMark(u *units.Unit, r *orders.TransportRoute, slot routeSlot) bool {
+	if u == nil || r == nil {
+		return false
+	}
+	// A hull works the load box from the load box. A hold that opens at the far
+	// end is the same doorway as the drop end [routeAtDrop]: the marks are a book,
+	// and a stale one read from across the yard turned "arrived at my load lamp"
+	// into a hull that never left the drop side.
+	if !s.routeInReach(r.Load, u) {
+		return false
+	}
+	// The mark first. A piece inside the arm no longer counts as being there:
+	// reaching freight is not standing on the edge the sheet gave this hull, and
+	// a hold that stopped for it never closed the distance it still had to run.
+	x, z, ok := s.routeNumberedBerth(r, u, r.Load, slot)
+	if !ok {
+		return s.routeInBerthBand(u, r.Load)
+	}
+	dx, dz := u.X-x, u.Z-z
+	if dx < 0 {
+		dx = -dx
+	}
+	if dz < 0 {
+		dz = -dz
+	}
+	if dx <= routeOnLampReach && dz <= routeOnLampReach {
+		return true
+	}
+	// The mover has already answered "cannot get there" for this lamp: it is not
+	// going to be stood on, and the owner's rule is that a lamp that cannot be
+	// reached counts as reached. The hull is therefore at its berth where it
+	// floats and works the box from there -- the same place a player-unloaded
+	// transport works from. Waiting for the lamp instead is a carrier that holds
+	// a pickup ask and a state line forever while the box stays full.
+	if s.routeArrivedOrRefused(u, x, z) {
+		return true
+	}
+	// The lamp is taken by another member of this route: the hull will never
+	// stand there, and waiting for it is what parked a loaded carrier offshore
+	// for the rest of the battle. Working the box from arm range is how a player
+	// unloads by hand, so that is the answer here as well.
+	if s.routeBerthTaken(r, u, x, z) {
+		return s.routeAtBerth(u, r.Load)
+	}
+	// Not there yet: the caller keeps the hull walking at the lamp. Whether the
+	// mover will end up holding the lamp is not answered here and not remembered
+	// against it either -- the owner's rule is that the lamp is the goal, so a
+	// refusal is worked out where the refusal lands [routeRefuseMark], not by
+	// handing the hull a different point for the rest of the battle.
+	return false
+}
+
+// routeInBerthBand is the older, wider test: the whole box within the arm plus
+// one hull length. It is the fallback for a lamp the mover cannot occupy, and it
+// is only reachable once the approach to the lamp has been made.
+func (s *Session) routeInBerthBand(u *units.Unit, box orders.RouteRect) bool {
+	if u == nil {
+		return false
+	}
+	return box.Near(u.X, u.Z, routeFetchRange(u)/3)
+}
+
 func (s *Session) routeOnMark(u *units.Unit, r *orders.TransportRoute, box orders.RouteRect) bool {
 	if u == nil {
 		return false
@@ -276,10 +559,47 @@ func (s *Session) routeAtDrop(u *units.Unit, r *orders.TransportRoute) bool {
 		// before the hold opens [routeOverAirStop].
 		return s.routeOverAirStop(u, r)
 	}
+	// A hull sets its pieces down at its own drop berth, and that berth is on the
+	// drop box. Nothing else is a delivery: a hull still standing at the load box
+	// has not brought anything anywhere. This is asked before any mark is read,
+	// because the marks are the route's book and the book can be stale -- a
+	// refusal carried over, a lamp the box no longer has -- and a hull that read
+	// one of those as "arrived at the far end" opened its hold where it stood and
+	// the freight appeared on the other box with the transport never moving.
+	if !s.routeInReach(r.Drop, u) {
+		return false
+	}
 	// A hull sets its pieces down from the mark, the same way it takes them up
 	// at the load mark: reach alone said it was already delivering while it was
 	// still closing, and the hold opened over the first legal cell it passed.
-	return s.routeOnMark(u, r, r.Drop)
+	// The drop lamp is on the box, and on a box drawn against a shore that cell
+	// is dry, so the stop is the lamp projected to a cell this hull can stand in
+	// [routeLampStand] -- the same stop its move is aimed at. Closing on the
+	// box's rim instead let a hull open the hold eleven cells short of its own
+	// lamp, which is what "it never gets to U" was.
+	x, z, ok := s.routeNumberedBerth(r, u, r.Drop, routeSlot{index: -1})
+	if !ok {
+		return s.routeInBerthBand(u, r.Drop)
+	}
+	dx, dz := u.X-x, u.Z-z
+	if dx < 0 {
+		dx = -dx
+	}
+	if dz < 0 {
+		dz = -dz
+	}
+	if dx <= routeOnLampReach && dz <= routeOnLampReach {
+		return true
+	}
+	// Same answer as the load end, and the owner's: a lamp the mover has already
+	// said it cannot reach, on a hull that has stopped, counts as reached, so the
+	// hold opens where the hull stands instead of the hull circling a point it
+	// will never occupy.
+	if s.routeArrivedOrRefused(u, x, z) {
+		return true
+	}
+	// Same answer as the load end: the caller keeps closing on the lamp.
+	return false
 }
 
 // routeAirStopWorld is how close an aircraft has to be to the lamp it unloads
@@ -402,156 +722,94 @@ func (s *Session) routeWetCell(x, z numeric.Fixed) bool {
 	return h <= s.World.SeaLevel
 }
 
-// routeHullTo brings a hull alongside a box. The goal is the closest point on
-// the rim pushed off by the berth stand: a bank box is never inside a hull's
-// footprint, so the hull sails to the edge it can reach instead of at a centre
-// it can never occupy. A hull already on its berth is left where it floats.
+// routeHullTo sends a hull at its own lamp on one end of its route, and at
+// nothing else. Every end of every route has a lamp: the sheet hands lanes out
+// when the route is drawn and when a hull joins one [routeNumberedBerth], and
+// whether that lamp can be held was settled there. A second point chosen here --
+// the box centre, a rim cell pushed off by a hull, the nearest water, a cell
+// beside a lamp -- is a goal that is not the lamp, and every one of them that
+// lived in this function was a carrier the owner watched walk somewhere that was
+// not its stop. The mover answers water, slope and footprint on the way; a hull
+// that cannot stand exactly on the lamp works its box from arm range, which is
+// what a hand-driven transport does [routeAtBerth].
+//
+// A hull already on its lamp is left alone: standing on the mark is standing on
+// the mark, and an order on every pass is what made a player's own order
+// unreachable behind the route's.
 func (s *Session) routeHullTo(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, tick uint32, slot routeSlot) bool {
-	if u == nil {
+	if u == nil || r == nil {
 		return false
 	}
-	if u.Def != nil && u.Def.CanFly {
-		// An air carrier needs no water to stand on, but its cargo needs ground
-		// to stand on: over the drop box it aims at the dry side's lamp run
-		// rather than the middle, so the pass that releases is the pass over land
-		// [routeAirDropRamp]. Over the load box it still aims at the middle --
-		// there is nothing to stand a piece on, only something to pick up.
-		if routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load) {
-			// The unload end is the carrier's own U lamp, the same point the hold
-			// waits for [routeOverAirStop]. Sending it at the shore-clearest ramp
-			// instead left it standing on one lamp while the release looked for the
-			// other, and it hovered there without letting go.
-			if x, z, ok := s.routeEdgeBerth(r, u, box, slot); ok {
-				return s.routeMoveTo(u, x, z, u.Y, tick)
-			}
-			if x, z, ok := s.routeAirDropRamp(r, u); ok {
-				return s.routeMoveTo(u, x, z, u.Y, tick)
-			}
-		} else if x, z, ok := s.routeEdgeBerth(r, u, box, slot); ok {
-			// The load end is a lamp of the box, not the middle of it: a carrier
-			// that waits on no lamp can start its run from anywhere, which is the
-			// "it never used the L point" report.
-			return s.routeMoveTo(u, x, z, u.Y, tick)
-		}
-		cx, cz := box.Center()
-		return s.routeMoveTo(u, cx, cz, u.Y, tick)
-	}
-	// An end the mover has refused once is not a mark to walk at again. The hull
-	// stops where the box is already within its arm -- then it works from here --
-	// and otherwise closes to exactly that distance along the line it already
-	// floats on, the nearest point to the box this water can reach without
-	// entering water it cannot.
-	if drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load); s.routeUnreach[routeBerthKey{handle: u.Handle, drop: drop}] {
-		if s.routeAtBerth(u, box) {
-			return false
-		}
-		// The stand-off is measured once and then kept [routeStands]. It is the
-		// point on the line the hull already floats on that is nearest the box,
-		// and the hull can only reach it by standing still: re-measuring it from
-		// the hull's own position every tick moved the goal a cell closer each
-		// time, so the leg book saw a new leg on every tick and the carrier was
-		// handed an order for the whole approach -- one acknowledgement sound
-		// each, which is the noise the owner reported as soon as a second
-		// aircraft joined the route and pushed a hull onto this path.
-		key := routeBerthKey{handle: u.Handle, drop: drop}
-		if s.routeStands == nil {
-			s.routeStands = make(map[routeBerthKey][2]numeric.Fixed, 4)
-		}
-		stand, marked := s.routeStands[key]
-		if !marked {
-			nx, nz := box.Nearest(u.X, u.Z)
-			tx, tz := routeStandOff(nx, nz, u.X, u.Z, routeFetchRange(u)+routeBerthStand)
-			stand = [2]numeric.Fixed{tx, tz}
-			s.routeStands[key] = stand
-		}
-		return s.routeMoveTo(u, stand[0], stand[1], u.Y, tick)
-	}
-	// Every carrier of one class on a route shares one side of the box and takes
-	// its own even fraction of that side, so two hulls stand a berth apart on one
-	// line instead of ringing the box and fouling each other on the turn.
-	if gx, gz, ok := s.routeEdgeBerth(r, u, box, slot); ok {
-		// Already on its own mark: a loading hull stays where it stands. Standing
-		// merely somewhere along the rim is not the same thing -- a hull that
-		// drifted up to any edge cell stopped there, and every carrier of the
-		// class piled onto the same stretch of coast instead of taking the mark
-		// the plan gave it. A hull sharing its berth is the one exception, which
-		// is a collision waiting to happen on the turn.
-		if !slot.shared() && routeWithin(u.X, u.Z, gx, gz, routeBerthStand) {
-			return false
-		}
-		if needsWater, _ := routeCarrierClass(u); needsWater {
-			return s.routeMoveTo(u, gx, gz, u.Y, tick)
-		}
-		return s.routeMoveTo(u, gx, gz, s.routeGroundY(gx, gz), tick)
-	}
-	// A keel hull has no dry berth to fall back to. Handing it the nearest rim
-	// cell of a box drawn inland is how a loaded ship ends up ordered onto the
-	// beach: the move never completes, the order sits at the head of its queue
-	// and the dispatcher skips that hull every tick, which reads as a ship that
-	// loaded and then went idle. Ask for water instead.
-	if needsWater, _ := routeCarrierClass(u); needsWater {
-		if wx, wz, ok := s.routeWaterGoal(u, box); ok {
-			return s.routeMoveTo(u, wx, wz, u.Y, tick)
-		}
-		// No water berth anywhere around the box: still ask for the box. The
-		// path layer answers with the nearest water it can reach, which is a
-		// hull under way; returning nothing leaves it standing at the load box
-		// with a full hold, which reads as a ship that loaded and died.
-		cx, cz := box.Center()
-		return s.routeMoveTo(u, cx, cz, u.Y, tick)
-	}
-	gx, gz := box.Nearest(u.X, u.Z)
-	// Park on the box's own edge and stand off it by half a hull: a berth on the
-	// rim puts half the hull over the cargo area, where it fights the load for
-	// cells.
-	switch {
-	case gx == box.X:
-		gx -= routeBerthStand
-	case gx == box.X+box.W:
-		gx += routeBerthStand
-	case gz == box.Z:
-		gz -= routeBerthStand
-	case gz == box.Z+box.H:
-		gz += routeBerthStand
-	}
-	// The lane runs along the edge, spaced from the box centre rather than from
-	// this hull's own drift: measured from where a hull happens to float, two
-	// hulls that arrived a few cells apart would still berth a few cells apart
-	// and foul each other on the turn.
-	if slot.total > 1 {
-		offset := numeric.Fixed(int64(routeBerthGap/2) * int64(2*slot.index-(slot.total-1)))
-		if gz >= box.Z && gz <= box.Z+box.H {
-			gz = clampTo(box.Z+box.H/2+offset, box.Z, box.Z+box.H)
-		} else if gx >= box.X && gx <= box.X+box.W {
-			gx = clampTo(box.X+box.W/2+offset, box.X, box.X+box.W)
-		}
-	}
-	// A beach hull that shares its route with a keel hull never takes the berth
-	// the ship is waiting at. The berth is shared out between the two classes,
-	// not read off the ground: the hovercraft slides one lane along its own edge
-	// until it stands clear of every other carrier of the route.
-	if _, beach := routeCarrierClass(u); beach && s.routeHasKeelHull(r) && s.routeBerthTaken(r, u, gx, gz) {
-		alongZ := gz >= box.Z && gz <= box.Z+box.H
-		for step := 1; step <= 4; step++ {
-			nx, nz := gx, gz
-			if alongZ {
-				nz += numeric.Fixed(int64(routeBerthGap) * int64(step))
-			} else {
-				nx += numeric.Fixed(int64(routeBerthGap) * int64(step))
-			}
-			if !s.routeBerthTaken(r, u, nx, nz) {
-				return s.routeMoveTo(u, nx, nz, s.routeGroundY(nx, nz), tick)
-			}
-		}
+	x, z, ok := s.routeEdgeBerth(r, u, box, slot)
+	if !ok {
 		return false
 	}
-	return s.routeMoveTo(u, gx, gz, s.routeGroundY(gx, gz), tick)
+	// A mark the mover has already refused is not sent again. The first order
+	// went out, the movement layer answered that it cannot get there, and that
+	// answer is the end of it: a carrier that keeps re-pointing at a point it
+	// will never stand on is one acknowledgement per pass and no movement, and
+	// the whole load side hears it.
+	if s.routeMarkRefused(u, x, z) {
+		return false
+	}
+	if routeWithin(u.X, u.Z, x, z, routeBerthStand) {
+		return false
+	}
+	if needsWater, _ := routeCarrierClass(u); needsWater || (u.Def != nil && u.Def.CanFly) {
+		return s.routeMoveTo(u, x, z, u.Y, tick)
+	}
+	return s.routeMoveTo(u, x, z, s.routeGroundY(x, z), tick)
+}
+
+// routeMarkRefused reports whether this carrier has already been answered
+// "cannot get there" for this mark. The mark is compared as a cell, not as a
+// point: the berth is a lamp and the lamp does not move, so a carrier that was
+// refused it stays refused until the boxes are redrawn.
+func (s *Session) routeMarkRefused(u *units.Unit, x, z numeric.Fixed) bool {
+	if s == nil || u == nil || s.routeUnreach == nil {
+		return false
+	}
+	for _, drop := range [2]bool{false, true} {
+		if !s.routeUnreach[routeBerthKey{handle: u.Handle, drop: drop}] {
+			continue
+		}
+		if p, ok := s.routeRefusedPoint[routeBerthKey{handle: u.Handle, drop: drop}]; ok {
+			if routeWithin(p[0], p[1], x, z, routeBerthStand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// noteRouteRefusedMark records the mover's "cannot get there" against the mark
+// it was given, on the end that mark belongs to.
+func (s *Session) noteRouteRefusedMark(u *units.Unit, x, z numeric.Fixed) {
+	if s == nil || u == nil || u.Def != nil && u.Def.CanFly {
+		return
+	}
+	drop := false
+	for i := 0; i < s.routes.Len(); i++ {
+		r := s.routes.RouteAt(i)
+		if r == nil || !s.routeHasMember(r, u.Handle) {
+			continue
+		}
+		drop = routeRectDistanceTo(r.Drop, x, z) < routeRectDistanceTo(r.Load, x, z)
+		break
+	}
+	key := routeBerthKey{handle: u.Handle, drop: drop}
+	if s.routeUnreach == nil {
+		s.routeUnreach = make(map[routeBerthKey]bool, 4)
+	}
+	s.routeUnreach[key] = true
+	if s.routeRefusedPoint == nil {
+		s.routeRefusedPoint = make(map[routeBerthKey][2]numeric.Fixed, 4)
+	}
+	s.routeRefusedPoint[key] = [2]numeric.Fixed{x, z}
 }
 
 // routeBerthTaken reports whether another carrier of this route already stands
-// at (x, z), give or take a berth. It is the berth-sharing rule between classes:
-// a beach hull asks before it parks, and the water berth of a shared route is
-// the ship's.
+// at (x, z), give or take a berth.
 func (s *Session) routeBerthTaken(r *orders.TransportRoute, u *units.Unit, x, z numeric.Fixed) bool {
 	if s.Units == nil || r == nil {
 		return false
@@ -655,35 +913,6 @@ type routeBerthKey struct {
 // routeEdgeBerth is the spot this carrier works one box from. It is written
 // down when the route is drawn or a hull joins it [routeLockAllBerths] and read
 // back from there; only a carrier the table has no entry for is measured here.
-func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
-	// The numbered sheet is the plan of every route, drawn by hand or staged: a
-	// carrier works the lamp its lane names. There is no second plan behind it --
-	// the edge berth below is the fallback for a box that yields no lamps at all.
-	// The rest of the dispatcher -- reach, load, gather, drop -- reads the point
-	// and is not told where it came from.
-	if s != nil && r != nil && u != nil {
-		if x, z, ok := s.routeNumberedBerth(r, u, box, slot); ok {
-			return x, z, true
-		}
-	}
-	if s != nil && r != nil && u != nil && s.routeBerths != nil {
-		drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
-		key := routeBerthKey{handle: u.Handle, drop: drop}
-		if s.routeUnreach[key] {
-			// The mover refused this mark once [routeDropDeadMove]. Sending the
-			// hull at it again is the order the player sees repeated every tick,
-			// so the mark is not handed out: the caller falls through to the
-			// nearest water of the box, which is on the side the hull floats on
-			// and inside its arm's reach.
-			return 0, 0, false
-		}
-		if p, ok := s.routeBerths[key]; ok {
-			return p[0], p[1], true
-		}
-	}
-	return s.routeEdgeBerthRaw(r, u, box, slot)
-}
-
 // routeLockAllBerths fixes where every carrier of every route stands, on both
 // ends. It runs when a route is drawn, when a hull joins or leaves one, and
 // when its boxes move, so the berth is a property of the route and not a search
@@ -743,13 +972,13 @@ func (s *Session) routeClearRouteBerths(id uint32) {
 	for _, m := range r.Members {
 		delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: false})
 		delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: true})
-		if s.routeUnreach != nil {
-			delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: false})
-			delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: true})
-		}
 		if s.routeStands != nil {
 			delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: false})
 			delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: true})
+		}
+		if s.routeStallBreaks != nil {
+			delete(s.routeStallBreaks, routeBerthKey{handle: m.Handle, drop: false})
+			delete(s.routeStallBreaks, routeBerthKey{handle: m.Handle, drop: true})
 		}
 	}
 }
@@ -762,14 +991,15 @@ func (s *Session) routeClearMemberBerths(m orders.RouteMember) {
 	}
 	delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: false})
 	delete(s.routeBerths, routeBerthKey{handle: m.Handle, drop: true})
-	if s.routeUnreach != nil {
-		delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: false})
-		delete(s.routeUnreach, routeBerthKey{handle: m.Handle, drop: true})
-	}
 	if s.routeStands != nil {
 		delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: false})
 		delete(s.routeStands, routeBerthKey{handle: m.Handle, drop: true})
 	}
+	if s.routeStallBreaks != nil {
+		delete(s.routeStallBreaks, routeBerthKey{handle: m.Handle, drop: false})
+		delete(s.routeStallBreaks, routeBerthKey{handle: m.Handle, drop: true})
+	}
+	delete(s.routeStall, m.Handle)
 }
 
 // routeDropDeadMove clears a leading auto move the mover has already answered
@@ -821,7 +1051,48 @@ func (s *Session) routeDropDeadMove(u *units.Unit, r *orders.TransportRoute, tic
 	// holding it at the head is what made a carrier stand between its berth and
 	// its box for the rest of the battle. The two ticks of grace keep a leg that
 	// was pushed this pass out of the verdict -- it has not been activated yet.
-	if n.Satisfied&0x40 == 0 {
+	if n.Satisfied&0x40 != 0 {
+		// The mover has already answered this leg with "cannot get there". The
+		// leg is NOT dead, and dropping it here is what made every carrier --
+		// keel, beach and plain ground alike -- stand still and snap its order
+		// again and again:
+		//
+		// the movement layer closes exactly this leg by itself. An empty
+		// publication is the one place it certifies a sealed goal, then counts
+		// its dwell on that same order record and, when the dwell runs out,
+		// finishes the order through the ordinary arrival -- the carrier ends up
+		// at the nearest cell it can stand in and the dispatcher carries on with
+		// the box from there [internal/movement unreachableCert, modern
+		// dwell 90]. That certificate is per order record. Refusing the mark
+		// unlinks the record, pushes a fresh copy and clears the leg book, so the
+		// dwell restarts from zero on every single pass and the one mechanism
+		// that would have ended the leg can never reach its 90th tick. What is
+		// left is a leg re-issued forever and a carrier acknowledged aloud
+		// forever, which is the "it keeps beeping and never moves" report.
+		//
+		// So the leg is left alone for the stall cap and given the time it asks
+		// for. Only a leg that has been sitting on that answer for the whole cap
+		// without moving the hull a cell is dropped and re-measured, which keeps
+		// a genuinely stuck record from parking a carrier for the battle.
+		// The answer is written down the moment it arrives, whether or not the
+		// leg is dropped: the record is the mover's to finish, but the refusal
+		// belongs to the route. Held here, it is what lets the arrival test read
+		// "cannot get there and stopped" as arrived [routeArrivedOrRefused] -- and
+		// what keeps routeHullTo from ordering the same lamp again while the
+		// mover is still working the leg off.
+		// The answer is written down the moment it arrives, whether or not the
+		// leg is dropped: the record is the mover's to finish, but the refusal
+		// belongs to the route. Held here, it is what lets the arrival test read
+		// "cannot get there and stopped" as arrived [routeArrivedOrRefused] -- and
+		// what keeps routeHullTo from ordering the same lamp again while the
+		// mover is still working the leg off.
+		if routeWithin(u.X, u.Z, n.GoalX, n.GoalZ, routeRefuseReach) {
+			s.noteRouteRefusedMark(u, n.GoalX, n.GoalZ)
+		}
+		if int64(tick)-int64(n.CreationTick) < int64(routeStallMax) {
+			return
+		}
+	} else {
 		if int64(tick)-int64(n.CreationTick) < 2 {
 			return
 		}
@@ -832,124 +1103,136 @@ func (s *Session) routeDropDeadMove(u *units.Unit, r *orders.TransportRoute, tic
 	s.routeRefuseMark(u, r, n, tick)
 }
 
-// routeStandOff is the point `dist` away from (nx, nz) toward (x, z), measured
-// the way the berth stand-off is measured: the larger of the two axes. It is
-// where a hull stops when the box's own marks are water it cannot enter.
-func routeStandOff(nx, nz, x, z, dist numeric.Fixed) (numeric.Fixed, numeric.Fixed) {
-	dx, dz := int64(x-nx), int64(z-nz)
-	ax, az := dx, dz
-	if ax < 0 {
-		ax = -ax
-	}
-	if az < 0 {
-		az = -az
-	}
-	if ax == 0 && az == 0 {
-		return nx, nz
-	}
-	m := ax
-	if az > m {
-		m = az
-	}
-	return nx + numeric.Fixed(int64(dist)*dx/m), nz + numeric.Fixed(int64(dist)*dz/m)
-}
-
 // routeStallMark is where a carrier last stood, and when.
 type routeStallMark struct {
 	x, z numeric.Fixed
 	tick uint32
 }
 
+// routeDropBlock is one carrier's list of pieces its drop box refused, with the
+// tick the refusal stops counting. Thirty retail seconds is the same pause the
+// hold clock uses, so a yard that clears keeps working and a yard that cannot
+// fit the piece is not re-scanned cell by cell every tick.
+type routeDropBlock map[pool.Handle]uint32
+
+// routeDropBlockedWindow is how long one refusal stands before the piece is
+// offered to the yard again.
+const routeDropBlockedWindow = uint32(30 * 30)
+
+// routeBlockDrop records that this carrier's box would not take this piece.
+func (s *Session) routeBlockDrop(u *units.Unit, cargo pool.Handle, tick uint32) {
+	if s == nil || u == nil || cargo == 0 {
+		return
+	}
+	if s.routeDropBlocked == nil {
+		s.routeDropBlocked = make(map[pool.Handle]routeDropBlock, 4)
+	}
+	b := s.routeDropBlocked[u.Handle]
+	if b == nil {
+		b = make(routeDropBlock, 4)
+		s.routeDropBlocked[u.Handle] = b
+	}
+	b[cargo] = tick + routeDropBlockedWindow
+}
+
+// routeDropHeld reports whether this piece is inside a refusal window.
+func (s *Session) routeDropHeld(u *units.Unit, cargo pool.Handle, tick uint32) bool {
+	if s == nil || u == nil {
+		return false
+	}
+	b := s.routeDropBlocked[u.Handle]
+	if b == nil {
+		return false
+	}
+	until, ok := b[cargo]
+	if !ok {
+		return false
+	}
+	if tick >= until {
+		delete(b, cargo)
+		if len(b) == 0 {
+			delete(s.routeDropBlocked, u.Handle)
+		}
+		return false
+	}
+	return true
+}
+
+// routeDropHoldsAnything reports whether the hold still carries a piece this
+// drop box has not been refusing: a hold of nothing but refused pieces has no
+// reason to travel to the drop at all.
+func (s *Session) routeDropHoldsAnything(u *units.Unit, tick uint32) bool {
+	if s == nil || u == nil {
+		return false
+	}
+	for _, h := range u.Attachment.Cargo {
+		if !s.routeDropHeld(u, h, tick) {
+			return true
+		}
+	}
+	return len(u.Attachment.Cargo) == 0
+}
+
 // routeStallWindow is how long a carrier may hold a move without moving a cell
 // before the route stops trusting that leg. One retail second is thirty ticks.
 const routeStallWindow = uint32(30)
 
-// routeWatchStall is the route's own answer to a leg the mover will never
-// finish. A route move can end inside the mover without ever raising the
-// record's arrival bit: the search stops at the nearest cell it will stand in,
-// and on a box drawn against a shore that cell is a hull's length short of the
-// mark, so no arrival is raised for the mark and the record sits at the head.
-// The player then sees one order after another while the carrier stands still --
-// which is exactly what "it keeps sending move orders and never leaves" was.
-// Measuring the ground here costs two fixed-point subtractions per carrier per
-// tick and needs no help from the path layer.
+// routeWatchStall used to be the route's own answer to a leg the mover never
+// finished: each window it saw a carrier standing still it pulled that carrier's
+// leading auto move so the leg would be planned again. That pull is the bug, and
+// it is not replaced by a smarter version of itself.
+//
+// Removing the leading auto record cancels the path request the mover owns. The
+// fresh copy the route pushes in its place does not re-request one, so what the
+// world is left with is a carrier that holds a bound goal, owns no path request
+// and has speed zero -- the hull stands still for the rest of the battle while
+// the route keeps talking to it. Measured on the two-hull case: pos 295,103,
+// goal 524,460, bound=true, hasPath=false, speed=0.
+//
+// The owner's rule is one order per leg. The leg goes out once [routeMoveTo], the
+// mover walks it and stops where it stops, and the mover itself answers "cannot
+// get there" when the mark cannot be stood on. That answer is the only thing the
+// route acts on, and it is read where it arrives [routeDropDeadMove] and turned
+// into an arrival for a hull that has stopped at the lamp [routeArrivedOrRefused].
+//
+// The watch is kept as a no-op rather than deleted because its call site is the
+// per-tick dispatch: what it must do from now on is nothing at all.
 func (s *Session) routeWatchStall(u *units.Unit, r *orders.TransportRoute, tick uint32) {
-	if s == nil || u == nil || r == nil || u.Dying {
-		return
-	}
-	q := orders.QueueForUnit(u)
-	if q == nil || q.LenPrimary() == 0 || !q.HeadIsAuto() {
-		delete(s.routeStall, u.Handle)
-		return
-	}
-	n := q.Head()
-	if n == nil || (n.ID != orders.Lookup("Move_Ground") && n.ID != orders.Lookup("VTOL_Move")) {
-		delete(s.routeStall, u.Handle)
-		return
-	}
-	if s.routeStall == nil {
-		s.routeStall = make(map[pool.Handle]routeStallMark, 8)
-	}
-	prev, seen := s.routeStall[u.Handle]
-	if !seen {
-		s.routeStall[u.Handle] = routeStallMark{x: u.X, z: u.Z, tick: tick}
-		return
-	}
-	dx, dz := u.X-prev.x, u.Z-prev.z
-	if dx < 0 {
-		dx = -dx
-	}
-	if dz < 0 {
-		dz = -dz
-	}
-	if dx+dz >= numeric.Fixed(1<<16) {
-		// Moved a cell: the leg is alive, and the window starts again here.
-		s.routeStall[u.Handle] = routeStallMark{x: u.X, z: u.Z, tick: tick}
-		return
-	}
-	if tick-prev.tick < routeStallWindow {
-		return
-	}
-	delete(s.routeStall, u.Handle)
-	s.routeRefuseMark(u, r, n, tick)
+	_, _, _ = u, r, tick
 }
 
-// routeRefuseMark handles one refused mark, once. The mark is rewritten to the
-// nearest water this hull can stand in [routeWaterGoal] and the carrier is sent
-// there; a second refusal means the box has no water it can reach at all, and
-// the route works from where the hull floats -- the arm-reach test
-// [routeAtBerth] -- instead of asking for a cell it can never hold.
+// routeRefuseMark handles one refused mark, once: the leg book forgets the order
+// the mover would not take, so the next look measures a fresh leg at the same
+// lamp instead of holding the hull in a backoff that belonged to a leg which is
+// gone. The lamp itself is never rewritten from here. Whether a lamp can be held
+// is settled when the LRU lanes are handed out, and a route that moves its own
+// goal is exactly the "it never walked to the lamp, the mark was off" report:
+// the rewritten point was in open water no lamp ever drew.
 func (s *Session) routeRefuseMark(u *units.Unit, r *orders.TransportRoute, n *orders.Node, tick uint32) {
 	if s == nil || u == nil || r == nil || n == nil {
 		return
 	}
 	drop := routeRectDistanceTo(r.Drop, n.GoalX, n.GoalZ) < routeRectDistanceTo(r.Load, n.GoalX, n.GoalZ)
 	key := routeBerthKey{handle: u.Handle, drop: drop}
-	box := r.Load
-	if drop {
-		box = r.Drop
-	}
 	q := orders.QueueForUnit(u)
-	if s.routeReroll == nil {
-		s.routeReroll = make(map[routeBerthKey]bool, 4)
+	// No stand-off point is kept for a refused lamp: there is only the lamp.
+	if s.routeStands != nil {
+		delete(s.routeStands, key)
 	}
-	if !s.routeReroll[key] && u.Def != nil && !u.Def.CanFly {
-		if wx, wz, ok := s.routeWaterGoal(u, box); ok && routeMarkMoved(s.routeBerths[key], wx, wz) {
-			if s.routeBerths == nil {
-				s.routeBerths = make(map[routeBerthKey][2]numeric.Fixed, 8)
+	// A new point is a new leg: the stall count and the backoff belong to the
+	// point that was refused, and carrying them over holds the fresh order back
+	// for up to [routeStallMax] ticks, which is a hull that creeps instead of
+	// walking. The same point is the same leg, and its count is kept: dropping
+	// it here handed the hull a fresh pair of attempts every time the stall watch
+	// spoke, so a mark the hull never moved on was asked for again and again
+	// while its own attempt cap said it was done.
+	if s.routeLeg != nil {
+		if last, ok := s.routeLeg[u.Handle]; ok {
+			if !routeWithin(last.x, last.z, n.GoalX, n.GoalZ, numeric.Fixed(2<<20)) {
+				delete(s.routeLeg, u.Handle)
 			}
-			s.routeBerths[key] = [2]numeric.Fixed{wx, wz}
-			s.routeReroll[key] = true
-			if q != nil {
-				q.DropLeadingAutoOps()
-			}
-			return
 		}
 	}
-	if s.routeUnreach == nil {
-		s.routeUnreach = make(map[routeBerthKey]bool, 4)
-	}
-	s.routeUnreach[key] = true
 	if q != nil {
 		q.DropLeadingAutoOps()
 	}
@@ -993,6 +1276,32 @@ func routeRectDistanceTo(box orders.RouteRect, x, z numeric.Fixed) int64 {
 // and aims at the middle, which routeHullTo answers before this is reached.
 // Carriers of one class line up on the same side and each takes an even fraction
 // of it, which is what keeps two hulls out of one cell and their lanes apart.
+func (s *Session) routeEdgeBerth(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
+	// The numbered sheet is the plan of every route, drawn by hand or staged: a
+	// carrier works the lamp its lane names. There is no second plan behind it --
+	// the edge berth below is the fallback for a box that yields no lamps at all.
+	// The rest of the dispatcher -- reach, load, gather, drop -- reads the point
+	// and is not told where it came from.
+	if s != nil && r != nil && u != nil {
+		if x, z, ok := s.routeNumberedBerth(r, u, box, slot); ok {
+			return x, z, true
+		}
+	}
+	if s != nil && r != nil && u != nil && s.routeBerths != nil {
+		drop := routeSameBoxes(box, r.Drop) && !routeSameBoxes(box, r.Load)
+		key := routeBerthKey{handle: u.Handle, drop: drop}
+		// A mark the mover refused is still this carrier's mark. The refusal is
+		// answered once, against the point it was refused at [routeMarkRefused];
+		// withdrawing the berth instead leaves the hull with no destination at
+		// all -- no order, no request, zero speed -- which is a hull parked for
+		// the rest of the battle rather than one that has to be aimed again.
+		if p, ok := s.routeBerths[key]; ok {
+			return p[0], p[1], true
+		}
+	}
+	return s.routeEdgeBerthRaw(r, u, box, slot)
+}
+
 func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box orders.RouteRect, slot routeSlot) (numeric.Fixed, numeric.Fixed, bool) {
 	if s == nil || u == nil || u.Def == nil {
 		return 0, 0, false
@@ -1499,6 +1808,15 @@ func (s *Session) routeAirDropRamp(r *orders.TransportRoute, u *units.Unit) (num
 // this refuses (a dock standing on the lamp, a box with no dry side at all)
 // falls through to the box search, which ranks legal cells from the hull.
 func (s *Session) routeDropSpot(u *units.Unit, r *orders.TransportRoute) (numeric.Fixed, numeric.Fixed, bool) {
+	if u == nil || len(u.Attachment.Cargo) == 0 {
+		return 0, 0, false
+	}
+	return s.routeDropSpotFor(u, r, u.Attachment.Cargo[0])
+}
+
+// routeDropSpotFor is the same question asked of one named piece, so a hold can
+// set down the ones the yard fits and keep the ones it does not [routeDropEngine].
+func (s *Session) routeDropSpotFor(u *units.Unit, r *orders.TransportRoute, handle pool.Handle) (numeric.Fixed, numeric.Fixed, bool) {
 	if u != nil && u.Def != nil && u.Def.CanFly && len(u.Attachment.Cargo) > 0 {
 		// The cell under the hull, and only that cell, and only once the hull has
 		// arrived at its dry stop: the piece appears where the player is watching
@@ -1524,7 +1842,7 @@ func (s *Session) routeDropSpot(u *units.Unit, r *orders.TransportRoute) (numeri
 		// the plane has arrived -- the one thing a vertical release may not do.
 		return 0, 0, false
 	}
-	return s.routeUnloadSite(u, r)
+	return s.routeUnloadSiteFor(u, r, handle)
 }
 
 // routeMatchingSides lists the sides whose outside is the medium this class
@@ -1786,49 +2104,6 @@ func (s *Session) routeGroundNear(x, z, radius numeric.Fixed) (numeric.Fixed, nu
 		}
 	}
 	return nearestTo(cands, x, z)
-}
-
-// routeWaterGoal is where a keel hull waits: the first ring around the box that
-// holds water deep enough for the hull's own draft. Rings are walked outwards
-// from the box and the pick is a function of the box and the hull's handle, so
-// the mark does not travel with the hull and two hulls of one route float apart.
-func (s *Session) routeWaterGoal(u *units.Unit, box orders.RouteRect) (numeric.Fixed, numeric.Fixed, bool) {
-	if s == nil || s.World == nil || u == nil || u.Def == nil {
-		return 0, 0, false
-	}
-	draft := routeDraft(u)
-	sea := numeric.Fixed(int64(s.World.SeaLevel) << 16)
-	const step = numeric.Fixed(4 << 16)
-	for ring := numeric.Fixed(0); ring <= numeric.Fixed(96<<16); ring += step {
-		left, right := box.X-ring, box.X+box.W+ring
-		top, bottom := box.Z-ring, box.Z+box.H+ring
-		var cands [][2]numeric.Fixed
-		add := func(x, z numeric.Fixed) {
-			h := s.World.HeightAt(x, z)
-			if h < 0 || sea-h < draft {
-				return
-			}
-			cands = append(cands, [2]numeric.Fixed{x, z})
-		}
-		for x := left; x <= right; x += step {
-			add(x, top)
-			add(x, bottom)
-		}
-		for z := top; z <= bottom; z += step {
-			add(left, z)
-			add(right, z)
-		}
-		if len(cands) == 0 {
-			continue
-		}
-		// The nearest water of this ring, not a cell picked by the handle: a hull
-		// sent to a cell on the far side of the box crosses the whole map to
-		// reach it, and on the way it passes marks of its own that look exactly
-		// like wandering. Rings are walked outwards, so the nearest ring still
-		// wins over a closer cell two rings out.
-		return s.nearestBerthWater(u, cands, u.X, u.Z)
-	}
-	return 0, 0, false
 }
 
 // nearestBerthWater is nearestTo with the hull's own footprint in the scale.
@@ -2206,8 +2481,16 @@ func (s *Session) routeSweepYard(r *orders.TransportRoute, tick uint32) {
 		// Still walking to the mark it was given: leave it alone. Re-issuing every
 		// few seconds would replace its own approach record and it would never
 		// arrive.
+		//
+		// The mark this sweep hands out is itself an automatic record
+		// [orders.KickoutRewrite flags it], so reading HeadIsAuto as "nobody is
+		// walking" made the exception swallow its own order: the piece was
+		// rewritten on the very next tick, and the one after that, and the sweep
+		// meant to clear the box re-issued a move forever while every piece stood
+		// still. What matters is whether a move is in front of the piece and has
+		// not finished, not who wrote it.
 		if q := orders.QueueOfUnit(c); q != nil {
-			if head := q.Head(); head != nil && !q.HeadIsAuto() && head.MoveState != orders.MoveArrived {
+			if head := q.Head(); head != nil && head.MoveState != orders.MoveArrived {
 				continue
 			}
 		}
@@ -2274,10 +2557,21 @@ type routePickWait struct {
 // routeScriptPair returns the pickup and unload callback names a carrier's
 // script answers, taken as a pair. A TA:ESC carrier answers
 // TransportPickup2/TransportDrop2 -- its own fast pair, called by the ESC
-// engine patch, not by retail's 40-name table -- and a stock one answers the
-// plain TransportPickup/TransportUnload. A script with only one of a pair is
-// not treated as a fast carrier: half a pair cannot lift and set down without
-// falling back to the other pair mid-trip [04 R-AIR-01 §9].
+// engine patch, not by retail's 40-name table -- and a stock one answers
+// TransportPickup on the way in and TransportDrop on the way out. A script with
+// only one of a pair is not treated as a fast carrier: half a pair cannot lift
+// and set down without falling back to the other pair mid-trip
+// [04 R-AIR-01 §9].
+//
+// The set-down name is read as `TransportUnload` and nothing else. Pairing on
+// `TransportDrop` was tried and reverted: retail and Mayhem transports do
+// register `TransportDrop`, and pairing on it did put every transport on the
+// script's deck -- and with it the script's own attach, which this build has
+// never driven in production. Pieces lifted that way exploded on the way in and
+// transports across the board stopped behaving, so the pair stays as it was. The
+// runaway deck that started all this is answered by reject 3 of the nine
+// [movement.CanTransport] instead, which the engine path honours on its own
+// [routeDeckFull].
 func routeScriptPair(u *units.Unit) (pickup, unload string, ok bool) {
 	b := u.COBBinding()
 	if b == nil || b.Program == nil {
@@ -2315,6 +2609,11 @@ func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick
 	if s.Units == nil || u.Def == nil || !u.Def.CanLoad {
 		return false
 	}
+	// The hold's own ceiling, on both paths: a script asked for one piece too
+	// many is the same runaway as the engine linking one too many.
+	if !routeHoldOpen(u) {
+		return false
+	}
 	if u.Def.CanFly {
 		return s.routeAttachFly(u, r, tick)
 	}
@@ -2330,8 +2629,11 @@ func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick
 		// in one pass.
 		return s.routeAttachEngine(u, r, tick)
 	}
-	candidate := s.routeNextLoad(r, u)
+	candidate := s.routeNextLoad(r, u, true)
 	if candidate == nil {
+		if len(u.Attachment.Cargo) > 0 && routeDeckFull(u) {
+			s.routeHoldFullMark(u.Handle)
+		}
 		return false
 	}
 	// No reach test here. routeNextLoad already answers the only two
@@ -2374,6 +2676,11 @@ func (s *Session) routePickupWait(u *units.Unit, r *orders.TransportRoute, tick 
 	// is measured from the first piece of the visit, not from the berth.
 	if len(u.Attachment.Cargo) > wait.base {
 		delete(s.routePickWait, u.Handle)
+		// The script lifted it, so the reservation has done its job: the piece is
+		// aboard, and the carrier it rides is what stops a second route from
+		// scanning it. A claim kept past the lift is a piece the whole route stops
+		// seeing the moment the owner sets it down by hand.
+		s.releaseRouteCargo(wait.cargo)
 		s.routeHoldClock(u, tick)
 		s.noteRouteState(r.ID, frame.TransportRouteLoading)
 		return true
@@ -2391,7 +2698,18 @@ func (s *Session) routePickupWait(u *units.Unit, r *orders.TransportRoute, tick 
 	if wait.tries >= routePickTries {
 		// The script never attached it. Retail's deadline runs out the same way:
 		// the pickup fails and the carrier moves on rather than holding the box
-		// for a piece nothing will lift [04 R-AIR-01 §9].
+		// for a piece nothing will lift [04 R-AIR-01 §9]. The piece is refused
+		// for this hull as well: a full deck answers every ask the same way, and
+		// without the note the hull asks again the next tick and the box fills
+		// with pieces nothing lifts.
+		s.routeRefuse(u.Handle, wait.cargo, tick)
+		// A script that will not take one more piece while the hold already
+		// carries freight is full. On an empty hold the refusal is about that
+		// piece, and only that piece is written off: locking an empty hull out
+		// of loading is how a route stopped working altogether.
+		if len(u.Attachment.Cargo) > 0 {
+			s.routeHoldFullMark(u.Handle)
+		}
 		s.releaseRouteCargo(wait.cargo)
 		delete(s.routePickWait, u.Handle)
 		return false
@@ -2442,7 +2760,7 @@ func (s *Session) routeAttachFly(u *units.Unit, r *orders.TransportRoute, tick u
 		}
 	}
 	if candidate == nil {
-		if candidate = s.routeNextLoad(r, u); candidate == nil {
+		if candidate = s.routeNextLoad(r, u, true); candidate == nil {
 			delete(s.routeChase, u.Handle)
 			return false
 		}
@@ -2512,8 +2830,15 @@ func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tic
 	commit := sessionTransportCommit{s: s}
 	attached := 0
 	for routeHoldOpen(u) {
-		candidate := s.routeNextLoad(r, u)
+		candidate := s.routeNextLoad(r, u, true)
 		if candidate == nil {
+			// The deck is why the scan came back empty: nothing more fits, so
+			// this visit is done and the hold leaves rather than stand on the
+			// lamp with a full deck [routeDeckFull]. An empty deck with no
+			// candidate is the box being empty, which is not a reason to go.
+			if len(u.Attachment.Cargo) > 0 && routeDeckFull(u) {
+				s.routeHoldFullMark(u.Handle)
+			}
 			break
 		}
 		s.claimRouteCargo(candidate.Handle, r.ID)
@@ -2522,10 +2847,25 @@ func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tic
 		// at the hull it rides after it.
 		liftX, liftY, liftZ := candidate.X, candidate.Y, candidate.Z
 		if !commit.AttachCargo(u.Handle, candidate.Handle) {
+			// The deck is full (or the piece is not this script's freight):
+			// remember it so neither the scan nor the gather asks for it again
+			// on this visit.
+			s.routeRefuse(u.Handle, candidate.Handle, tick)
+			if len(u.Attachment.Cargo) > 0 {
+				s.routeHoldFullMark(u.Handle)
+			}
 			s.releaseRouteCargo(candidate.Handle)
 			break
 		}
 		s.routeTransportBurst(tick, routeTransportLoadBurstArt, liftX, liftY, liftZ)
+		// The reservation is spent the moment the piece is aboard: what keeps it
+		// from being scanned again is the carrier it now rides, not a claim in the
+		// route table. A claim left behind outlives the ride -- the owner unloads
+		// the piece by hand, it stands on the ground, and every route still reads
+		// it as promised to a job that ended, so no hull will lift it again. That
+		// is what a commander put down out of a carrier looked like: one unit the
+		// whole route had stopped seeing.
+		s.releaseRouteCargo(candidate.Handle)
 		attached++
 	}
 	if attached == 0 {
@@ -2670,17 +3010,32 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 	commit := sessionTransportCommit{s: s}
 	dropped := 0
 	var landed []pool.Handle
-	for len(u.Attachment.Cargo) > 0 {
-		cargo := s.Units.Unit(u.Attachment.Cargo[0])
-		if cargo == nil || cargo.Dying {
-			break
+	// Every piece in the hold is offered to the yard, not just the head of the
+	// list: one piece the box cannot fit -- a commander's footprint against a
+	// yard already filled by its own deliveries -- used to stop the whole hold
+	// where it stood, and the hull then sat at the drop for the rest of the
+	// battle with cargo it would never put down.
+	for _, handle := range append([]pool.Handle(nil), u.Attachment.Cargo...) {
+		if s.routeDropHeld(u, handle, tick) {
+			continue
 		}
-		x, z, ok := s.routeDropSpot(u, r)
+		cargo := s.Units.Unit(handle)
+		if cargo == nil || cargo.Dying {
+			continue
+		}
+		if cargo.Attachment.Carrier != u.Handle {
+			// No longer aboard: the script or the player took it. Not this
+			// visit's freight and not a refusal either.
+			continue
+		}
+		x, z, ok := s.routeDropSpotFor(u, r, cargo.Handle)
 		if !ok {
-			break
+			s.routeBlockDrop(u, cargo.Handle, tick)
+			continue
 		}
 		if !commit.DetachCargo(u.Handle, cargo.Handle, x, z) {
-			break
+			s.routeBlockDrop(u, cargo.Handle, tick)
+			continue
 		}
 		// The piece is already standing on the cell it was set down on, so its own
 		// position is the feet the burst belongs at.
@@ -2690,6 +3045,13 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 	}
 	if dropped == 0 {
 		return false
+	}
+	// The pieces that did land are no longer refused anywhere: a yard that took
+	// one of them has room to take the next.
+	for _, h := range landed {
+		if b := s.routeDropBlocked[u.Handle]; b != nil {
+			delete(b, h)
+		}
 	}
 	// This visit's hold is delivered: the wait clock restarts at the next lift,
 	// and the aircraft picks its stop afresh on the way back.
@@ -2804,10 +3166,19 @@ func (s *Session) routeGather(u *units.Unit, r *orders.TransportRoute, tick uint
 		if s.routeRefusedBy(u.Handle, c.Handle) {
 			return
 		}
+		gx, gz := gatherGoal(c, u, r.Load)
+		// A piece already standing on its own mark is not waved at again. It
+		// arrives, its move record retires, the queue goes empty -- and without
+		// this test the next pass handed it the same walk it had just finished,
+		// every tick, for as long as the box stayed open. That is one order and
+		// one acknowledgement per piece per tick under a hull that is still
+		// loading: the whole load side chattered and not one piece moved.
+		if routeWithin(c.X, c.Z, gx, gz, routeBerthStand) {
+			return
+		}
 		if s.routeWalkingTo(c, u, r.Load) {
 			return
 		}
-		gx, gz := gatherGoal(c, u, r.Load)
 		if s.routeMoveTo(c, gx, gz, s.routeGroundY(gx, gz), tick) {
 			sent++
 		}
@@ -2880,7 +3251,7 @@ type routeLeg struct {
 const routeRetryLeg uint32 = 2
 
 // routeStallMax bounds the backoff below.
-const routeStallMax uint32 = 480
+const routeStallMax uint32 = 120
 
 // routeStallBackoff is how long a leg that is not closing on its goal is left
 // alone before it is asked for again: the stall window the first time, then
@@ -2928,7 +3299,21 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 	// which cancels the path request the first copy already owns. A hull that
 	// kept re-asking while it closed never finished the first step, and what the
 	// player saw was a carrier issued an order every tick and never leaving.
-	const sameGoal = numeric.Fixed(2 << 16)
+	// Six cells, not two. A lamp is a fixed point of the sheet, but the point a
+	// hull is sent at is read back through the berth book and the lane, and a
+	// one-cell wobble in that read is not a new destination: treating it as one
+	// dropped the record the mover was walking on and pushed another, every tick,
+	// which cancelled the path request each time and left the hull holding a bound
+	// goal with no path and zero speed. The two-cell test only covered reads that
+	// agreed to the cell; six cells is the mover's own frontier
+	// [routeRefuseReach], the distance at which two marks are the same berth.
+	// Six cells, in world units: 6<<20, not 6<<16. The short value was three
+	// eighths of a cell, so the book's own mark never matched the point the
+	// berth read produced and every pass counted as a new destination.
+	// Six cells, in world units: 6<<20. At 6<<16 the book never matched the
+	// point the berth read produced, so every pass counted as a new destination
+	// and the carrier was re-ordered onto the spot it already stood on.
+	const sameGoal = numeric.Fixed(6 << 20)
 	for i := 0; i < q.LenPrimary(); i++ {
 		n := q.PrimaryAt(i)
 		if n == nil || n.ID != id {
@@ -2948,6 +3333,22 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 			dz = -dz
 		}
 		if dx <= sameGoal && dz <= sameGoal {
+			// The mover's own answer to this very leg was "cannot get there".
+			// The leg is not asked for again, ever: the mark is written down as
+			// refused for this carrier and this end, and routeHullTo stops
+			// sending it. A refused mark is not a destination -- asking again
+			// only replaces the record, which cancels the request, which is how
+			// one carrier came to put an order on the field every tick while it
+			// stood still.
+			if n.Satisfied&0x40 != 0 {
+				// The answer belongs to this mark only if the hull is standing at
+				// it: the mover finishes a sealed goal inside its frontier
+				// [routeRefuseReach], and a refusal recorded from further out
+				// would read the far end of the lane as arrived.
+				if routeWithin(u.X, u.Z, x, z, routeRefuseReach) {
+					s.noteRouteRefusedMark(u, x, z)
+				}
+			}
 			return false
 		}
 	}
@@ -2977,15 +3378,34 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 		if dz < 0 {
 			dz = -dz
 		}
-		if dx <= sameGoal && dz <= sameGoal {
-			stalls = last.stalls + 1
-			if dist < last.dist {
-				// Closing: the leg is alive, and the window restarts here.
-				last.tick, last.dist, last.stalls = tick, dist, 0
-				s.routeLeg[u.Handle] = last
+		if dx <= sameGoal*3 && dz <= sameGoal*3 {
+			// One mark, one order. The mark is a lamp and a lamp does not move, so
+			// a second order at the same mark is not a re-plan: it replaces the
+			// move the hull is already walking on, cancels the path request that
+			// move owns, and is the "it puts an order on the field every tick and
+			// never moves" the owner heard. The owner's rule is the mover's own
+			// answer: the order goes out once, the hull walks and stops, and an
+			// order it cannot reach comes back as "cannot get there"
+			// [noteRouteRefusedMark], which ends the mark for good.
+			//
+			// A mark is asked for again on a widening wait, never on every tick:
+			// the first re-ask is the stall floor, then doubling to the cap
+			// [routeStallBackoff]. A hull that will not close on its lamp is
+			// therefore re-pointed at it a few times a minute, not a few times a
+			// second, and never abandoned -- a mark that was given up for good is
+			// a carrier that stands where it was left for the rest of the battle,
+			// which is the state the owner kept reporting. The wait is not a
+			// retry limit: a goal that changes still goes out at once, and a hull
+			// that closes resets the count.
+			if uint32(tick)-last.tick < routeStallBackoff(last.stalls) {
 				return false
 			}
-			if tick-last.tick < routeStallBackoff(last.stalls) {
+			stalls = last.stalls + 1
+			if dist < last.dist {
+				// Closing: the leg is alive. The attempt is not spent and the
+				// window restarts here.
+				last.tick, last.dist = tick, dist
+				s.routeLeg[u.Handle] = last
 				return false
 			}
 		}
@@ -3004,6 +3424,18 @@ func (s *Session) routeMoveTo(u *units.Unit, x, z, y numeric.Fixed, tick uint32)
 	// hand order. The dispatcher skips a carrier whose queue head is a hand
 	// order, so an unflagged leg that can never complete parks that hull for
 	// good; flagged, the head stays replaceable and the next pass may re-plan.
+	// The leg is the only order the hull holds while the route drives it. Two
+	// reasons, and both are the movement layer's own semantics reused rather
+	// than re-implemented here: a ground mover only certifies a goal it cannot
+	// reach -- and then finishes the order at the nearest cell it can stand --
+	// when the move record is the whole of the queue's primary segment
+	// [orders.plainTerminalGroundMove], so a leg queued behind anything else can
+	// never be closed and the carrier waits on it for the rest of the battle;
+	// and a second copy of the same walk on the queue is what cancelled the path
+	// request the first copy owned. Hand orders are untouched: only leading auto
+	// records are dropped, and a hand order at the head still wins, which is the
+	// "any hand order takes the hull off the route" rule.
+	q.DropLeadingAutoOps()
 	q.Push(id, orders.Node{Owner: u.Handle, GoalX: x, GoalY: y, GoalZ: z, CreationTick: tick, Flags: orders.FlagAutoOp | orders.FlagRouteDriven})
 	if s.routeLeg == nil {
 		s.routeLeg = make(map[pool.Handle]routeLeg, 8)

@@ -613,6 +613,76 @@ func (s *System) ExplainUnloadSite(w *units.World, cargoHandle pool.Handle, drop
 	return err
 }
 
+// ValidateRouteDropSite is the route's own site test, and it is deliberately
+// not the same question as ValidateUnloadSite.
+//
+// A route lays its cargo down itself [TryUnloadLoose]: there is no arm swing to
+// wait for and no script to ask, so the only things that can go wrong are the
+// two TryUnloadLoose checks -- off the plot, and into another unit's cells. The
+// full placement rule set was written for a builder choosing ground, where
+// slope and waterline decide whether a structure can stand; applied to a box
+// drawn on a beach it refused cells a hull was entitled to use, and because the
+// refusal is per footprint, it hit the biggest piece hardest. That is the whole
+// of "a hull that carries a commander never moves again": the drop box had no
+// site for the commander's footprint, the hold never opened, and the carrier
+// stood at the drop with a load it could not put down while the same hull with
+// a hold of small pieces was fine.
+//
+// So the aggregates that only a builder cares about are skipped here and the
+// occupancy answer is kept, which is exactly what the release applies plus one
+// check the release does not need (a route has to pick a free cell; a player
+// clicking a spot picks it by hand).
+func (s *System) ValidateRouteDropSite(w *units.World, cargoHandle pool.Handle, dropX, dropZ numeric.Fixed, terrain *world.Terrain) error {
+	if s == nil || w == nil || cargoHandle == 0 {
+		return errUnloadSiteUnavailable
+	}
+	cargo := w.Unit(cargoHandle)
+	if cargo == nil || cargo.Def == nil {
+		return errUnloadSiteUnavailable
+	}
+	if terrain == nil {
+		terrain = s.Terrain
+	}
+	if terrain == nil {
+		return errUnloadSiteUnavailable
+	}
+	fx, fz := s.unloadFootprint(cargoHandle, cargo)
+	extent, err := world.NewFootprintExtent(fx, fz)
+	if err != nil {
+		return err
+	}
+	cellX, cellZ := world.PlacementAnchor(dropX, dropZ, fx, fz)
+	rect, err := world.NewFootprintRect(world.NewFootprintAnchor(cellX, cellZ), extent)
+	if err != nil {
+		return err
+	}
+	prof := s.ProfileFor(cargoHandle)
+	domain := content.MobilityGround
+	if cargo.Def.CanFly {
+		domain = content.MobilityAircraft
+	}
+	_, err = terrain.CheckPlacement(world.PlacementQuery{
+		Rect: rect,
+		Rules: world.PlacementRules{
+			Domain:          domain,
+			Waterline:       cargo.Def.Waterline,
+			MaxSlope:        int32(prof.MaxSlope),
+			MaxWaterSlope:   int32(prof.MaxWaterSlope),
+			MaxWaterDepth:   prof.MaxWaterDepth,
+			MinWaterDepth:   prof.MinWaterDepth,
+			Terrain:         true,
+			ProfileResolved: true,
+		},
+		// The piece is still aboard, so its own slot in the occupancy plane
+		// sits exactly where it is about to be set down [ExplainUnloadSite].
+		Self: uint16(cargoHandle),
+		// Slope and waterline are the builder's question, not the release's.
+		SkipTerrainAggregates: true,
+		Mobile:                true,
+	})
+	return err
+}
+
 // errUnloadSiteUnavailable is the refusal a caller gets when the question
 // itself cannot be asked: no movement system, no world, no cargo.
 var errUnloadSiteUnavailable = errors.New("unload site: question cannot be asked")

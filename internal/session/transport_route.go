@@ -10,7 +10,9 @@ package session
 import (
 	"github.com/nanolathe-gg/nanolathe/internal/frame"
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
+	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
+	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
 // TransportRoutes is the authoritative route table, for publication, the save
@@ -36,6 +38,12 @@ func (s *Session) stepTransportRoutes(tick uint32) {
 	}
 	s.pruneRouteMembers()
 	s.pruneRouteClaims()
+	// A hand order takes its hull off the route, and this scan runs over every
+	// member of every route rather than over the dispatch rotation: the rotation
+	// answers one member per tick and stops at the first that took a job, so a
+	// carrier parked in a load wait could keep its turn away from the scan
+	// indefinitely -- which is exactly the hull the player could not order away.
+	s.routeReleaseHandOrders(tick)
 	for i := 0; i < s.routes.Len(); i++ {
 		s.dispatchRoute(s.routes.RouteAt(i), tick)
 	}
@@ -57,6 +65,185 @@ func (s *Session) pruneRouteMembers() {
 		}
 		return u.AllocationSerial == m.AllocSeq
 	})
+}
+
+// routeJoinKey names one hull's membership of one route. A hull can leave a
+// route and join another, and the same handle can come back to a route later, so
+// the join tick is kept per pair rather than per unit.
+type routeJoinKey struct {
+	handle pool.Handle
+	route  uint32
+}
+
+// routeJoinOf returns the tick this hull joined this route, recording the first
+// time it is seen. Joining is the player handing the hull to the route: whatever
+// orders were already on its queue -- the move that walked it to the meeting
+// point, a guard it was standing on -- are the player's past, not an order
+// against the route, and they are taken over rather than read as "the player
+// ordered it away". Left in place they also sit at the head of the queue and the
+// route's own leg queues behind them, which is a hull that never works.
+func (s *Session) routeJoinOf(r *orders.TransportRoute, m orders.RouteMember, tick uint32) uint32 {
+	if s == nil || r == nil {
+		return 0
+	}
+	key := routeJoinKey{handle: m.Handle, route: r.ID}
+	if joined, ok := s.routeJoined[key]; ok {
+		return joined
+	}
+	if s.routeJoined == nil {
+		s.routeJoined = make(map[routeJoinKey]uint32, 8)
+	}
+	s.routeJoined[key] = tick
+	s.routeTakeOver(m.Handle)
+	return tick
+}
+
+// routeTakeOver clears what the hull was doing when it joined. Only the primary
+// segment is touched, and only through the two operations the player's own Stop
+// uses: the purge retail runs on a replacing order, and the leading-auto drop.
+// A route that starts by queueing behind an old move never starts at all.
+func (s *Session) routeTakeOver(handle pool.Handle) {
+	if s == nil || s.Units == nil {
+		return
+	}
+	u := s.Units.Unit(handle)
+	if u == nil || u.Dying {
+		return
+	}
+	q := orders.QueueForUnit(u)
+	if q == nil {
+		return
+	}
+	q.PurgeUnprotected()
+	q.DropLeadingAutoOps()
+}
+
+// routeHandOrderOn reports whether the hull is carrying a hand order issued
+// after it joined the route. The join tick is what separates "the player wants a
+// say in this hull" from "this hull was walking somewhere when the route took
+// it": only a record created after joining is a hand order against the route. A
+// record with no creation tick is read as a hand order -- every queue in this
+// build stamps one, so a zero means a record built by hand and not by the pump.
+func (s *Session) routeHandOrderOn(u *units.Unit, joined uint32) bool {
+	q := orders.QueueForUnit(u)
+	if q == nil || q.LenPrimary() == 0 {
+		return false
+	}
+	n := q.Head()
+	if n == nil {
+		return false
+	}
+	if n.Flags&(orders.FlagAutoOp|orders.FlagRouteDriven) != 0 {
+		return false
+	}
+	if n.CreationTick == 0 {
+		return true
+	}
+	return n.CreationTick > joined
+}
+
+// routeReleaseHandOrders takes every hull carrying a hand order of its own off
+// its route, before the dispatch pass looks at the routes at all.
+func (s *Session) routeReleaseHandOrders(tick uint32) {
+	if s == nil || s.Units == nil {
+		return
+	}
+	// Fast leg only. On the retail leg the dispatcher puts `Ground_Pickup` and
+	// `Ground_Unload` on the carrier's queue as ordinary records, so every
+	// carrier would read as hand-ordered and be dropped from its route the tick
+	// it was given work.
+	if !s.transportLegFast() {
+		return
+	}
+	s.routes.Each(func(r *orders.TransportRoute) bool {
+		var handed []orders.RouteMember
+		for _, m := range r.Members {
+			u := s.Units.Unit(m.Handle)
+			if u == nil || u.Dying || u.Owner != r.Owner || u.AllocationSerial != m.AllocSeq {
+				continue
+			}
+			// First sight of a member is its join: the queue is taken over and
+			// nothing is read as an order against the route on that tick.
+			joined := s.routeJoinOf(r, m, tick)
+			if s.routeHandOrderOn(u, joined) {
+				handed = append(handed, m)
+			}
+		}
+		for _, m := range handed {
+			s.routeLeaveMember(r, m)
+		}
+		return true
+	})
+}
+
+// routeLeaveMember takes a hull off a route, with everything the route was
+// keeping on its behalf. Nothing inside the route ever does this: a stall, a
+// full hold, an unreachable mark, a script that will not lift -- none of them
+// drop a member. The one hand that removes a hull is the player's: any hand
+// order of its own takes it out of the route and hands it back, which is what
+// "I gave it an order and it kept shuttling" has to mean.
+func (s *Session) routeLeaveMember(r *orders.TransportRoute, m orders.RouteMember) {
+	if s == nil || r == nil {
+		return
+	}
+	if !s.routes.Unassign(r.ID, m.Handle, m.AllocSeq) {
+		return
+	}
+	s.routeForgetCarrier(r, m)
+}
+
+// routeForgetCarrier wipes every book the route keeps for one hull and takes the
+// route's own legs off its queue. The wipe runs both when a hull leaves by hand
+// and when its route is deleted.
+//
+// The queue half is what makes a hand order work at all. A leg the route issued
+// is an auto record, and an auto record that can never be satisfied -- a keel
+// sent to a mark on dry land, a hull whose berth moved under it -- re-arms
+// itself for ever and stays at the head of the queue. Every later order, the
+// player's included, queues behind it and never runs: "I deleted the route and
+// the ship still will not move". Dropping the leading auto records puts the
+// hull back under the player's hand on the same tick.
+func (s *Session) routeForgetCarrier(r *orders.TransportRoute, m orders.RouteMember) {
+	if s == nil {
+		return
+	}
+	if r != nil {
+		delete(s.routeJoined, routeJoinKey{handle: m.Handle, route: r.ID})
+	}
+	s.routeClearMemberBerths(m)
+	delete(s.routeLeg, m.Handle)
+	delete(s.routeStall, m.Handle)
+	delete(s.routePickWait, m.Handle)
+	delete(s.routeDropWait, m.Handle)
+	delete(s.routeHoldAt, m.Handle)
+	delete(s.routeAirRun, m.Handle)
+	delete(s.routeChase, m.Handle)
+	delete(s.routeDropped, m.Handle)
+	delete(s.routeAirStops, m.Handle)
+	delete(s.routeHoldFull, m.Handle)
+	delete(s.routeDropBlocked, m.Handle)
+	s.routeRefuseClear(m.Handle)
+	if s.Units != nil {
+		if u := s.Units.Unit(m.Handle); u != nil {
+			if q := orders.QueueForUnit(u); q != nil {
+				q.DropLeadingAutoOps()
+			}
+		}
+	}
+}
+
+// routeReleaseRoute hands every member back before the route is removed from the
+// table. Deleting a route is the player saying "stop", and it has to stop the
+// hulls as well: a deleted route that leaves its legs on the hulls leaves a
+// carrier that cannot be ordered anywhere.
+func (s *Session) routeReleaseRoute(r *orders.TransportRoute) {
+	if s == nil || r == nil {
+		return
+	}
+	members := append([]orders.RouteMember(nil), r.Members...)
+	for _, m := range members {
+		s.routeForgetCarrier(r, m)
+	}
 }
 
 // sameRouteBoxes finds the issuing seat's route that already covers exactly
@@ -144,6 +331,9 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
 			return
 		}
+		if r := s.routes.Route(c.Route); r != nil {
+			s.routeReleaseRoute(r)
+		}
 		s.routeClearRouteBerths(c.Route)
 		s.routes.Remove(c.Route)
 	case TransportRouteMove:
@@ -163,16 +353,34 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 			return
 		}
 		u := s.Units.Unit(c.Member.Handle)
-		if u == nil || u.Dying || u.Owner != issuer || u.AllocationSerial != c.Member.AllocSeq {
+		if u == nil || u.Dying || u.Owner != issuer {
 			return
 		}
+		// The handle is the identity the player pointed at and the body is the
+		// authority on its own serial. A client whose view of a hull is one
+		// assignment old -- the hull was recycled, or it left the route by hand
+		// and the client kept the serial it was shown -- sent a serial this side
+		// no longer holds, and the assignment was dropped without a word: the
+		// hull could never be put back on a route it had just left. Take the
+		// hull at its current serial instead.
+		// A carrier has to have somewhere on this route to walk. Every lamp of
+		// the boxes is asked, once, here: a route whose lamps all sit on ground
+		// this carrier cannot stand on has no berth for it, and a carrier that
+		// joins one is handed a leg it can never close and waits on it for the
+		// rest of the battle. Refusing the join is the honest answer -- the
+		// player sees it did not go on, instead of watching it stall.
+		if !s.routeCarrierFitsRoute(r, u) {
+			return
+		}
+		member := c.Member
+		member.AllocSeq = u.AllocationSerial
 		// A route carries a roster, not one hull. The table owns the membership
 		// rules -- a hull already on these boxes is a no-op, one working another
 		// route moves here because the newer order is the player's intent, and a
 		// full list refuses [orders.RouteTable.Assign] -- so refusing every
 		// assignment to a staffed route left the roster stuck at whoever drew
 		// the boxes and made RouteMembersMax unreachable.
-		_ = s.routes.Assign(c.Route, c.Member)
+		_ = s.routes.Assign(c.Route, member)
 	case TransportRouteUnassign:
 		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
 			return
@@ -180,6 +388,21 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		if s.routes.Unassign(c.Route, c.Member.Handle, c.Member.AllocSeq) {
 			// The hull that left holds no lamp any more; its mates keep theirs.
 			s.routeClearMemberBerths(c.Member)
+			break
+		}
+		// Same stale-serial case as the assignment above, and here it is what
+		// kept a hull on a route the player had already taken it off: the entry
+		// stayed on the roster and every later order worked it again.
+		if r := s.routes.Route(c.Route); r != nil {
+			for _, m := range r.Members {
+				if m.Handle != c.Member.Handle {
+					continue
+				}
+				if s.routes.Unassign(c.Route, m.Handle, m.AllocSeq) {
+					s.routeClearMemberBerths(m)
+				}
+				break
+			}
 		}
 	}
 }

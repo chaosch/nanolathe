@@ -67,9 +67,22 @@ func (s *Session) dispatchRoute(r *orders.TransportRoute, tick uint32) {
 		}
 		q := orders.QueueForUnit(u)
 		// A carrier standing on a guard or standby node is idle for this purpose:
-		// the job's own push drops the leading auto order, which is exactly what a
-		// hand-issued order does. Real work is never interrupted.
-		if q == nil || (q.LenPrimary() != 0 && !q.HeadIsAuto()) {
+		// those records carry the auto flag, so the job's own push replaces them
+		// exactly the way it replaces any other auto record. Real work -- and any
+		// hand order at all, move, attack, patrol or guard -- is never
+		// interrupted: the hull leaves the route instead, with its berth, its
+		// lamp and every book the route kept for it handed back. A carrier that
+		// the player ordered away and that then resumed shuttling is the bug this
+		// fixes; a carrier is never removed by the route itself -- not for a
+		// stall, not for a full hold, not for a mark it cannot reach.
+		if q == nil {
+			continue
+		}
+		// Joining is the player handing the hull over: its queue is taken over
+		// once, and only an order issued afterwards counts against the route.
+		joined := s.routeJoinOf(r, m, tick)
+		if s.routeHandOrderOn(u, joined) {
+			s.routeLeaveMember(r, m)
 			continue
 		}
 		// A move the mover already refused is not a move in progress: drop the
@@ -121,6 +134,12 @@ func (s *Session) routeHasCargoWaiting(r *orders.TransportRoute) bool {
 		if found || c == nil || c.Dying || c.Owner != r.Owner || c.Attachment.Carrier != 0 {
 			return
 		}
+		// A piece nobody may lift is not "cargo waiting": counting one kept a
+		// hull at the lamp for the rest of the battle, waiting for a piece that
+		// would never be taken.
+		if c.Def != nil && c.Def.CantBeTransported {
+			return
+		}
 		if r.Load.Contains(c.X, c.Z) {
 			found = true
 		}
@@ -160,7 +179,7 @@ func (s *Session) routePickupJob(u *units.Unit, r *orders.TransportRoute, tick u
 	if id == 0 {
 		return false
 	}
-	candidate := s.routeNextLoad(r, u)
+	candidate := s.routeNextLoad(r, u, false)
 	if candidate == nil {
 		return false
 	}
@@ -303,20 +322,44 @@ func routeIsCargoHere(r *orders.TransportRoute, x, z numeric.Fixed) bool {
 // order so two runs of the same world pick the same unit. Distance is compared
 // in world units squared; ties keep the earlier slot, which is the pool's own
 // ascending order and the same tie-break every other settlement walk uses.
-func (s *Session) routeNextLoad(r *orders.TransportRoute, carrier *units.Unit) *units.Unit {
+func (s *Session) routeNextLoad(r *orders.TransportRoute, carrier *units.Unit, deck bool) *units.Unit {
 	// Own lane first: a group of three hulls on one pair of boxes runs three
 	// lines, and a hull that reached across a neighbouring lane would cut the
 	// line of the hull working there. The whole box is the fallback, so a lane
 	// with nothing left in it does not stall the route.
-	if got := s.routeLoadScan(r, carrier, true); got != nil {
+	if got := s.routeLoadScan(r, carrier, true, deck); got != nil {
 		return got
 	}
-	return s.routeLoadScan(r, carrier, false)
+	return s.routeLoadScan(r, carrier, false, deck)
+}
+
+// routeDeckFull is reject 3 of the nine [movement.CanTransport] as the fast leg
+// applies it: the carried count against the deck the definition declares.
+//
+// It is applied here and not inside orders.TransportCandidateFits because the
+// two legs answer to different masters. On the retail leg the deck is the
+// carrier script's and the script counts for itself -- a stock CORTSHIP
+// declares five and links seven or eight -- so a count test there would cut a
+// script short. On the fast leg the engine links the pieces itself, so nothing
+// else can stop it: a Mayhem CORTSHIP with no count in its script filled
+// thirty-five cormist and never left the lamp.
+func routeDeckFull(carrier *units.Unit) bool {
+	if carrier == nil || carrier.Def == nil {
+		return false
+	}
+	deck := int(carrier.Def.TransportCapacity)
+	return deck > 0 && len(carrier.Attachment.Cargo) >= deck
 }
 
 // routeLoadScan is one pass of the load search. With lane set, only pieces in
 // the hull's own strip of the box are candidates.
-func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, lane bool) *units.Unit {
+func (s *Session) routeLoadScan(r *orders.TransportRoute, carrier *units.Unit, lane, deck bool) *units.Unit {
+	// A full deck has no candidates at all, and saying so here is what lets the
+	// loader stop and leave on the same tick instead of working the box one
+	// refusal at a time.
+	if deck && routeDeckFull(carrier) {
+		return nil
+	}
 	var best *units.Unit
 	var bestDist int64
 	bestCrowded := true
@@ -476,6 +519,61 @@ func (s *Session) releaseRouteCargo(h pool.Handle) {
 	delete(s.routeCargo, h)
 }
 
+// routeRefuseKey is one carrier and one piece: a script that would not lift a
+// piece says nothing about the next hull in the box.
+type routeRefuseKey struct {
+	carrier pool.Handle
+	cargo   pool.Handle
+}
+
+// routeRefuse notes that this carrier may stop asking for this piece.
+func (s *Session) routeRefuse(carrier, cargo pool.Handle, tick uint32) {
+	if carrier == 0 || cargo == 0 {
+		return
+	}
+	if s.routeRefused == nil {
+		s.routeRefused = make(map[routeRefuseKey]uint32, 8)
+	}
+	s.routeRefused[routeRefuseKey{carrier: carrier, cargo: cargo}] = tick
+}
+
+// routeRefusedBy reports whether this carrier already found out that this piece
+// is not for it.
+func (s *Session) routeRefusedBy(carrier, cargo pool.Handle) bool {
+	if len(s.routeRefused) == 0 {
+		return false
+	}
+	_, ok := s.routeRefused[routeRefuseKey{carrier: carrier, cargo: cargo}]
+	return ok
+}
+
+// routeHoldFullMark records that this carrier has nothing left to take.
+func (s *Session) routeHoldFullMark(h pool.Handle) {
+	if s.routeHoldFull == nil {
+		s.routeHoldFull = make(map[pool.Handle]bool, 4)
+	}
+	s.routeHoldFull[h] = true
+}
+
+// routeHoldFullBy reports whether this carrier is done loading on this visit.
+func (s *Session) routeHoldFullBy(h pool.Handle) bool {
+	return s.routeHoldFull[h]
+}
+
+// routeRefuseClear drops every refusal this carrier holds. Called where the hull
+// leaves the load side with freight aboard: the next visit starts from nothing,
+// and a script that was full may have room by then.
+func (s *Session) routeRefuseClear(carrier pool.Handle) {
+	if len(s.routeRefused) == 0 {
+		return
+	}
+	for k := range s.routeRefused {
+		if k.carrier == carrier {
+			delete(s.routeRefused, k)
+		}
+	}
+}
+
 // pruneRouteClaims drops every claim whose unit can no longer be picked up: it
 // is gone, it is dying, it is attached to a carrier, or the route that claimed
 // it no longer exists. The pass walks the claim map, which is bounded by the
@@ -506,10 +604,20 @@ func (s *Session) pruneRouteClaims() {
 // when it fires, which is what keeps the box honest when the world moved while
 // the hull was crossing.
 func (s *Session) routeUnloadSite(u *units.Unit, r *orders.TransportRoute) (numeric.Fixed, numeric.Fixed, bool) {
-	if s.Movement == nil || s.Units == nil || len(u.Attachment.Cargo) == 0 {
+	if s == nil || u == nil || len(u.Attachment.Cargo) == 0 {
 		return 0, 0, false
 	}
-	cargo := u.Attachment.Cargo[0]
+	return s.routeUnloadSiteFor(u, r, u.Attachment.Cargo[0])
+}
+
+// routeUnloadSiteFor asks the same question of one named piece. The box is
+// searched for that piece's own footprint: a yard full of three-cell cargo has
+// no cell left for a four-cell one, and asking for the head of the list only
+// meant a hold queued behind it could not be set down either.
+func (s *Session) routeUnloadSiteFor(u *units.Unit, r *orders.TransportRoute, cargo pool.Handle) (numeric.Fixed, numeric.Fixed, bool) {
+	if s.Movement == nil || s.Units == nil || cargo == 0 {
+		return 0, 0, false
+	}
 	// The box first, filled from its middle outwards: a box scanned row by row
 	// puts every piece on the same edge and the drop lands as a line instead of
 	// a cluster. Cells are ranked by distance from the centre and the first legal
@@ -572,7 +680,10 @@ func (s *Session) routeUnloadSite(u *units.Unit, r *orders.TransportRoute) (nume
 func (s *Session) routeSiteOK(cargo pool.Handle, x, z numeric.Fixed) bool {
 	s.scriptMovMu.Lock()
 	defer s.scriptMovMu.Unlock()
-	return s.Movement.ValidateUnloadSite(s.Units, cargo, x, z, s.World)
+	// The route's own answer, not the builder's: a route lays the piece down
+	// itself, so its site is judged by what the release applies and by nothing
+	// else [movement.ValidateRouteDropSite].
+	return s.Movement.ValidateRouteDropSite(s.Units, cargo, x, z, s.World) == nil
 }
 
 // routeDropOwnsCargo reports whether the piece stands inside the drop box of a

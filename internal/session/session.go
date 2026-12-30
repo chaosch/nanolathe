@@ -256,6 +256,41 @@ type Session struct {
 	// map is small (one entry per working carrier) and rebuilt from the world on
 	// load.
 	routeHoldAt map[pool.Handle]uint32
+	// routeWalkOnly is the diagnosis leg: a route strips its carriers down to
+	// walking between their two lamps and nothing else, no lift, no set down. It
+	// answers one question -- does the hill move at all -- with the loading
+	// state machine out of the picture. Off unless asked for on the command line
+	// [NANOLATHE_ROUTE_WALK_ONLY].
+	routeWalkOnly bool
+	// routeWalkSide remembers which end of a walk-only route a hull is heading
+	// for: false is the load box, true is the drop box. Flipped when a leg
+	// cannot be issued any more, which on this mode is the same as arriving.
+	routeWalkSide map[pool.Handle]bool
+	// routeHoldFull marks a carrier that has nothing left to take on this visit:
+	// its script refused a lift, or the engine would not link one more piece. A
+	// full hold leaves at once instead of working through the box one refusal at
+	// a time -- which is what "the ship is full and it still will not go" was:
+	// every refusal only retired that one piece, so a box with a dozen pieces in
+	// it held the hull at the lamp for a dozen rounds. Cleared when the hull
+	// leaves the load side.
+	routeHoldFull map[pool.Handle]bool
+	// routeJoined is the tick each hull joined each route, recorded the first
+	// time the pass sees the membership. It separates a hand order issued after
+	// the player handed the hull to the route from whatever the hull was already
+	// doing when it joined: without it, the move that walked a hull to the
+	// meeting point counted as "the player ordered it away" and the whole roster
+	// left the route on the first tick. Runtime state, rebuilt on load -- a hull
+	// read back from a save joins then, and its old records are taken over.
+	routeJoined map[routeJoinKey]uint32
+	// routeRefused is a lift a carrier asked its script for and the script would
+	// not take: the hold is full, or the piece is not freight this script lifts.
+	// A full hull used to keep asking -- one ask and one acknowledgement per
+	// tick -- and kept waving the same pieces at a mark nothing would lift them
+	// from, so the box grew a crowd that walked in and stood there for the rest
+	// of the battle. The pair is skipped by the load scan and by the gather and
+	// is cleared when the carrier goes to its drop: an empty hull asks again.
+	// Simulation state, rebuilt from the world on load.
+	routeRefused map[routeRefuseKey]uint32
 	// routeBerths is where each carrier of a route stands, fixed when the route
 	// is drawn and when a hull joins it: the berth is a property of the route,
 	// not something searched for again every tick. Searching on the fly let the
@@ -288,6 +323,11 @@ type Session struct {
 	// the approach. Presentation-free runtime state, rebuilt from the world, and
 	// cleared wherever the marks are cleared [routeClearRouteBerths].
 	routeStands map[routeBerthKey][2]numeric.Fixed
+	// routeRefusedPoint is the mark each refusal was answered for, one entry per
+	// carrier and end. The refusal is held against that point, not against the
+	// carrier: a carrier whose box was redrawn, or which left the route and came
+	// back, is given its lamps again and may walk to them.
+	routeRefusedPoint map[routeBerthKey][2]numeric.Fixed
 	// routeLeg is the point each carrier was last sent to, the tick that order
 	// went out, and where the carrier stood when it did. A walk in progress is
 	// one order: the mover takes the leg into itself and drops the queue record,
@@ -310,6 +350,28 @@ type Session struct {
 	// The queue then keeps a move the player sees re-issued while the carrier
 	// stands still, so the route measures the ground itself. Runtime only.
 	routeStall map[pool.Handle]routeStallMark
+	// routeStallBreaks counts, per carrier and end, how many times the stall
+	// watch has already pulled that carrier's leg and asked for it again. The
+	// watch used to pull the leg -- dropping the mover's record and the leg's
+	// own attempt count with it -- every window it saw the hull standing still,
+	// so a carrier that could not make its last cell was given a fresh order,
+	// and a fresh acknowledgement, once a second for the rest of the battle and
+	// never moved: the order was pulled again before the mover could take a step
+	// on it. One pull is a re-plan; the second answer is the owner's -- a mark
+	// the hull will not stand on, on a hull that has stopped, is arrived
+	// [routeArrivedOrRefused], and the route works the box from there instead of
+	// talking to a hull that is not listening. Runtime only, cleared wherever
+	// the marks are cleared.
+	routeStallBreaks map[routeBerthKey]uint32
+	// routeDropBlocked is, per carrier, the pieces its own drop box would not
+	// take: the handles it has already been refused for, and the tick the
+	// refusal expires. A hold that carries one such piece -- a commander is the
+	// one players notice, but any piece whose footprint the yard cannot fit does
+	// it -- used to stop the whole hold: the yard test was asked of the head of
+	// the cargo list only, so one piece with no cell meant none of the others
+	// were set down either, and the hull stood at the box for the rest of the
+	// battle. Runtime only, rebuilt on load.
+	routeDropBlocked map[pool.Handle]routeDropBlock
 	// routePickWait is the script hand-off a carrier has in flight: the piece
 	// its own pickup callback was asked to attach, and the retry bookkeeping
 	// that bounds the wait. The engine keeps no capacity of its own on this

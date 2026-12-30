@@ -156,6 +156,7 @@ func TestDispatchCarrierWithCargoKeepsLoading(t *testing.T) {
 		t.Fatalf("carrying carrier job = %d, want Ground_Pickup", got)
 	}
 }
+
 // The two legs differ in cadence, not in the queue they leave behind: the
 // retail leg asks the script for one pick-up record and lets the arm swing do
 // the rest, while the fast leg links the pieces itself and queues nothing.

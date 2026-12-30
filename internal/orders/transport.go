@@ -443,8 +443,7 @@ func TransportCandidateFits(w *units.World, carrier, candidate *units.Unit) bool
 	// (transportsize 8) passes reject 5 and must still never leave the ground.
 	if candidate.Def.CantBeTransported {
 		return false
-	}
-	// No capacity test. A piece rides a ground carrier only after the carrier's
+	} // A piece rides a ground carrier only after the carrier's
 	// SCRIPT attaches it through the COB transport opcode, whose shared commit
 	// tests liveness and ownership but never a count or a size [04 R-COB-03 §5],
 	// and `Ground_Pickup` performs no capacity test of its own [04 R-AIR-01 §9].

@@ -78,10 +78,21 @@ func (s *System) CanTransport(carrierHandle, candidateHandle pool.Handle, w *uni
 	// ARMTSHIP authors 20 and carries seven, because the deck layout is the
 	// script's, not a number in the FBI.
 	//
-	// So no capacity test stands here. The two paths that cannot reach a
-	// script keep their own gate: the air executor's empty-hold rule is in
-	// TransportCandidateFits and the route dispatcher, and `transportmaxunits`
-	// has no retail parser read at all [fbi.md].
+	// So no capacity test stood here, and the deck was left entirely to the
+	// script. Mayhem showed where that ends: its CORTSHIP links cormist and
+	// nothing in that script counts them, so a hull took thirty-five and was
+	// still asking for more -- it never filled, so it never left the load lamp.
+	// The gate is restored as this build's own, and it is data-driven: it bites
+	// only on a carrier that declares a count. A definition that authors no
+	// `transportcapacity` keeps the old rule exactly, so the carriers whose
+	// scripts do their own bookkeeping are unchanged.
+	if deck := int(carrier.Def.TransportCapacity); deck > 0 && len(carrier.Attachment.Cargo) >= deck {
+		return AdmissionResult{Allowed: false, Reason: "transportcapacity"}
+	}
+	// The two paths that cannot reach a script keep their own gate: the air
+	// executor's empty-hold rule is in TransportCandidateFits and the route
+	// dispatcher, and `transportmaxunits` has no retail parser read at all
+	// [fbi.md].
 	// 4) candidate has no mover [04 §10.2][04 R-AIR-01 §12]. The executable
 	// tests the candidate's mover reference itself, and does so BEFORE the size
 	// compare, so a moverless candidate is refused as such rather than as too

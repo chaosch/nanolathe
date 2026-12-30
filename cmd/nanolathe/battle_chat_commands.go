@@ -352,6 +352,22 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 				}
 			}
 		}
+	case "walk":
+		// The diagnosis leg: routes carry their hulls between the two lamps and
+		// lift nothing. It reaches the sim on purpose -- this is the one command
+		// that changes what a route does -- so the answer has to come back from
+		// the session, and a carrier that will not travel with the lifting ends
+		// out of the way has a leg or a path problem, not a loading one.
+		if b.sess != nil {
+			on := b.sess.SetRouteWalkOnly(!b.sess.RouteWalkOnly())
+			text := i18n.T("Transport walk-only off")
+			if on {
+				text = i18n.T("Transport walk-only on")
+			}
+			if ring := b.messageRing(); ring != nil {
+				ring.PostSilent(text, 0, b.currentTick())
+			}
+		}
 	case "lru":
 		// The numbered sheet's lanes are a local look at the sheet, not a
 		// command to the sim: nothing here reaches the session.
