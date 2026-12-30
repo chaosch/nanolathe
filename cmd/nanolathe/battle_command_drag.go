@@ -85,7 +85,7 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 	// placement on the plain click path.
 	if !cl.Enhanced() {
 		switch state.Latch {
-		case input.LatchRepair, input.LatchReclaim, input.LatchMove, input.LatchPickup, input.LatchUnload:
+		case input.LatchRepair, input.LatchReclaim, input.LatchMove, input.LatchAttack, input.LatchPickup, input.LatchUnload:
 		default:
 			return false
 		}
@@ -114,7 +114,11 @@ func (b *battleSession) beginCommandDrag(cl *client.Client, mouse input.MouseSta
 		if !b.battleState().PlacementArmed() || b.hostPreferences().BuildDrag == 0 {
 			return false
 		}
-	case input.LatchRepair, input.LatchReclaim, input.LatchMove:
+	case input.LatchRepair, input.LatchReclaim, input.LatchMove, input.LatchAttack:
+		// Armed attack draws the same freehand line the move command draws. The
+		// line is a march the group closes onto while it walks, so its points are
+		// destinations and never attack targets: a move leaves the weapon slots
+		// autonomous and the fire-at-will scan keeps shooting on the way.
 	case input.LatchPickup, input.LatchUnload:
 		// The two-box gesture is the only shape drawn without a target: the
 		// press opens the capture and the release records the box.
@@ -511,7 +515,7 @@ func (b *battleSession) updateCommandDrag(cl *client.Client, mx, my int32, modif
 		}
 		return
 	}
-	if d.latch == input.LatchMove || d.latch == input.LatchNormal {
+	if d.latch == input.LatchMove || d.latch == input.LatchNormal || d.latch == input.LatchAttack {
 		if d.path[len(d.path)-1] != p {
 			if len(d.path) < commandDragPathLimit {
 				d.path = append(d.path, p)
