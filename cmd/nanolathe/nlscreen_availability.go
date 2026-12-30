@@ -61,11 +61,12 @@ func (s *nlScreen) partUnavailable(c nlCard, p nlPart) string {
 	d := &s.draft
 	switch p.key {
 	case "transportfast":
-		// The fast leg is the route layer's own handling: without routes there
-		// is no loop to lift or set down, so the choice keeps its value and
-		// waits, greyed, for the parent switch.
-		if d.transport.NoRoutes {
-			return "Enable Transport routes first."
+		// A route is worked by the fast leg and nothing else, so while the
+		// routes are on the leg is not the player's to pick: the switch reads
+		// Fast and stays greyed, and the stored choice waits under the routes
+		// for the day they are switched off.
+		if !d.transport.NoRoutes {
+			return "Transport routes use the fast leg."
 		}
 	case "groundLightStrength":
 		if d.pres.GroundLight == 0 {

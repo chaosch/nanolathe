@@ -61,6 +61,32 @@ func frameLampRing(box orders.RouteRect) []frameLamp {
 	return out
 }
 
+// cornerSibling is the other edge a corner lamp stands on. A lamp at the end of
+// its side's run stands on the corner the next edge starts from, and the ring
+// hands that corner to whichever edge walked it first [frameLampRing], so the
+// label the lamp carries says nothing about which two edges it is really on.
+func cornerSibling(box orders.RouteRect, l frameLamp) (int, bool) {
+	const tol = numeric.Fixed(1 << 19) // half a cell
+	inset := numeric.Fixed(routeLampInset << 16)
+	switch l.side & 3 {
+	case routeSideXMax, routeSideXMin:
+		if l.z <= box.Z+inset+tol {
+			return routeSideZMin, true
+		}
+		if l.z >= box.Z+box.H-inset-tol {
+			return routeSideZMax, true
+		}
+	case routeSideZMin, routeSideZMax:
+		if l.x <= box.X+inset+tol {
+			return routeSideXMin, true
+		}
+		if l.x >= box.X+box.W-inset-tol {
+			return routeSideXMax, true
+		}
+	}
+	return 0, false
+}
+
 // FrameLamps is the lamps of one box in ring order, walked clockwise from the
 // top-left corner: the box's own lamp run, the same lamps the plate paints, so
 // a lamp the sheet names and a lamp on screen are one point.
@@ -221,29 +247,35 @@ func numberedLanes(load, drop orders.RouteRect, rank func(orders.RouteRect, int)
 		return (int64(l.x)-cx)*ax + (int64(l.z)-cz)*az
 	}
 	byRow := func(ring []frameLamp, box orders.RouteRect) [3][]frameLamp {
-		// The ring hands every corner lamp to the edge that walked it first, and
-		// that is the top edge for both top corners and the bottom edge for both
-		// bottom ones [frameLampRing]. A corner is on two edges at once, and on a
-		// box whose wet edge is a long side the top-right corner is a lamp of the
-		// water edge in everything but its label -- read by that label, the two
-		// front lamps of the wet edge are lost to the back row and the row is cut
-		// front to back, which is the crossing the owner named. A corner lamp
-		// therefore takes the nearer of the two edges it stands on: the row a lamp
-		// goes in is the row of the edge it is closest to being on, and the wet
-		// side wins at a corner by being the one that faces water.
-		// The row of a lamp is a property of that lamp and the ground under it,
-		// not of the edge label it carries: the ring hands a corner to whichever
-		// edge walked it first [frameLampRing], and nothing in the shape of a box
-		// promises which edge that is. A living route ranks each lamp by how far
-		// water is from the lamp itself [routeLampRankAt]; a sheet built from two
-		// rectangles with no terrain in hand has no water to read and puts every
-		// lamp in the back row, which is the plain mirror it has always drawn.
+		// The row belongs to the edge, not to the lamp. Every lamp of one side
+		// stands on the same coast, so the side decides where its whole run
+		// goes: read lamp by lamp, the two corner lamps of a wet long side are a
+		// couple of cells further off the water than the lamp between them and
+		// fell into the middle row while that one stayed in front. One edge was
+		// then split across two rows, the two boxes of a symmetric crossing came
+		// out with different front runs -- three lamps on one, one on the other
+		// -- and the sampled pairing sent all three lanes of the row at that one
+		// lamp.
+		//
+		// A corner stands on two edges at once, and the ring hands it to
+		// whichever edge walked it first [frameLampRing], so its label is
+		// arbitrary: the corner takes the row of the edge that faces the water,
+		// which keeps a wet side's run whole on both boxes. A sheet built from
+		// two rectangles with no terrain in hand ranks every lamp the same and
+		// puts them all in the back row, which is the plain mirror it has always
+		// drawn.
 		rowOf := func(l frameLamp) int {
-			var r int
-			if rankAt != nil {
-				r = rankAt(l)
-			} else {
-				r = rank(box, l.side)
+			if rank == nil {
+				if rankAt == nil {
+					return routeLampBack
+				}
+				return rankAt(l)
+			}
+			r := rank(box, l.side)
+			if other, ok := cornerSibling(box, l); ok {
+				if q := rank(box, other); q < r {
+					r = q
+				}
 			}
 			if r < 0 || r > 2 {
 				r = routeLampBack
@@ -638,10 +670,16 @@ func routeNearestFreeLamp(board *routeLaneBoard, seg []int, used []bool, u *unit
 			continue
 		}
 		l := board.lanes[k]
-		cx := (l[0][0] + l[1][0]) / 2
-		cz := (l[0][1] + l[1][1]) / 2
-		dx := int64(cx) - int64(u.X)
-		dz := int64(cz) - int64(u.Z)
+		// Measured to the lane's load lamp, which is the point the carrier walks
+		// to when it joins; the middle of the leg is not a place anyone stands.
+		// A hull beside one load lamp is handed its own lane, not the lane whose
+		// midpoint happens to be nearer: on a row of parallel legs the two are the
+		// same order, but once the row is not square -- a lane drawn on the
+		// diagonal, boxes of different widths -- the midpoint order sends the hull
+		// across its mate on the way in, which is the crossing this rule is here
+		// to stop.
+		dx := int64(l[0][0]) - int64(u.X)
+		dz := int64(l[0][1]) - int64(u.Z)
 		d := dx*dx + dz*dz
 		if best < 0 || d < bestD {
 			best, bestD = k, d

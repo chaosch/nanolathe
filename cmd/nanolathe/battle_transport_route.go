@@ -230,10 +230,6 @@ func drawNumberedLanes(cl *client.Client, cur *frame.Frame, sess *session.Sessio
 	// rest and it is the only lane drawn when the sheet is otherwise hidden: a
 	// player who clicks a transport should see the line it runs on without
 	// switching the whole sheet on.
-	// hot is the lane a selected hull works, or -1. It is drawn heavier than the
-	// rest and it is the only lane drawn when the sheet is otherwise hidden: a
-	// player who clicks a transport should see the line it runs on without
-	// switching the whole sheet on.
 	// Both ends have to stand: one box alone is a half-drawn line, and the lanes
 	// of a pair are the pair.
 	if cl == nil || r.LoadW <= 0 || r.LoadH <= 0 || r.DropW <= 0 || r.DropH <= 0 {

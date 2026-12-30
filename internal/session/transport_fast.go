@@ -557,6 +557,16 @@ func (s *Session) routeOnLoadMark(u *units.Unit, r *orders.TransportRoute, slot 
 	if s.routeBerthTaken(r, u, x, z) {
 		return s.routeAtBerth(u, r.Load)
 	}
+	// Stopped with the box inside the arm: this is where the hull works from.
+	// The same answer the walk leg turns round on, and the one the mover gives --
+	// it leaves a hull on the nearest cell it can stand in, not on the lamp, so a
+	// carrier that settles short of the mark and can already reach the box was
+	// neither on the mark nor refused, and the load pass never ended. The arm is
+	// the gate, not the lamp: a box the arm cannot touch is not work done from
+	// here.
+	if routeStopped(u) && s.routeInReach(r.Load, u) {
+		return true
+	}
 	// Not there yet: the caller keeps the hull walking at the lamp. Whether the
 	// mover will end up holding the lamp is not answered here and not remembered
 	// against it either -- the owner's rule is that the lamp is the goal, so a
@@ -651,6 +661,13 @@ func (s *Session) routeAtDrop(u *units.Unit, r *orders.TransportRoute) bool {
 	// hold opens where the hull stands instead of the hull circling a point it
 	// will never occupy.
 	if s.routeArrivedOrRefused(u, x, z) {
+		return true
+	}
+	// Same answer as the load end, for the same reason: stopped with the drop box
+	// inside the arm is standing at it, and the hold opens from there. Without
+	// this a loaded carrier that had reached the yard, and could already set its
+	// piece down, held it and never turned round.
+	if routeStopped(u) && s.routeInReach(r.Drop, u) {
 		return true
 	}
 	// Same answer as the load end: the caller keeps closing on the lamp.
@@ -1419,7 +1436,7 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 		}
 		return want
 	}
-	place := func(side int, rank, count int) (numeric.Fixed, numeric.Fixed, bool) {
+	place := func(side, rank, count int, freeOnly bool) (numeric.Fixed, numeric.Fixed, bool) {
 		// THE BERTH IS A LAMP. The spots along this edge are the skin's own lamp
 		// run -- same lo/hi inset, same pitch -- and a carrier parks on the lamp
 		// its rank falls on. There is no second spacing rule: what the player
@@ -1430,6 +1447,9 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 		case len(spots) == 0:
 			// No lamp fits inside this edge: the run along it is the only mark
 			// left, spaced like the lamps would have been.
+			if freeOnly {
+				return 0, 0, false
+			}
 			x, z = routeRunSpot(box, side, rank, count)
 		case count <= 1:
 			// One carrier takes the lamp nearest the middle of its edge. A short
@@ -1450,6 +1470,9 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 				}
 			}
 			best = freeLamp(spots, best)
+			if freeOnly && taken(spots[best]) {
+				return 0, 0, false
+			}
 			x, z = spots[best][0], spots[best][1]
 		case count > 1 && routeSpotGap(spots) < numeric.Fixed(routeCarrierSpan(u, side))*cell:
 			// The lamps on this edge are closer together than one hull is wide
@@ -1457,6 +1480,9 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 			// neighbouring lamps to neighbouring carriers would put their hulls
 			// inside each other, and the pair then spends the battle pushing
 			// each other off the marks [routeRunSpot].
+			if freeOnly {
+				return 0, 0, false
+			}
 			x, z = routeRunSpot(box, side, rank, count)
 		case len(spots) < count:
 			// Fewer lamps than hulls: the arithmetic below would hand two
@@ -1466,11 +1492,46 @@ func (s *Session) routeEdgeBerthRaw(r *orders.TransportRoute, u *units.Unit, box
 			// Keep the hull's own length as the spacing and let the run go on
 			// past the corner, the way a queue of carriers lines up beside a
 			// short box.
+			if freeOnly {
+				return 0, 0, false
+			}
 			x, z = routeRunSpot(box, side, rank, count)
 		default:
+			// A carrier is handed the free lamp of its edge nearest to where it
+			// already stands, not the one its rank falls on. Rank is the order the
+			// roster grew, and that order says nothing about where a hull is: three
+			// hulls that join from below were handed the lamps from the top down, so
+			// the last one in walked the whole edge to its mark and crossed its
+			// mates on the way in. The gap is read on the edge's own axis -- z for
+			// a side that runs north and south, x for one that runs east and west --
+			// and rank still breaks a tie, so the sheet stays the sheet.
 			i := rank * (len(spots) - 1) / (count - 1)
-			i = freeLamp(spots, i)
-			x, z = spots[i][0], spots[i][1]
+			tx, _ := sideTangent(side)
+			best, bestD := -1, int64(0)
+			for k, p := range spots {
+				if taken(p) {
+					continue
+				}
+				var d int64
+				if tx == 0 {
+					d = int64(p[1] - u.Z)
+				} else {
+					d = int64(p[0] - u.X)
+				}
+				if d < 0 {
+					d = -d
+				}
+				if best < 0 || d < bestD || (d == bestD && k == i) {
+					best, bestD = k, d
+				}
+			}
+			if best < 0 {
+				if freeOnly {
+					return 0, 0, false
+				}
+				best = freeLamp(spots, i)
+			}
+			x, z = spots[best][0], spots[best][1]
 		}
 		// A mark is a berth, and a berth has to hold the hull itself: the
 		// nearest water to a lamp is often the same patch of water its mate was
@@ -1658,16 +1719,63 @@ func routeSidePlan(count int, sides []int, box orders.RouteRect) []int {
 // routeSpreadBerths places carrier index of count on the side its plan gives it,
 // centred on that side. A side that cannot take its share at that spot gives the
 // hull back to the other sides rather than leaving it berthed nowhere.
-func (s *Session) routeSpreadBerths(box orders.RouteRect, u *units.Unit, sides []int, index, count int, place func(side, rank, count int) (numeric.Fixed, numeric.Fixed, bool)) (numeric.Fixed, numeric.Fixed, bool) {
+func (s *Session) routeSpreadBerths(box orders.RouteRect, u *units.Unit, sides []int, index, count int, place func(side, rank, count int, freeOnly bool) (numeric.Fixed, numeric.Fixed, bool)) (numeric.Fixed, numeric.Fixed, bool) {
 	if len(sides) == 0 {
 		return 0, 0, false
+	}
+	// The side a carrier works is the side it already stands beside. The plan
+	// below hands a side out by rank -- the order the roster grew -- and rank says
+	// nothing about where a hull is: with more than one side to work, the hull
+	// standing at the bottom of the box was sent to the top side as soon as it
+	// happened to be the first one in, and crossed the box to get there. The
+	// offset is read on each side's own axis -- how far the carrier stands off the
+	// line that side lies on -- and the nearest side takes it. The plan stays as
+	// the fallback for a side that hands nothing back, and a route with one side
+	// never enters here at all.
+	if u != nil && len(sides) > 1 {
+		ordered := make([]int, 0, len(sides))
+		gaps := make(map[int]int64, len(sides))
+		for _, side := range sides {
+			spots := routeSideLampSpots(box, side)
+			if len(spots) == 0 {
+				continue
+			}
+			tx, _ := sideTangent(side)
+			var d int64
+			if tx == 0 {
+				d = int64(spots[0][1] - u.Z)
+			} else {
+				d = int64(spots[0][0] - u.X)
+			}
+			if d < 0 {
+				d = -d
+			}
+			gaps[side] = d
+			ordered = append(ordered, side)
+		}
+		sort.SliceStable(ordered, func(a, b int) bool { return gaps[ordered[a]] < gaps[ordered[b]] })
+		// A free lamp anywhere beats a mark invented on the side beside the
+		// carrier: a full edge is not where a newcomer belongs while another edge
+		// still has lamps nobody stands on. The sides are tried from the nearest
+		// outwards, so a carrier only leaves its own edge when that edge has no
+		// free lamp left.
+		for _, side := range ordered {
+			if x, z, ok := place(side, index, count, true); ok {
+				return x, z, true
+			}
+		}
+		if len(ordered) > 0 {
+			if x, z, ok := place(ordered[0], index, count, false); ok {
+				return x, z, true
+			}
+		}
 	}
 	plan := routeSidePlan(count, sides, box)
 	start := 0
 	for i, side := range sides {
 		share := plan[i]
 		if index < start+share {
-			if x, z, ok := place(side, index-start, share); ok {
+			if x, z, ok := place(side, index-start, share, false); ok {
 				return x, z, true
 			}
 			break
@@ -1675,7 +1783,7 @@ func (s *Session) routeSpreadBerths(box orders.RouteRect, u *units.Unit, sides [
 		start += share
 	}
 	for _, side := range sides {
-		if x, z, ok := place(side, index, count); ok {
+		if x, z, ok := place(side, index, count, false); ok {
 			return x, z, true
 		}
 	}
