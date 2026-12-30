@@ -3282,6 +3282,20 @@ func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
 	defer s.scriptMovMu.Unlock()
 	piece := -1
 	if u := s.Units.Unit(carrier); u != nil && u.Def != nil && u.Def.CanFly {
+		// The declared deck is re-read at the commit as well as at the resolver:
+		// two Load orders resolved on one tick both saw an empty hold, so the
+		// second piece arrives here with the deck already full. A piece already
+		// aboard is a re-link, not a second piece.
+		alreadyAboard := false
+		for _, h := range u.Attachment.Cargo {
+			if h == cargo {
+				alreadyAboard = true
+				break
+			}
+		}
+		if deck := int(u.Def.TransportCapacity); deck > 0 && !alreadyAboard && len(u.Attachment.Cargo) >= deck {
+			return false
+		}
 		if bridge := u.ScriptBridge(); bridge != nil {
 			piece = int(bridge.QueryTransport().Values[0])
 			// Retail's air load order is query, then BeginTransport, then the

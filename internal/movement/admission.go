@@ -86,6 +86,15 @@ func (s *System) CanTransport(carrierHandle, candidateHandle pool.Handle, w *uni
 	// only on a carrier that declares a count. A definition that authors no
 	// `transportcapacity` keeps the old rule exactly, so the carriers whose
 	// scripts do their own bookkeeping are unchanged.
+	// The declared deck bites a FLYING carrier too, and it is a different gate
+	// from the load executor's empty-hold rule: this one counts against the
+	// deck the definition declares, that one demanded a wholly empty hold. The
+	// air executor's empty hold is gone (transportLoadGates), so the count is
+	// the only thing standing between a stock aircraft and an unbounded hold:
+	// those hulls answer no pickup pair, so nothing but this count limits them.
+	// The gate stays data-driven exactly as it was: a definition that
+	// authors no count keeps the old rule, and a carrier whose script does its
+	// own bookkeeping is unchanged.
 	if deck := int(carrier.Def.TransportCapacity); deck > 0 && len(carrier.Attachment.Cargo) >= deck {
 		return AdmissionResult{Allowed: false, Reason: "transportcapacity"}
 	}

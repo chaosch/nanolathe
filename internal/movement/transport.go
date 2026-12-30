@@ -26,6 +26,7 @@ package movement
 import (
 	"github.com/nanolathe-gg/nanolathe/internal/orders"
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
+	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
 )
 
@@ -97,13 +98,66 @@ const transportUnloadInterruptMask uint32 = 0x40
 // longer anything to abandon.
 const transportUnloadApproachGate uint32 = 0xE8
 
+// The scripted hand-off's wait, the same three-asks-fifteen-ticks-apart tail the
+// ground pair runs [04 R-AIR-01 §9]: the pickup ask is safe to repeat because a
+// script that already linked the piece answers the second ask by relinking it,
+// and the wait itself is only a deadline -- the proof of an attach is always the
+// hold, never the callback's return.
+const (
+	transportScriptWaitTicks uint32 = 15
+	transportScriptAttempts  uint32 = 3
+	transportDeadlineGate    uint32 = 1 // the shared deadline setter always ORs bit 0 [04 R-ORD-01 §1]
+)
+
+// transportScriptPair returns the load and unload callback names the carrier's
+// own script answers, taken as a pair, and whether it answers one at all.
+//
+// The names are the engine's, not a unit's: retail starts forty script names by
+// name and `TransportPickup` / `TransportDrop` are two of them
+// [04 R-CB-01 §1][internal/cob/build_animation.go]. TA:ESC's carriers answer the
+// patched `TransportPickup2` / `TransportDrop2` pair instead, called by its own
+// engine build. A script answering only half a pair is not a scripted carrier:
+// it cannot both lift and set down, so the executor keeps its own attach
+// [04 R-AIR-01 §9].
+func transportScriptPair(u *units.Unit) (pickup, drop string, ok bool) {
+	if u == nil {
+		return "", "", false
+	}
+	binding := u.COBBinding()
+	if binding == nil || binding.Program == nil {
+		return "", "", false
+	}
+	if _, has := binding.Program.Scripts["TransportPickup2"]; has {
+		if _, hasDrop := binding.Program.Scripts["TransportDrop2"]; hasDrop {
+			return "TransportPickup2", "TransportDrop2", true
+		}
+	}
+	if _, has := binding.Program.Scripts["TransportPickup"]; has {
+		if _, hasDrop := binding.Program.Scripts["TransportDrop"]; hasDrop {
+			return "TransportPickup", "TransportDrop", true
+		}
+	}
+	return "", "", false
+}
+
+// packedTransportDropPoint is `TransportDrop`'s second argument: the drop point
+// packed into one word, the high half of the goal X plus the integer Z
+// [04 R-AIR-01 §9]. It repeats the ground unload executor's own packing
+// byte for byte.
+func packedTransportDropPoint(x, z numeric.Fixed) int32 {
+	high := uint32(int32(x)) & 0xFFFF0000
+	low := uint32(int32(z) >> 16)
+	return int32(high + low)
+}
+
 // legVTOLPickup is `VTOL_Pickup`, the canonical air load executor of
 // [04 §10.2].
 //
-// Every phase first re-checks the four entry gates, in order. Gate failures
-// one and two share the `Transport mission failed` terminal with result 8;
-// gate three emits that same message directly, also 8; gate four returns 8
-// with NO message.
+// Every phase first re-checks the three surviving entry gates, in order. Gate
+// failures one and two share the `Transport mission failed` terminal with
+// result 8; gate three emits that same message directly, also 8. Retail's
+// fourth gate, the empty-hold requirement, is not applied: the deck is the
+// carrier's script's [04 R-AIR-01 §9][04 R-AIR-01 §13].
 //
 // The phase table, verbatim from §10.2:
 //
@@ -132,7 +186,6 @@ const transportUnloadApproachGate uint32 = 0xE8
 // `BeginTransport` (asynchronous) → attachment → event 12, and no successful
 // load runs `EndTransport` [04 §10.2].
 func (s *System) legVTOLPickup(u *units.Unit, n *orders.Node, satisfied uint32, tick uint32) orders.Code {
-	_ = tick
 	if code, ok := s.transportLoadGates(u, n, satisfied); ok {
 		return code
 	}
@@ -207,6 +260,26 @@ func (s *System) legVTOLPickup(u *units.Unit, n *orders.Node, satisfied uint32, 
 			}
 			return 8 // *abandon* [04 §10.2]
 		}
+		// The declared deck is re-read AT THE COMMIT, not only when the order
+		// was resolved. The resolvers judge the hold as it stood when the order
+		// was issued, so two Load orders resolved on one tick both pass an empty
+		// hold and the second piece reaches this phase with the deck already
+		// full: a CORVALK, which authors `transportcapacity=1`, then carries
+		// two. A piece this record already put aboard is not a second piece --
+		// the phase is visited again after the attach -- so the check looks for
+		// pieces other than the record's own.
+		if deck := int(u.Def.TransportCapacity); deck > 0 && !transportHoldHas(u, n.Target) && len(u.Attachment.Cargo) >= deck {
+			return 8 // *abandon*: the deck filled while this record flew
+		}
+		// A carrier whose own script answers a pickup pair takes the piece
+		// itself, through the same `attach-unit` opcode the ground pair waits on
+		// [04 R-COB-03 §5]: the executor asks and watches the hold instead of
+		// linking behind the script's back. Every stock aircraft answers no
+		// pickup callback -- ARMATLAS and CORVALK carry zero attach-unit opcodes
+		// -- so those hulls keep the engine attach below byte for byte.
+		if pickup, _, scripted := transportScriptPair(u); scripted {
+			return s.transportScriptPickup(u, n, target, pickup, tick)
+		}
 		// Request mode 0 — the attached/parked mode — written straight into the
 		// committed mover-mode pair, so the attach never zeroes velocity, never
 		// levels bank and pitch, and never raises `Deactivate`
@@ -235,20 +308,81 @@ func (s *System) legVTOLPickup(u *units.Unit, n *orders.Node, satisfied uint32, 
 	}
 }
 
-// transportLoadGates is the four re-checks every phase of the load executor
+// transportHoldHas reports whether the carrier's hold already lists the piece.
+// The load's phase 4 is visited again after its own attach, and that visit must
+// not read its own piece as one that filled the deck.
+func transportHoldHas(carrier *units.Unit, handle pool.Handle) bool {
+	if carrier == nil || handle == 0 {
+		return false
+	}
+	for _, h := range carrier.Attachment.Cargo {
+		if h == handle {
+			return true
+		}
+	}
+	return false
+}
+
+// transportScriptPickup is the scripted take of the load executor's phase 4.
+//
+// A scripted carrier attaches the piece itself in answer to `TransportPickup`
+// (alone, or `TransportPickup2` on a TA:ESC build) with the piece's identity as
+// the one argument, exactly as the ground pair does [04 R-AIR-01 §9]
+// [04 R-UNIT-06 §3]. The return value of the callback proves nothing about the
+// deck, so the executor stays in phase 4 (result 2, "continue unchanged")
+// and reads the hold: an attach shows as the piece naming this carrier.
+//
+// Three asks, fifteen ticks apart, then the engine takes the piece as it always
+// did. The fallback is deliberate: a script can answer the name without ever
+// reaching an attach opcode, and an order that retried forever would strand the
+// player's Load with no way out. Retail has no scripted air load at all, so
+// there is no retail behaviour to contradict here -- the engine attach IS the
+// retail path.
+func (s *System) transportScriptPickup(u *units.Unit, n *orders.Node, target *units.Unit, pickup string, tick uint32) orders.Code {
+	if target.Attachment.Carrier == u.Handle {
+		// The script performed the attach. The piece index, the request mode and
+		// the re-arm that follow it are the script's own: the COB commit shares
+		// `AttachCargoMode`'s admission and re-arms `BeCarried` on the same path
+		// [04 R-COB-03 §5].
+		orders.NotifyStatus(u, TransportEventAttach, "")
+		n.Param2 = 0
+		n.DynamicGate |= airLegGate
+		return 1
+	}
+	waiting := n.Param2 != 0 && tick < uint32(n.Deadline)
+	if !waiting {
+		if n.Param2 >= transportScriptAttempts {
+			if AttachCargoMode(s.world, u.Handle, target.Handle, int(int32(n.Param1)), 0) {
+				s.armBeCarried(target, u.Handle)
+			}
+			orders.NotifyStatus(u, TransportEventAttach, "")
+			n.Param2 = 0
+			n.DynamicGate |= airLegGate
+			return 1
+		}
+		if bridge := u.ScriptBridge(); bridge != nil {
+			bridge.DeferredWake(pickup, []int32{int32(target.Handle)}, nil)
+		}
+		n.Param2++
+		n.Deadline = int32(tick + transportScriptWaitTicks)
+		n.DynamicGate |= transportDeadlineGate
+	}
+	return 2 // *continue unchanged*: the same phase visits again on the deadline [04 §3.3]
+}
+
+// transportLoadGates is the three re-checks every phase of the load executor
 // runs before doing work, in this order [04 §10.2]:
 //
 //  1. the order's target reference must be non-null;
 //  2. the executor flags word must hold none of mask 0x10048;
 //  3. the target's Y plus its definition's model total-height value must be
 //     SIGNED greater than sea level shifted into 16.16;
-//  4. the carrier's cargo-list head must be null — the air-carrier executor
-//     requires an EMPTY cargo list even though general admission only compares
-//     count against capacity.
 //
 // Gate failures one and two share the `Transport mission failed` terminal with
-// result 8; gate three emits that same message directly, also 8; gate four
-// returns 8 with NO message.
+// result 8; gate three emits that same message directly, also 8.
+//
+// Retail's fourth gate -- "the carrier's cargo-list head must be null" -- is
+// gone; the note at the end of the function carries the reasoning.
 func (s *System) transportLoadGates(u *units.Unit, n *orders.Node, satisfied uint32) (orders.Code, bool) {
 	target := s.unitFor(n.Target)
 	if n.Target == 0 || target == nil {
@@ -269,9 +403,15 @@ func (s *System) transportLoadGates(u *units.Unit, n *orders.Node, satisfied uin
 			return 8, true
 		}
 	}
-	if len(u.Attachment.Cargo) != 0 {
-		return 8, true // gate 4 returns 8 with NO message [04 §10.2]
-	}
+	// Gate 4, "the carrier's cargo-list head must be null" [04 §10.2], is NOT
+	// applied here. It is the one gate that made a flying carrier take a single
+	// piece per trip whatever its deck, and the deck belongs to the carrier's
+	// own script: retail's own unload table acknowledges a carrier holding two
+	// or more units [04 R-AIR-01 §13], and a ground carrier of the same body
+	// count carries seven or eight with a `transportcapacity` of five
+	// [04 R-AIR-01 §9]. The hold is therefore never capped by this executor --
+	// neither a count nor a size. Removing the gate is what lets a second Load
+	// order put a second piece aboard.
 	return 0, false
 }
 
@@ -339,7 +479,6 @@ func (s *System) transportHangOffset(u *units.Unit, piece int32) int16 {
 // The placement validator therefore runs once before the final lowering
 // command and again immediately before the detach: double validation.
 func (s *System) legVTOLUnload(u *units.Unit, n *orders.Node, satisfied uint32, tick uint32) orders.Code {
-	_ = tick
 	// The executor's FIRST statement, ahead of the phase switch: it tests the
 	// carrier's cargo-list HEAD — not a phase, not the record's target
 	// reference, not a scratch "started" word — and completes when the head is
@@ -363,6 +502,16 @@ func (s *System) legVTOLUnload(u *units.Unit, n *orders.Node, satisfied uint32, 
 	// event 13 as soon as the cargo's carrier reference is no longer this
 	// carrier [04 R-AIR-01 §9], so a single-cargo ground unload does fire it.
 	if len(u.Attachment.Cargo) == 0 {
+		// A scripted release that emptied the hold before the executor visited
+		// again still owes the carry its `EndTransport` [04 R-AIR-01 §10] item 2.
+		// Retail's exit here never had to send one: its release sends the
+		// callback itself, before the detach that empties the list.
+		if n.Param2 != 0 {
+			if bridge := u.ScriptBridge(); bridge != nil {
+				bridge.Deferred("EndTransport", nil, nil)
+			}
+			n.Param2 = 0
+		}
 		return 5 // *complete*: the cargo-list head is null [04 R-AIR-01 §13]
 	}
 	// The drop point is the record's GOAL TRIPLE, filled when the record was
@@ -429,7 +578,27 @@ func (s *System) legVTOLUnload(u *units.Unit, n *orders.Node, satisfied uint32, 
 			orders.NotifyStatus(u, transportStatusCant, UnableUnloadMessage)
 			return 9 // *retry* [04 §10.2]
 		}
-		s.releaseUnloadCargo(s.world, u, cargo)
+		// The release belongs to the carrier's script when it answers an unload
+		// pair: `TransportDrop` (or the ESC `TransportDrop2`) carries the cargo's
+		// identity and the packed drop point, and the script's own `detach-unit`
+		// performs the unlink [04 R-COB-03 §5][04 R-AIR-01 §9]. A carrier that
+		// answers no pair -- every stock aircraft -- releases by engine exactly
+		// as before.
+		if _, drop, scripted := transportScriptPair(u); scripted {
+			// The script is asked about the piece THIS record bound in phase 0,
+			// never about whatever heads the list now: a carrier holding two
+			// pieces keeps a script-released piece's successor at the head, and
+			// asking the head would drop a second piece on the first one's
+			// record.
+			asked := s.unitFor(n.Target)
+			if asked == nil {
+				s.releaseUnloadCargo(s.world, u, cargo)
+			} else if code, released := s.transportScriptDrop(u, n, asked, drop, dropX, dropZ, tick); !released {
+				return code
+			}
+		} else {
+			s.releaseUnloadCargo(s.world, u, cargo)
+		}
 		// The climb-away is a point marker on the CARRIER's own current X/Y/Z —
 		// not the goal, which phase 2 does not use at all — with altitude
 		// offset the carrier definition's `cruisealt` as the full signed 16-bit
@@ -447,6 +616,50 @@ func (s *System) legVTOLUnload(u *units.Unit, n *orders.Node, satisfied uint32, 
 	default:
 		return 7 // *cancel-all* [04 §10.2]
 	}
+}
+
+// transportScriptDrop is the scripted take of the unload executor's phase 2.
+//
+// The carry ends where retail's does -- one callback, one detach, one
+// climb-away -- but the callback is the script's to answer: `TransportDrop`
+// hands it the cargo's identity and the packed drop point, and the script's own
+// `detach-unit` unlinks the piece [04 R-COB-03 §5][04 R-AIR-01 §9]. The release
+// shows as the cargo no longer naming this carrier.
+//
+// The carrier still runs the executor's own `EndTransport` once the script has
+// released, because that callback is the air unload's, sent from the executor
+// and not from the script [04 §10.2]. Three asks, fifteen ticks apart, then the
+// engine's own release -- which repeats `EndTransport` and does the detach --
+// so a script that answers the name but never reaches its detach opcode cannot
+// strand the order.
+func (s *System) transportScriptDrop(u *units.Unit, n *orders.Node, cargo *units.Unit, drop string, dropX, dropZ numeric.Fixed, tick uint32) (orders.Code, bool) {
+	if cargo.Attachment.Carrier != u.Handle {
+		// The script released the piece. The carriage-side callback order is
+		// release then `EndTransport` [04 R-AIR-01 §10] item 2.
+		if bridge := u.ScriptBridge(); bridge != nil {
+			bridge.Deferred("EndTransport", nil, nil)
+		}
+		n.Param2 = 0
+		return 0, true
+	}
+	waiting := n.Param2 != 0 && tick < uint32(n.Deadline)
+	if !waiting {
+		if n.Param2 >= transportScriptAttempts {
+			s.releaseUnloadCargo(s.world, u, cargo)
+			n.Param2 = 0
+			return 0, true
+		}
+		if bridge := u.ScriptBridge(); bridge != nil {
+			// Cell 0 is the cargo's identity and cell 1 the packed drop point;
+			// the position cell is physically present even though the arity byte
+			// says one argument [04 R-UNIT-06 §3].
+			bridge.DeferredWakeArgs(drop, 1, [4]int32{int32(cargo.Handle), packedTransportDropPoint(dropX, dropZ), 0, 0}, nil)
+		}
+		n.Param2++
+		n.Deadline = int32(tick + transportScriptWaitTicks)
+		n.DynamicGate |= transportDeadlineGate
+	}
+	return 2, false // *continue unchanged*: the same phase visits again on the deadline
 }
 
 // armBeCarried shares the attachment-side queue transition with COB pickup.

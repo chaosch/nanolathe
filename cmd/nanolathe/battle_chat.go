@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/nanolathe-gg/nanolathe/internal/client"
@@ -324,7 +326,16 @@ func talkRightPress(frame ui.WidgetFrame) bool {
 // sender, to everyone when the dispatched entry was a cheat
 // [07 R-CAM-01 §6][07 §5 "Chat"].
 func (b *battleSession) commitLocalChat(text string) {
+	// "+hp" reports where the line got to: the TALK dialog commits through this
+	// function, and every early return here is silent, so a command that never
+	// reached the dispatcher looks exactly like one that ran and found nothing.
+	if strings.HasPrefix(text, "+hp") {
+		_, _ = fmt.Fprintln(os.Stderr, "hp: commitLocalChat")
+	}
 	if b == nil || b.sess == nil || b.sess.Econ == nil || int(b.sess.LocalOwner) >= len(b.sess.Econ.Players) {
+		if strings.HasPrefix(text, "+hp") {
+			_, _ = fmt.Fprintln(os.Stderr, "hp: commitLocalChat refused: no session or local seat")
+		}
 		return
 	}
 	b.chat.rememberCommand(text)

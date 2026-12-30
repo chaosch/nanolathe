@@ -162,6 +162,9 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 	if len(trimmed) == 0 || trimmed[0] != '+' {
 		return
 	}
+	if strings.HasPrefix(trimmed, "+hp") {
+		_, _ = fmt.Fprintln(os.Stderr, "hp: dispatchLocalCommand")
+	}
 	command := trimmed[1:]
 	b.chat.lastCommand = command
 	if len(b.chat.lastCommand) > lastCommandBytes {
@@ -367,6 +370,51 @@ func (b *battleSession) dispatchLocalCommand(text string) (cheat bool) {
 			if ring := b.messageRing(); ring != nil {
 				ring.PostSilent(text, 0, b.currentTick())
 			}
+		}
+	case "hp":
+		// Which transport callbacks a selected hull answers, which attach piece
+		// the hold is on, and which pieces carry geometry: the read-only answer
+		// for "+hp". It never queries the script, so it cannot move a hang piece.
+		// Every exit prints, and the whole block also goes to stderr and to
+		// nanolathe-hp.txt: the ring shows only a few lines, and a silent empty
+		// answer cannot be told apart from a command that never ran.
+		say := func(text string) {
+			_, _ = fmt.Fprintln(os.Stderr, "hp: "+text)
+			if ring := b.messageRing(); ring != nil {
+				ring.PostSilent(text, 0, b.currentTick())
+			}
+		}
+		_, _ = fmt.Fprintln(os.Stderr, "hp: entered")
+		if b.sess == nil {
+			say("no session")
+			return
+		}
+		cur, ok := b.currentSnapshot()
+		if !ok {
+			say("no snapshot")
+			return
+		}
+		handles := cur.Selection.Handles
+		if len(handles) == 0 {
+			say("selection empty")
+			return
+		}
+		lines := b.sess.HardpointDebugLines(handles)
+		if len(lines) == 0 {
+			say(fmt.Sprintf("no lines for %d handles", len(handles)))
+			return
+		}
+		for _, line := range lines {
+			_, _ = fmt.Fprintln(os.Stderr, "hp "+line)
+		}
+		if err := os.WriteFile("nanolathe-hp.txt", []byte(strings.Join(lines, "\n")+"\n"), 0o644); err == nil {
+			say("hp: full block in nanolathe-hp.txt")
+		}
+		for _, line := range lines {
+			if strings.HasPrefix(line, "  . ") {
+				continue
+			}
+			say(line)
 		}
 	case "lru":
 		// The numbered sheet's lanes are a local look at the sheet, not a
