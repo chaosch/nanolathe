@@ -225,7 +225,11 @@ func drawTransportRoutes(cl *client.Client, cur *frame.Frame) {
 // A lane that stays on ground a wheel can take and a lane that does not are
 // drawn in two inks, so a leg the sheet sends over the water reads at once
 // against one that runs along the beach.
-func drawNumberedLanes(cl *client.Client, cur *frame.Frame, sess *session.Session, r frame.TransportRouteView, dry []bool, hot int) {
+func drawNumberedLanes(cl *client.Client, cur *frame.Frame, sess *session.Session, r frame.TransportRouteView, dry []bool, hot int, showAll bool) {
+	// hot is the lane a selected hull works, or -1. It is drawn heavier than the
+	// rest and it is the only lane drawn when the sheet is otherwise hidden: a
+	// player who clicks a transport should see the line it runs on without
+	// switching the whole sheet on.
 	// hot is the lane a selected hull works, or -1. It is drawn heavier than the
 	// rest and it is the only lane drawn when the sheet is otherwise hidden: a
 	// player who clicks a transport should see the line it runs on without
@@ -253,26 +257,13 @@ func drawNumberedLanes(cl *client.Client, cur *frame.Frame, sess *session.Sessio
 	if overWater = cl.GUIColor(hud.GhostColorIllegal); overWater == onLand {
 		overWater = routeInk(cl, cur, r, true)
 	}
-	// Only the lanes a carrier holds are drawn. The sheet names a lamp pair for
-	// every lamp the two boxes carry, but a pair nobody was given is a line no
-	// hull will ever follow: it reads as a route the player cannot see working,
-	// and it hides the lanes that are working by crossing them. The lanes drawn
-	// are the lanes the hulls are on.
-	var live map[int]bool
-	if sess != nil {
-		if used := sess.RouteLanesInUse(r.ID); len(used) > 0 {
-			live = make(map[int]bool, len(used))
-			for _, k := range used {
-				live[k] = true
-			}
-		}
-	}
+	// With "+lru" on, the whole sheet is drawn: the lamps are the sheet the
+	// boxes were drawn to carry, and they are there the moment both rectangles
+	// exist -- a lane is not waiting for a hull to be given it, and a route whose
+	// carriers have not arrived yet still shows the lines it will work. Without
+	// "+lru" only the lane of a selected hull is drawn [selectedLane].
 	for i, lane := range lanes {
-		if live != nil {
-			if !live[i] {
-				continue
-			}
-		} else if i != hot {
+		if !showAll && i != hot {
 			continue
 		}
 		weight := int32(1)
@@ -377,7 +368,7 @@ func (b *battleSession) drawTransportRoutesVisible(cl *client.Client, cur *frame
 		// whose end is still being dragged shows its lanes where the box is.
 		hot := selectedLane(b.sess, cur, v.ID)
 		if b.routeLanes || hot >= 0 {
-			drawNumberedLanes(cl, cur, b.sess, v, routeLaneDry(b.sess, v), hot)
+			drawNumberedLanes(cl, cur, b.sess, v, routeLaneDry(b.sess, v), hot, b.routeLanes)
 		}
 	}
 	// Pairs still in the list and not yet published: they are on screen from

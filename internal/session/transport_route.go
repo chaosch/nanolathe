@@ -186,6 +186,17 @@ func (s *Session) routeLeaveMember(r *orders.TransportRoute, m orders.RouteMembe
 	if s == nil || r == nil {
 		return
 	}
+	// The lamp is given up on the tick the hull leaves, not on the tick something
+	// else looks at the roster. The member record is what names a lamp, and it is
+	// dropped just below, but the record still holds the index until it goes:
+	// clearing it here is what makes "this lamp is free" true for the very next
+	// carrier added to the route, on the same tick, instead of one pass later.
+	for i := range r.Members {
+		if r.Members[i].Handle == m.Handle && r.Members[i].AllocSeq == m.AllocSeq {
+			r.Members[i].SetLane(-1)
+			break
+		}
+	}
 	if !s.routes.Unassign(r.ID, m.Handle, m.AllocSeq) {
 		return
 	}
@@ -222,6 +233,28 @@ func (s *Session) routeForgetCarrier(r *orders.TransportRoute, m orders.RouteMem
 	delete(s.routeAirStops, m.Handle)
 	delete(s.routeHoldFull, m.Handle)
 	delete(s.routeDropBlocked, m.Handle)
+	// Every per-handle mark the dispatcher keeps about this carrier goes with it.
+	// The refused marks are keyed by handle and end, and a hull that leaves and is
+	// handed back kept them: the route sent it nowhere because it "already knew"
+	// the lamp could not be reached, and the hull stood at the box with no leg at
+	// all -- which reads exactly like a carrier that never got a lane. A lamp is
+	// refused for one visit, not for the life of the unit.
+	for k := range s.routeUnreach {
+		if k.handle == m.Handle {
+			delete(s.routeUnreach, k)
+		}
+	}
+	for k := range s.routeRefusedPoint {
+		if k.handle == m.Handle {
+			delete(s.routeRefusedPoint, k)
+		}
+	}
+	for k := range s.routeStands {
+		if k.handle == m.Handle {
+			delete(s.routeStands, k)
+		}
+	}
+	delete(s.routeWalkSide, m.Handle)
 	s.routeRefuseClear(m.Handle)
 	if s.Units != nil {
 		if u := s.Units.Unit(m.Handle); u != nil {
@@ -374,6 +407,15 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		}
 		member := c.Member
 		member.AllocSeq = u.AllocationSerial
+		// The lamp is the route's to hand out, never the caller's to send. A
+		// client keeps the roster it was shown, and that roster carries the lamp
+		// each hull held -- so handing the hull back sent its old lamp index in
+		// with it, and Assign wrote that index straight onto the member. If the
+		// lamp had been given to a hull that stayed, the returning hull was now
+		// bound to a lamp another carrier was standing on, which is exactly the
+		// "it came back on a lamp that was not free" report. Zero means "no lamp
+		// yet" and the dispatcher picks one from what is actually free.
+		member.Lane = 0
 		// A route carries a roster, not one hull. The table owns the membership
 		// rules -- a hull already on these boxes is a no-op, one working another
 		// route moves here because the newer order is the player's intent, and a
@@ -382,24 +424,30 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		// the boxes and made RouteMembersMax unreachable.
 		_ = s.routes.Assign(c.Route, member)
 	case TransportRouteUnassign:
-		if r := s.routes.Route(c.Route); r == nil || r.Owner != issuer {
+		r := s.routes.Route(c.Route)
+		if r == nil || r.Owner != issuer {
 			return
 		}
 		if s.routes.Unassign(c.Route, c.Member.Handle, c.Member.AllocSeq) {
-			// The hull that left holds no lamp any more; its mates keep theirs.
-			s.routeClearMemberBerths(c.Member)
+			// The same leave path the hand order takes. This command used to drop
+			// the member and the berths and nothing else, so every per-handle mark
+			// the dispatcher kept for that hull stayed behind -- its lamp, its
+			// refusals, its walk side -- and a hull taken off the card and put
+			// back was handed the lamps it had already been refused and sent
+			// nowhere at all.
+			s.routeForgetCarrier(r, c.Member)
 			break
 		}
 		// Same stale-serial case as the assignment above, and here it is what
 		// kept a hull on a route the player had already taken it off: the entry
 		// stayed on the roster and every later order worked it again.
-		if r := s.routes.Route(c.Route); r != nil {
+		{
 			for _, m := range r.Members {
 				if m.Handle != c.Member.Handle {
 					continue
 				}
 				if s.routes.Unassign(c.Route, m.Handle, m.AllocSeq) {
-					s.routeClearMemberBerths(m)
+					s.routeForgetCarrier(r, m)
 				}
 				break
 			}
