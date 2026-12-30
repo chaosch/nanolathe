@@ -423,25 +423,15 @@ func (s *Session) routeNumberedLaneOf(r *orders.TransportRoute, u *units.Unit, a
 			fits = append(fits, k)
 		}
 	}
+	// An empty lamp of this carrier's own row, and of those the one nearest to
+	// where the carrier already stands: the first run of a route sends every hull
+	// to the lamp that is closest to it rather than to the lowest numbered one, so
+	// two carriers that join side by side take the two nearest lamps and do not
+	// cross. A free lamp is always taken before any is shared -- the ground
+	// profile orders the row, it does not shrink it.
 	pick := -1
-	for _, k := range fits {
-		if used[k] {
-			continue
-		}
-		pick = k
-		break
-	}
-	// A free lamp of the row is taken before any lamp is shared, fit or not. The
-	// ground profile only orders the row, it does not shrink it: three hulls on a
-	// front row of three lamps get three lamps, and only a fourth one shares. With
-	// the profile as a gate, a row whose lamps mostly failed it handed every hull
-	// the one lamp that passed -- one painted lane for a whole group of hulls, and
-	// two of them walking at a lamp another one already stood on.
-	if pick < 0 {
-		for _, k := range row {
-			if used[k] {
-				continue
-			}
+	for _, seg := range routeLaneRowSegments(class, board) {
+		if k := routeNearestFreeLamp(board, seg, used, u); k >= 0 {
 			pick = k
 			break
 		}
@@ -596,6 +586,68 @@ func (s *Session) routeLaneClassRank(r *orders.TransportRoute, u *units.Unit) (i
 		rank++
 	}
 	return class, rank
+}
+
+// routeLaneRowSegments is routeLaneRow with the sheet rows kept apart: one
+// segment per row, in the order that class fills them. A carrier looks inside
+// one row before it looks at the next, so a front lamp is never passed over for
+// a middle one while it is still free.
+func routeLaneRowSegments(class int, board *routeLaneBoard) [][]int {
+	if board == nil {
+		return nil
+	}
+	rows := board.rows
+	all := func() []int {
+		var out []int
+		for _, r := range rows {
+			out = append(out, r...)
+		}
+		return out
+	}
+	switch class {
+	case routeLaneKeel:
+		if len(rows[routeLampFront]) > 0 {
+			return [][]int{rows[routeLampFront]}
+		}
+	case routeLaneAir:
+		if len(rows[routeLampBack]) > 0 {
+			return [][]int{rows[routeLampBack]}
+		}
+	case routeLaneBeach:
+		if len(rows[routeLampFront])+len(rows[routeLampMid])+len(rows[routeLampBack]) > 0 {
+			return [][]int{rows[routeLampFront], rows[routeLampMid], rows[routeLampBack]}
+		}
+	}
+	return [][]int{all()}
+}
+
+// routeNearestFreeLamp is the free lamp of one row closest to where the carrier
+// already stands. Lamps are handed out in the order of the row, which is the
+// order of the sheet, and where a carrier joins decides nothing about where it
+// is: two hulls that join on the same side took the two lamps of a row from the
+// same end, crossed on the way out and crossed again on the way back, and the
+// first run of a route looked like half the carriers walking into each other.
+// Ties break on the lower lane index so the sheet stays the sheet.
+func routeNearestFreeLamp(board *routeLaneBoard, seg []int, used []bool, u *units.Unit) int {
+	if board == nil || u == nil {
+		return -1
+	}
+	best, bestD := -1, int64(0)
+	for _, k := range seg {
+		if k < 0 || k >= len(board.lanes) || (k < len(used) && used[k]) {
+			continue
+		}
+		l := board.lanes[k]
+		cx := (l[0][0] + l[1][0]) / 2
+		cz := (l[0][1] + l[1][1]) / 2
+		dx := int64(cx) - int64(u.X)
+		dz := int64(cz) - int64(u.Z)
+		d := dx*dx + dz*dz
+		if best < 0 || d < bestD {
+			best, bestD = k, d
+		}
+	}
+	return best
 }
 
 // routeLaneRow is the lanes a class takes, in order: the rows the sheet cut, not
