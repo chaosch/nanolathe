@@ -1022,8 +1022,21 @@ func (s *nlScreen) gameplayCards() []nlCard {
 			key: "transportroutes", label: "Transport routes", sub: "L and U draw a load box and a drop box",
 			steps: []string{"Off", "On"},
 			get:   func(d *nlDraft) int { return onOff(d.transport.Routes()) },
-			set:   func(d *nlDraft, v int) { d.transport.NoRoutes = v == 0 },
-			copy:  func(to, from *nlDraft) { to.transport.NoRoutes = from.transport.NoRoutes },
+			// The leg follows this switch: a route is worked by the fast leg and
+			// nothing else, so switching the routes on switches fast on with them,
+			// and switching them off puts the leg back to retail. The pair is never
+			// stored disagreeing.
+			set: func(d *nlDraft, v int) {
+				d.transport.NoRoutes = v == 0
+				d.transport.Mode = settings.TransportRetail
+				if v != 0 {
+					d.transport.Mode = settings.TransportDirect
+				}
+			},
+			copy: func(to, from *nlDraft) {
+				to.transport.NoRoutes = from.transport.NoRoutes
+				to.transport.Mode = from.transport.Mode
+			},
 		},
 		nlPart{
 			key: "transportfast", label: "Fast load/unload", sub: "Retail plays the hull's own arms",
