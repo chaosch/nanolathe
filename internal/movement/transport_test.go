@@ -346,12 +346,11 @@ func TestUnloadRefusesASiteThePlacementValidatorRejects(t *testing.T) {
 	}
 }
 
-// TestLoadEntryGatesRejectInOrder locks the three surviving re-checks every
-// phase of the load executor runs [04 §10.2]. Retail's fourth gate -- an EMPTY
-// cargo list -- is gone: the deck belongs to the carrier's script, and the air
-// unload table itself acknowledges a carrier holding two or more units
-// [04 R-AIR-01 §13]. The last block pins that a loaded carrier now advances
-// instead of being refused.
+// TestLoadEntryGatesRejectInOrder locks the four re-checks every phase of the
+// load executor runs [04 §10.2]. Gate four is the one that distinguishes the
+// air executor from general admission: it requires an EMPTY cargo list even
+// though admission only compares the carried count against `transportcapacity`,
+// and it returns result 8 with NO message.
 func TestLoadEntryGatesRejectInOrder(t *testing.T) {
 	sys, w, carrier, cargo, _, kinds := transportFixture(t)
 
@@ -373,7 +372,7 @@ func TestLoadEntryGatesRejectInOrder(t *testing.T) {
 		t.Fatalf("entry-mask bit 0x40 gave result %d, want 8 [04 §10.2]", code)
 	}
 
-	// Retail's gate four: a non-empty cargo list no longer refuses the take.
+	// Gate 4: a non-empty cargo list, result 8 with NO message.
 	*kinds = (*kinds)[:0]
 	ox, oz := world.CellToWorld(12), world.CellToWorld(12)
 	other, err := w.Create(cargo.Def, 0, ox, sys.Terrain.HeightAt(ox, oz), oz)
@@ -383,11 +382,11 @@ func TestLoadEntryGatesRejectInOrder(t *testing.T) {
 	if !AttachCargoMode(w, carrier.Handle, other, -1, 0) {
 		t.Fatal("fixture attach failed")
 	}
-	if code := sys.legVTOLPickup(carrier, n, 0, 1); code != 1 {
-		t.Fatalf("loaded carrier gave result %d, want 1 — the empty-hold gate must not refuse a second piece", code)
+	if code := sys.legVTOLPickup(carrier, n, 0, 1); code != 8 {
+		t.Fatalf("loaded carrier gave result %d, want 8 [04 §10.2]", code)
 	}
 	if len(*kinds) != 0 {
-		t.Fatalf("a loaded carrier raised %d status cues, want none", len(*kinds))
+		t.Fatalf("gate four raised %d status cues, want none — it returns code 8 with NO message [04 §10.2]", len(*kinds))
 	}
 
 	// The size gate is phase 0's, not an entry gate, and it carries the

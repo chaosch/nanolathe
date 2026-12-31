@@ -1382,6 +1382,9 @@ func (p StepPlan) Runs() bool { return p.run }
 // tick budget. It decides, and advances the clock's anchor and carry for, the
 // pump's sub-ticks without running any of them [01 §4.2][01 §4.3].
 func (s *Session) PrepareStep(scaledNow int32) StepPlan {
+	// Republish the load/unload branch before anything runs: a restore rebuilds
+	// the movement system, and the cargo composer reads the branch from there.
+	s.syncTransportBranch()
 	if c := s.checkpoints; c != nil && (c.inCapture || c.inPump) {
 		_ = s.checkpointReentry("step")
 		return StepPlan{}

@@ -48,6 +48,13 @@ type System struct {
 	// Community holds only this owner's projected feature answers (DESIGN_COMMUNITY_PATCH §3.1).
 	Community community.Features
 	Terrain   *world.Terrain
+	// TransportFast is the load/unload branch this system composes cargo under:
+	// the session's fast hand-load branch when true, retail otherwise
+	// (docs/DESIGN_TRANSPORT_ROUTES.md §3). Derived from the session's branch on
+	// every step, never saved, and never summed into a unit checksum -- the
+	// checksum's own branch byte is written by the session
+	// (internal/session/unit_checksum.go), not by this copy.
+	TransportFast bool
 	// Damage delivers cargo-cascade packets through the session intake [06 §12.1].
 	damage           func(uint32, combat.DamageInput) combat.DamageResult
 	checkpointDamage checkpointCompositionProof

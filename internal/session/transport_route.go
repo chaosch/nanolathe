@@ -498,6 +498,22 @@ func (s *Session) setTransportLeg(mode uint8) {
 		mode = TransportLegRetail
 	}
 	s.transportLeg = mode
+	// The branch is what the movement system composes cargo under: the fast
+	// hand-load branch hangs script-lifted pieces into the hull, retail leaves
+	// every piece on the hull's plane (internal/movement/cargo.go).
+	s.syncTransportBranch()
+}
+
+// syncTransportBranch publishes the battle's load/unload branch to the movement
+// system. The system holds a copy rather than reaching back into the session
+// because the cargo composer runs inside the tick, where the session is not a
+// caller. Every step republishes it, so a battle whose movement system was
+// rebuilt by a restore is not left on the constructor's default.
+func (s *Session) syncTransportBranch() {
+	if s == nil || s.Movement == nil {
+		return
+	}
+	s.Movement.TransportFast = s.transportLeg == TransportLegFast
 }
 
 // RestoreTransportLeg sets the branch from a save's sidecar and marks it as

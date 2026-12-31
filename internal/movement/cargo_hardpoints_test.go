@@ -291,6 +291,9 @@ func TestANamedRunSpreads(t *testing.T) {
 // model height BELOW the point instead of standing on the hull's plane.
 func TestARunLowersEachPieceIntoTheBelly(t *testing.T) {
 	sys, w, carrier, cargo, _, _ := transportFixture(t)
+	// The lowering belongs to the fast hand-load branch; retail composes every
+	// piece on the hull's plane as upstream always did.
+	sys.TransportFast = true
 	bare := cormatShape(carrier, 3)
 	if cargo.Def == nil {
 		t.Skip("fixture cargo has no definition")
@@ -308,6 +311,7 @@ func TestARunLowersEachPieceIntoTheBelly(t *testing.T) {
 	// A hull with no run (CORVALK's single leaf `link`) keeps the recorded
 	// point on the hull's plane: no script lowers it there.
 	sys2, w2, carrier2, cargo2, _, _ := transportFixture(t)
+	sys2.TransportFast = true
 	hullWithArms(carrier2)
 	if cargo2.Def == nil {
 		t.Skip("fixture cargo has no definition")

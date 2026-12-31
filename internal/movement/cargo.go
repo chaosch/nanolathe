@@ -280,8 +280,12 @@ func (s *System) syncCarriedUnit(w *units.World, cargo *units.Unit) {
 	// the hull; a deck of one, or a hull that offers a single point, keeps the
 	// one attach piece the recorded link names.
 	piece := cargo.Attachment.AttachPiece
-	if held, ok := s.transportHoldPiece(carrier, cargo, piece); ok {
-		piece = held
+	// The spread is the fast hand-load branch's: retail never places a piece
+	// anywhere but the one point its `QueryTransport` answer names.
+	if s.TransportFast {
+		if held, ok := s.transportHoldPiece(carrier, cargo, piece); ok {
+			piece = held
+		}
 	}
 	// A hull that declares a run of hardpoints is a hull whose own load script
 	// lifts each piece instead of leaving it on the hull's plane: CORMAT runs
@@ -295,8 +299,11 @@ func (s *System) syncCarriedUnit(w *units.World, cargo *units.Unit) {
 	// Only a carrier that loads at all is asked: a landing pad's guests and a
 	// factory's product compose on their own points, and their decks are not
 	// this script's lowering either.
+	// The lowering is the fast hand-load branch's own reading of those decks:
+	// retail composes every piece on the hull's plane as it always did, so the
+	// gate is the battle's branch, not the carrier's class.
 	belly := false
-	if carrier.Def != nil && carrier.Def.CanLoad {
+	if s.TransportFast && carrier.Def != nil && carrier.Def.CanLoad {
 		if _, ok := s.transportHoldRun(carrier, cargo.Attachment.AttachPiece); ok {
 			belly = true
 		}
