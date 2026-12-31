@@ -148,6 +148,16 @@ type Session struct {
 	// phase and no checksum depends on it.
 	ink inkLayer
 
+	// formationMarches records the drag-ordered marches — one per acting unit,
+	// the per-actor destination a drag gesture hands out [07 §9] — by the
+	// creation tick of the move record that carries it. The Modern commander
+	// hunt answers only a unit still on one of these, so an order the player
+	// gives by hand (a contextual move, a Stop, an attack) ends the hunt for
+	// that unit instead of being re-taken on the next tick
+	// (internal/session/commander_hunt.go). Derived state with no save field:
+	// a restored session simply has no drag march in flight.
+	formationMarches map[pool.Handle]uint32
+
 	scriptSideMu sync.Mutex
 	// scriptMovMu serialises script attach/drop, which rewrite the move
 	// service's occupancy tables from the drain workers.

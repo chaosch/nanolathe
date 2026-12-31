@@ -379,6 +379,35 @@ func (s *Service) modernWeaponCouldEngage(u, victim *units.Unit, weapon *content
 		Sea: sea, WaterWeapon: weapon.WaterWeapon, ToAir: weapon.ToAirWeapon})
 }
 
+// The Modern priority classes, lowest first. They rank a candidate above the
+// threat score the query still ranks within a class
+// (DESIGN_WEAPONS_PROJECTILES "Modern focus fire and the commander rule").
+const (
+	modernClassOther = iota
+	modernClassArmed
+	modernClassCommander
+)
+
+// modernTargetClass is the priority class of one automatic candidate: a
+// commander the shooter's owner can see outranks every other contact, a unit
+// that can still shoot outranks one that cannot, and the rest share the last
+// class. Commander identity is the definition's, which the content compiler
+// fills from the side record that names the commander [08 R-SKIR-01 §3]; the
+// visibility test keeps a radar-only secondary contact out of the top class on
+// a stale contact list, the same reason the acquisition recheck above re-reads
+// present sight.
+//
+// The commander class is suspended for now (user, 2026-12-31): with an open map
+// a commander is visible from anywhere, and ranking it first turned the group
+// around to chase it. A commander is ranked as the armed unit it is; the
+// constant is kept for the day the rule comes back.
+func modernTargetClass(target *units.Unit, visible bool) int {
+	if target.Flags&units.ArmedStatus != 0 {
+		return modernClassArmed
+	}
+	return modernClassOther
+}
+
 // modernKillScale weights a target's threat by how soon this slot removes it:
 // the whole shots its health needs, after the reliable incoming fire already
 // promised, times the slot's reload. A threat that dies sooner stops firing
@@ -547,6 +576,7 @@ func (*ModernRules) SelectTarget(s *Service, q *TargetQuery) (pool.Handle, bool)
 	var bestOverage, retainedOverage bool
 	var bestBlocked, retainedBlocked bool
 	var bestCovered, retainedCovered bool
+	var bestClass, retainedClass int
 	air := s.airTargetContext(q)
 	consider := func(c Candidate, extra bool) {
 		target := q.World.Unit(c.Handle)
@@ -602,24 +632,57 @@ func (*ModernRules) SelectTarget(s *Service, q *TargetQuery) (pool.Handle, bool)
 		}
 		score = modernKillScale(score, s.effectiveDamage(q.Slot.Weapon, target, q.Shooter), q.Slot.Weapon, target, incoming)
 		score = score * modernHitFactor(q.Slot.Weapon, q.Shooter, target) / 1024
+		// Join fire rather than spread it: a contact friendly fire is already
+		// landing on, and will not sink from it within this shot, is worth a
+		// small edge over an untouched equal. The edge is under the 25%
+		// retention margin below, so it decides between otherwise equal
+		// candidates without pulling a unit off the target it holds.
+		if incoming > 0 && !overage {
+			score = score * 9 / 8
+		}
 		// An aircraft looking for work ranks a target other aircraft of its
 		// side are already expected to destroy below every other candidate.
 		covered := air.sight && airCovered(air.claims, target)
 		dx, dz := q.Shooter.X.Int()-target.X.Int(), q.Shooter.Z.Int()-target.Z.Int()
 		distance := int64(dx)*int64(dx) + int64(dz)*int64(dz)
 		blocked := s.modernTargetObstructed(q, target)
-		if best == 0 || (bestBlocked && !blocked) || (bestBlocked == blocked && ((bestCovered && !covered) || (bestCovered == covered &&
-			(score > bestScore || (score == bestScore && (distance < bestDistance || (distance == bestDistance && c.Handle < best))))))) {
+		class := modernTargetClass(target, visible)
+		// The rank order is the existing one — a clear shot before an
+		// obstructed one, an uncovered target before one this side's aircraft
+		// already have, then the higher score, the nearer of two equals, and the
+		// lower handle — with the Modern priority class between obstruction and
+		// air coverage (DESIGN_WEAPONS_PROJECTILES "Modern focus fire and the
+		// commander rule").
+		beats := false
+		switch {
+		case best == 0:
+			beats = true
+		case blocked != bestBlocked:
+			beats = !blocked
+		case class != bestClass:
+			beats = class > bestClass
+		case bestCovered != covered:
+			beats = !covered
+		case score != bestScore:
+			beats = score > bestScore
+		case distance != bestDistance:
+			beats = distance < bestDistance
+		default:
+			beats = c.Handle < best
+		}
+		if beats {
 			best, bestScore, bestDistance = c.Handle, score, distance
 			bestOverage = overage
 			bestBlocked = blocked
 			bestCovered = covered
+			bestClass = class
 		}
 		if q.Slot.Target.Kind == units.TargetUnit && q.Slot.Target.Unit == c.Handle {
 			retained, retainedScore = c.Handle, score
 			retainedOverage = overage
 			retainedBlocked = blocked
 			retainedCovered = covered
+			retainedClass = class
 		}
 	}
 	for _, c := range q.Candidates {
@@ -639,7 +702,9 @@ func (*ModernRules) SelectTarget(s *Service, q *TargetQuery) (pool.Handle, bool)
 	// margin: an otherwise preferred non-overage alternative may take over.
 	// A physically obstructed target likewise cannot pin a clear alternative;
 	// when both are blocked, the ordinary retention margin still prevents churn.
-	if retained != 0 && retainedBlocked == bestBlocked && retainedCovered == bestCovered && !(retainedOverage && !bestOverage) && bestScore*4 <= retainedScore*5 {
+	// A higher priority class is not a margin decision: a held ordinary contact
+	// cannot pin a commander, and a held unarmed one cannot pin an armed one.
+	if retained != 0 && retainedClass == bestClass && retainedBlocked == bestBlocked && retainedCovered == bestCovered && !(retainedOverage && !bestOverage) && bestScore*4 <= retainedScore*5 {
 		best = retained
 	}
 	if air.sight && bestCovered {

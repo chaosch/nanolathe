@@ -1875,6 +1875,13 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
 		} else {
 			q.PurgeUnprotected()
 			q.DropLeadingAutoOps()
+			// A hand order ends the fight the unit picked up on its own. The
+			// replacement purge removes the record; the aim and the danger
+			// memory the engagement installed survive it, and a formation
+			// march re-issued mid-fight would otherwise keep tracking the
+			// opponent it was already shooting at
+			// (orders.ClearAutomaticEngagement).
+			orders.ClearAutomaticEngagement(u)
 		}
 		n := orders.NewNodeForOrder(id, targetHandle, gx, gy, gz, tick, u.Handle, c.Order.Queued)
 		if trackedMove {
@@ -1885,6 +1892,23 @@ func (s *Session) applyBoundOrder(b *boundCommand, tick uint32) CommandOutcome {
 		q.Push(id, n)
 		if target == nil && !c.Order.Queued && id == orders.Lookup("Move_Ground") {
 			moved, movedOwner = append(moved, h), u.Owner
+		}
+		// A drag gestures its own destinations: AssignedPosition marks a
+		// per-actor point the player drew, which is the march the Modern
+		// commander hunt answers. Any other move — a contextual right click, a
+		// queued one — is the player's own order and is left alone
+		// (internal/session/commander_hunt.go).
+		if c.Order.AssignedPosition && !c.Order.Queued && id == orders.Lookup("Move_Ground") {
+			if s.formationMarches == nil {
+				s.formationMarches = make(map[pool.Handle]uint32, 8)
+			}
+			s.formationMarches[u.Handle] = n.CreationTick
+		} else if !c.Order.Queued {
+			// Any other hand order takes the unit out of the drawn command, and
+			// its membership goes with it: the kept line drops the unit, and
+			// shows nothing once the last one has left
+			// (FormationMarchActive, cmd/nanolathe/battle_command_drag.go).
+			delete(s.formationMarches, u.Handle)
 		}
 	}
 	if len(moved) > 1 && s.Movement != nil {

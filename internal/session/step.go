@@ -120,6 +120,12 @@ func (s *Session) phaseOrders(tick uint32) {
 	// pump runs, so a job issued on this tick is advanced by this tick's pump
 	// [DESIGN_TRANSPORT_ROUTES §7].
 	s.stepTransportRoutes(tick)
+	// The commander hunt is suspended for now (user, 2026-12-31): with an open
+	// map or a shared radar every commander on the map counts as seen, and the
+	// whole marching group turns away to chase one. The seam is kept
+	// (commander_hunt.go) so the rule can be switched back on:
+	//
+	//	s.stepCommanderHunt(tick)
 	s.stepPlayerPhase(tick)
 	s.recordPhase("phase5-orders", tick)
 }

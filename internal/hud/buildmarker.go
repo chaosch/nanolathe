@@ -31,6 +31,10 @@ const (
 const (
 	GhostColorLegal   = 10
 	GhostColorIllegal = 4
+	// AttackLineColor is the palette's red, which the drawn attack-formation
+	// line takes: the red of the queue overlay's own attack family (4 is the
+	// dark red, 12 the red). It is not a retail ghost colour.
+	AttackLineColor = 12
 	// GhostColorClearance is construction kickout's legal colour for a site
 	// accepted only because the player's own units occupy it (community patch
 	// engine CP-CON-1). It is not a retail colour.

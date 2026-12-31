@@ -302,6 +302,53 @@ func clearAutonomousSlotTargets(u *units.Unit) {
 	}
 }
 
+// ClearAutomaticEngagement ends every engagement the unit took up on its own at
+// the moment the player hands it a new primary order. The producers that fight
+// without being told — the auto-engage family, the Modern danger response, the
+// retaliation edge — leave their own provenance on the record they insert
+// (MarkAutomaticAttack, q.danger.response), and those records are not the ones
+// a replacement purge spares: they sit at the head, get purged by the next
+// order, and yet the aim a fired weapon installed on its slot survives the
+// purge, so a unit told to march on keeps tracking and turning on the opponent
+// it was already fighting.
+//
+// The hand order is the one that must run, so every reading of the old fight
+// goes with the record that started it: the tagged records are unlinked through
+// the ordinary removal, the remembered danger that would re-arm the Modern
+// response is dropped, the slots autonomous aiming held are handed back, and
+// the weapon build targets that pointed at a record are cleared.
+//
+// Explicit attack, suppress and command-fire records stay, and so does a
+// `Guard_NoMove` standing record: those are the player's own instruction or the
+// unit's idle default, not an engagement it took up by itself.
+func ClearAutomaticEngagement(u *units.Unit) {
+	if u == nil {
+		return
+	}
+	q := QueueOfUnit(u)
+	if q == nil {
+		return
+	}
+	// BeforeCommand's own cleanup, run here because the caller inserts the hand
+	// order afterwards and the stale response must not be able to answer the
+	// new order in between.
+	q.finishDangerResponse()
+	q.danger = dangerState{}
+	released := false
+	records := append([]*Node(nil), q.primary...)
+	for _, r := range records {
+		if r == nil || !r.automaticAttack || q.indexOfPrimary(r) < 0 {
+			continue
+		}
+		released = true
+		q.unlinkPrimary(r)
+	}
+	if released {
+		clearWeaponBuildTargets(u)
+	}
+	clearAutonomousSlotTargets(u)
+}
+
 // ---------------------------------------------------------------------------
 // Cloak_On / Cloak_Off [04 R-ORD-01 §2]
 // ---------------------------------------------------------------------------

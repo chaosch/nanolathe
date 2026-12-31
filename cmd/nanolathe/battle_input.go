@@ -203,6 +203,9 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 		return
 	}
 	b.updateResourceQueueFeedback(cl)
+	// The drawn command follows its units: the line drops whoever left it and
+	// goes away with the last one (battle_command_drag.go).
+	b.pruneFormationLine()
 	// The routes a creation could not name land on the line that issued them
 	// as soon as the frame publishes the identity the table handed out.
 	if f, ok := b.currentSnapshot(); ok && f != nil {
@@ -490,6 +493,21 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	// through to plain selection instead of being swallowed here, so the
 	// player can still pick carriers first and keep the armed latch.
 	pressLatch := b.battleState().Input.Latch
+	// A press that lands on a kept attack-formation line selects the units the
+	// line was issued to: the shape is the command's record on the map, so
+	// picking it is the same gesture as picking the group it commands. The
+	// press is what has to carry this, not the release — the release is only a
+	// click when it kept the press cell and the deadline, and a hand that
+	// wobbles by a cell would otherwise turn the same press into an empty box
+	// that clears the selection [07 R-CAM-01 §14]. The captured bit keeps the
+	// rest of the pair off the box and the contextual order, exactly as it does
+	// for a press a build placement already consumed.
+	if mouse.Pressed(input.MouseButtonLeft) && pressLatch == input.LatchNormal && !b.battleState().Input.DragActive && !b.battleState().PlacementArmed() {
+		if b.selectFormationLineAt(cl, mx, my) {
+			b.battleState().Input.PlaceCaptured = true
+			return
+		}
+	}
 	twoBoxLatch := pressLatch == input.LatchPickup || pressLatch == input.LatchUnload
 	if mouse.Pressed(input.MouseButtonLeft) && pressLatch != input.LatchNormal && !twoBoxLatch {
 		issued := false

@@ -202,6 +202,27 @@ type Catalog struct {
 // It also sorts the model catalog case-insensitively before caching per-unit-type
 // pointer [03 §2.4] C13 and computes Catalog.Hash over canonical bytes including
 // defaults, independent of map iteration, identical across two runs (I1) [02 §5] C12.
+// markSideCommanders marks each definition a side names as its commander. The
+// name is the side record's own identity check [08 R-SKIR-01 §3], and it is the
+// only one stock content carries: ARMCOM's fbi authors no `commander` key, so
+// the authored bit alone would leave every stock commander unidentified. A name
+// with no definition is skipped — a mod may name a unit it did not ship — and a
+// definition already authored as a commander keeps its bit.
+func markSideCommanders(units map[string]*UnitDef, sides []*SideDef) {
+	for _, side := range sides {
+		if side == nil {
+			continue
+		}
+		key := CanonicalKey(strings.TrimSpace(side.Commander))
+		if key == "" {
+			continue
+		}
+		if def, ok := units[key]; ok && def != nil {
+			def.Commander = true
+		}
+	}
+}
+
 func Compile(fs vfs.FSOps) (*Catalog, error) {
 	return CompileWithOptions(fs, Options{})
 }
@@ -390,6 +411,12 @@ func CompileWithOptions(fs vfs.FSOps, opts Options) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// The commander identity retail uses is the side record's Commander name,
+	// not the definition's authored `commander` key [08 R-SKIR-01 §3]. Apply it
+	// here, where the compiler holds both halves, so a consumer that only ever
+	// sees a definition reads the same answer the side rule does.
+	markSideCommanders(units, sides)
 
 	// Manifest: vfs.ManifestHash() for identity [PLAN 02].
 	manifest, _ := manifestHashFor(fs)

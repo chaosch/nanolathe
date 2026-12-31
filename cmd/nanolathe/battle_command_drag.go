@@ -349,9 +349,27 @@ func (b *battleSession) serviceCommandDrag(in *input.State, cl *client.Client, m
 				points[i] = dragPoint{int32(v.X.Floor()), int32(v.Z.Floor())}
 			}
 			goals := dragAssignDestinations(points, dragSamplePath(d.path, len(actors)))
+			// The drawn line gives every actor its own point to walk to and
+			// nothing else: the points are destinations, never targets. What the
+			// group shoots on the way is the autonomous fire of the tick loop,
+			// and which of its contacts it prefers belongs to the targeting
+			// policy (Modern target priority, including the commander rule).
 			for i, p := range goals {
 				pos := dragGroundPosition(cl, p)
 				_ = b.DispatchOrderCommand(session.HumanOrderCommand{Handles: []pool.Handle{actors[i]}, Code: hud.LatchToCode(input.LatchMove), Position: pos, Queued: modifiers.Shift, AssignedPosition: true})
+			}
+			if d.latch == input.LatchAttack {
+				// An armed formation fights its way along the line, so the same
+				// press puts it on fire at will — the FIREORD value 2 the panel's
+				// own gadget sends. The stance is transmitted after the march
+				// because a non-queued move purges the queue and would drop a
+				// stance record queued ahead of it; that record then head-inserts
+				// ahead of the march and completes on the next pump.
+				b.dispatchFireAtWill(actors)
+				// The line stays on the map after the release, and another
+				// attack drag replaces it: the shape is the command's own record
+				// for the player, kept where the gesture left it.
+				b.rememberFormationLine(d.path, dragSamplePath(d.path, len(actors)), actors)
 			}
 		}
 	}
@@ -613,6 +631,21 @@ func (b *battleSession) dragMoveActors(f *committedframe.Frame) []pool.Handle {
 	return out
 }
 
+// dispatchFireAtWill puts the gesture's actors on fire at will — FIREORD value
+// 2, sent through the same standing-order record the panel's own gadget sends
+// [04 R-STANCE-01 §5]. That broadcast skips a unit whose definition lacks fire
+// standing orders, exactly as a panel press would, so a mixed selection puts
+// the units that accept the stance on it and leaves the rest alone.
+func (b *battleSession) dispatchFireAtWill(actors []pool.Handle) {
+	if b == nil || len(actors) == 0 {
+		return
+	}
+	_ = b.enqueueHumanCommand(session.HumanCommand{
+		Kind:   session.HumanStance,
+		Stance: session.HumanStanceCommand{Handles: slices.Clone(actors), Fire: true, Value: 2},
+	})
+}
+
 func (b *battleSession) dragAreaTargets(f *committedframe.Frame, d *battleCommandDrag) []session.HumanOrderTarget {
 	if f == nil {
 		return nil
@@ -783,13 +816,347 @@ func (b *battleSession) drawCommandDrag(cl *client.Client) {
 			mark(target.Position)
 		}
 	} else {
+		// An attack march paints in the palette's red, the colour every attack
+		// order's line takes; the other formation drags keep the move green.
+		color := green
+		if d.latch == input.LatchAttack {
+			color = cl.GUIColor(hud.AttackLineColor)
+		}
 		for i := 1; i < len(d.path); i++ {
-			b.dragLine(cl, d.path[i-1], d.path[i], green)
+			b.dragLine(cl, d.path[i-1], d.path[i], color)
 		}
 		for _, p := range dragSamplePath(d.path, len(b.dragMoveActors(presented))) {
 			mark(dragGroundPosition(cl, p))
 		}
 	}
+}
+
+// formationLine is one released attack-formation line kept on the map: the
+// cells as drawn, the points the gesture handed out, and the units it was
+// issued to. It is presentation state only — the simulation never reads it.
+//
+// A line belongs to the command that drew it, not to the map: another attack
+// drag adds its own line and leaves this one alone, and a line goes away when
+// the last of its units does (pruneFormationLine).
+type formationLine struct {
+	path   []dragPoint
+	points []dragPoint
+	actors []pool.Handle
+	// hot marks the line the current selection is the line's own units: the
+	// click that reselects a drawn command leaves it glowing until something
+	// else is selected.
+	hot bool
+}
+
+// rememberFormationLine keeps the gesture's shape for the redraw and the click
+// test. A line belongs to the group it was drawn for, so the map shows one line
+// per attacking group: the units this command has just taken over leave the
+// lines they were on — a group drawing again replaces its own line instead of
+// stacking a second one — and a line left with no units goes with them. Another
+// group's line is not this command's business and stays as it is.
+func (b *battleSession) rememberFormationLine(path, points []dragPoint, actors []pool.Handle) {
+	if b == nil || len(path) < 2 || len(actors) == 0 {
+		return
+	}
+	issuing := make(map[pool.Handle]struct{}, len(actors))
+	for _, h := range actors {
+		issuing[h] = struct{}{}
+	}
+	kept := b.formations[:0]
+	for _, line := range b.formations {
+		if line == nil {
+			continue
+		}
+		live := line.actors[:0]
+		for _, h := range line.actors {
+			if _, taken := issuing[h]; !taken {
+				live = append(live, h)
+			}
+		}
+		line.actors = live
+		if len(live) == 0 {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	b.formations = append(kept, &formationLine{
+		path:   slices.Clone(path),
+		points: slices.Clone(points),
+		actors: slices.Clone(actors),
+	})
+}
+
+// drawFormationLine paints every kept line on the ground, in the same red the
+// gesture painted while it was dragged, with the point marks it handed out, so
+// what stays on the map is the command the player drew. It is a ground decal
+// like the allied ink and the route boxes — the client's terrain pass
+// (SetGroundMarkHook) calls it — so it is projected with the terrain and a unit
+// walking over it covers it instead of the line floating above the world.
+//
+// A line under the current selection glows: the click that takes a drawn
+// command back takes its line with it (selectFormationLineAt).
+func (b *battleSession) drawFormationLine(cl *client.Client) {
+	if b == nil || cl == nil || b.cam == nil || len(b.formations) == 0 {
+		return
+	}
+	red := uint8(cl.GUIColor(hud.AttackLineColor))
+	glow := uint8(cl.GUIColor(hud.MarkerOuterSelected))
+	width, height := cl.RecordSize()
+	for _, line := range b.formations {
+		if line == nil || len(line.path) < 2 {
+			continue
+		}
+		for i := 1; i < len(line.path); i++ {
+			stampGroundEdge(cl, line.path[i-1], line.path[i], red, formationLineHalf, width, height)
+			if line.hot {
+				stampGroundEdge(cl, line.path[i-1], line.path[i], glow, formationGlowHalf, width, height)
+			}
+		}
+		for _, p := range line.points {
+			mark := routeProjectGround(cl, p)
+			if mark.X < -formationLineHalf || mark.Y < -formationLineHalf ||
+				mark.X > int32(width)+formationLineHalf || mark.Y > int32(height)+formationLineHalf {
+				continue
+			}
+			stampSegment(cl, mark, mark, red, formationLineHalf)
+		}
+	}
+}
+
+// The drawn command's stroke is a run of square stamps (stampSegment), so its
+// half thickness is the same in both axes: the box edges' run fill thickens
+// vertically only, which made a steep stretch of a long line read thinner than
+// a flat one.
+const (
+	formationLineHalf = 2
+	formationGlowHalf = 3
+)
+
+// stampSegment paints the screen segment p-q as a line of square stamps of the
+// given half thickness. Squares, because a stroke of constant width on a grid of
+// pixels is a disc; stamping keeps a hill-following edge of any slope the same
+// weight, and the overlap between neighbours hides the step of the walk.
+func stampSegment(cl *client.Client, p, q hud.QueuePoint, color uint8, half int32) {
+	if half < 0 {
+		half = 0
+	}
+	size := int(half)*2 + 1
+	x0, y0, x1, y1 := p.X, p.Y, q.X, q.Y
+	dx, dy := x1-x0, y1-y0
+	adx, ady := dx, dy
+	if adx < 0 {
+		adx = -adx
+	}
+	if ady < 0 {
+		ady = -ady
+	}
+	sx, sy := int32(1), int32(1)
+	if dx < 0 {
+		sx = -1
+	}
+	if dy < 0 {
+		sy = -1
+	}
+	err := adx - ady
+	for {
+		cl.UIFillRect(int(x0-half), int(y0-half), size, size, color)
+		if x0 == x1 && y0 == y1 {
+			break
+		}
+		e2 := 2 * err
+		if e2 > -ady {
+			err -= ady
+			x0 += sx
+		}
+		if e2 < adx {
+			err += adx
+			y0 += sy
+		}
+	}
+}
+
+// stampGroundEdge paints one edge along the ground: the edge is resampled every
+// dragGroundStep cells so it follows hills instead of cutting a chord across
+// them, and each resampled run is stamped at the same weight. Runs entirely
+// outside the record are skipped, so a long line costs only what shows.
+func stampGroundEdge(cl *client.Client, a, z dragPoint, color uint8, half int32, width, height int) {
+	dx, dz := z.x-a.x, z.z-a.z
+	span := dx
+	if span < 0 {
+		span = -span
+	}
+	if dz < 0 && -dz > span {
+		span = -dz
+	} else if dz > 0 && dz > span {
+		span = dz
+	}
+	steps := span / dragGroundStep
+	if steps < 1 {
+		steps = 1
+	}
+	prev := routeProjectGround(cl, a)
+	for i := int32(1); i <= steps; i++ {
+		p := dragPoint{a.x + dx*i/steps, a.z + dz*i/steps}
+		here := routeProjectGround(cl, p)
+		if segOnScreen(prev, here, width, height) {
+			stampSegment(cl, prev, here, color, half)
+		}
+		prev = here
+	}
+}
+
+// segOnScreen reports whether the segment has any part inside the record: both
+// ends well outside it on the same side cannot cross it.
+func segOnScreen(p, q hud.QueuePoint, width, height int) bool {
+	pad := int32(64)
+	if p.X < -pad && q.X < -pad || p.X > int32(width)+pad && q.X > int32(width)+pad {
+		return false
+	}
+	if p.Y < -pad && q.Y < -pad || p.Y > int32(height)+pad && q.Y > int32(height)+pad {
+		return false
+	}
+	return true
+}
+
+// formationLineTolerance is how far, in UI pixels, a press may land from the
+// kept line and still count as landing on it.
+const formationLineTolerance = 5
+
+// pruneFormationLine drops the units a kept line no longer commands: the ones
+// that died, stopped, or were given another hand order. Membership is the drawn
+// move record, so a unit that fights something on its way stays on the line
+// (session.FormationMarchActive). One unit leaving leaves the line standing for
+// the rest; the last one leaving takes that shape off the map, and the other
+// lines on the map are not its business.
+func (b *battleSession) pruneFormationLine() {
+	if b == nil || len(b.formations) == 0 || b.sess == nil {
+		return
+	}
+	kept := b.formations[:0]
+	for _, line := range b.formations {
+		if line == nil {
+			continue
+		}
+		live := line.actors[:0]
+		for _, h := range line.actors {
+			if b.sess.FormationMarchActive(h) {
+				live = append(live, h)
+			}
+		}
+		line.actors = live
+		if len(live) == 0 {
+			continue
+		}
+		line.hot = b.formationLineHeld(line)
+		kept = append(kept, line)
+	}
+	b.formations = kept
+}
+
+// formationLineHeld reports whether the committed selection is exactly the
+// line's own units. The glow is the selection's, so a box, a click on a single
+// unit or a group number takes it off without any bookkeeping at those sites.
+func (b *battleSession) formationLineHeld(line *formationLine) bool {
+	if b == nil || line == nil || len(line.actors) == 0 {
+		return false
+	}
+	f, ok := b.currentSnapshot()
+	if !ok || f == nil || len(f.Selection.Handles) != len(line.actors) {
+		return false
+	}
+	seen := make(map[pool.Handle]struct{}, len(f.Selection.Handles))
+	for _, h := range f.Selection.Handles {
+		seen[h] = struct{}{}
+	}
+	for _, h := range line.actors {
+		if _, found := seen[h]; !found {
+			return false
+		}
+	}
+	return true
+}
+
+// pointNearSegment reports whether (px, py) lies within tolerance of the
+// screen segment (ax, ay)-(bx, by). It is the click side of the kept line's
+// hit test; the drag's own drawing never reads it.
+func pointNearSegment(px, py, ax, ay, bx, by, tolerance int32) bool {
+	dx, dy := bx-ax, by-ay
+	length := int64(dx)*int64(dx) + int64(dy)*int64(dy)
+	t := int64(0)
+	if length > 0 {
+		t = (int64(px-ax)*int64(dx) + int64(py-ay)*int64(dy)) * 1024 / length
+		if t < 0 {
+			t = 0
+		} else if t > 1024 {
+			t = 1024
+		}
+	}
+	nearX := int64(ax) + int64(dx)*t/1024
+	nearY := int64(ay) + int64(dy)*t/1024
+	ex, ey := int64(px)-nearX, int64(py)-nearY
+	limit := int64(tolerance) * int64(tolerance)
+	return ex*ex+ey*ey <= limit
+}
+
+// formationLineHit reports the kept line whose stroke the UI point (mx, my)
+// lands on, if any. The lines are independent commands, so the press is
+// answered by the one it lands on and leaves the others as they are.
+func (b *battleSession) formationLineHit(cl *client.Client, mx, my int32) *formationLine {
+	if b == nil || cl == nil || b.cam == nil {
+		return nil
+	}
+	for _, line := range b.formations {
+		if line == nil || len(line.path) < 2 {
+			continue
+		}
+		prev := b.dragProject(cl, dragGroundPosition(cl, line.path[0]))
+		for _, p := range line.path[1:] {
+			cur := b.dragProject(cl, dragGroundPosition(cl, p))
+			if pointNearSegment(mx, my, int32(prev.X), int32(prev.Y), int32(cur.X), int32(cur.Y), formationLineTolerance) {
+				return line
+			}
+			prev = cur
+		}
+	}
+	return nil
+}
+
+// selectFormationLineAt is the click side of the kept line: a press that lands
+// on it selects every unit the line was issued to, replacing the selection the
+// way a box does. Units that have since died, been captured or finished are
+// dropped by the frame test, so the click selects what the line still commands.
+// It reports whether the line took the press.
+func (b *battleSession) selectFormationLineAt(cl *client.Client, mx, my int32) bool {
+	line := b.formationLineHit(cl, mx, my)
+	if line == nil {
+		return false
+	}
+	f, ok := b.currentSnapshot()
+	if !ok {
+		return true
+	}
+	handles := make([]pool.Handle, 0, len(line.actors))
+	for _, h := range line.actors {
+		v, found := snapshotUnitByHandle(f, h)
+		if !found || !b.ownSelectableUnit(f, v) {
+			continue
+		}
+		handles = append(handles, h)
+	}
+	if len(handles) == 0 {
+		return true
+	}
+	b.commitSelection(handles, false)
+	b.playRectangleSelectionCue()
+	// The press takes this line with the units: the shape glows while its own
+	// units are what the selection holds, and every other line on the map goes
+	// out (drawFormationLine, pruneFormationLine).
+	for _, other := range b.formations {
+		if other != nil {
+			other.hot = other == line
+		}
+	}
+	return true
 }
 
 // dragProject maps a world position to the UI-space pixel the world overlay

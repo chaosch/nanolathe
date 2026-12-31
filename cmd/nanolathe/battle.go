@@ -307,6 +307,7 @@ type battleSession struct {
 	interfaceType         int
 	resourceQueueFeedback *resourceQueueFeedback // transient modern queue overlay; DESIGN_INTERFACE_HUD_INPUT §3.10
 	modernDrag            *battleCommandDrag     // modern command capture; DESIGN_INTERFACE_HUD_INPUT §3.11
+	formations            []*formationLine       // the released attack-formation lines kept on the map, one per drawn command (battle_command_drag.go)
 	// The transport route list: the HUD panel owns the pairs, not the units the
 	// player happens to have selected (battle_route_panel.go). routeArmedRow is
 	// the line the next box gesture belongs to, routePendingRow the line waiting
@@ -960,6 +961,10 @@ func installBattleClient(cl *client.Client, b *battleSession) {
 		// the ground and paints the ends still being drawn, so a box shows up on
 		// the frame its own drag ends.
 		b.drawTransportRoutesVisible(cl, cur)
+		// The kept attack-formation line is a ground decal of the same kind: it
+		// is projected with the terrain and units walk over it
+		// (battle_command_drag.go drawFormationLine).
+		b.drawFormationLine(cl)
 	})
 	// The detail-art provider is installed with the terrain it belongs to and
 	// cleared by the SetTerrain(nil) of teardown (DESIGN_GPU_RENDERER §14.3).

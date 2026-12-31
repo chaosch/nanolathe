@@ -416,11 +416,14 @@ func TestCommandDragAttackMarchKeepsTheFormationMove(t *testing.T) {
 	dragInput(b, cl, 300, 300, input.MouseButtonLeft, "held", input.Modifiers{})
 	dragInput(b, cl, 400, 300, input.MouseButtonLeft, "release", input.Modifiers{})
 	cmds := b.sess.PendingHumanCommands()
-	if len(cmds) != len(handles) {
+	// One move per actor, then the stance broadcast that puts the whole group on
+	// fire at will — the stance after the moves, because a replacing move purges
+	// the queue an earlier stance record would sit in.
+	if len(cmds) != len(handles)+1 {
 		t.Fatalf("commands: %+v", cmds)
 	}
 	goals := map[dragPoint]bool{}
-	for _, c := range cmds {
+	for _, c := range cmds[:len(handles)] {
 		if c.Kind != session.HumanOrder || c.Order.Code != int(input.LatchMove) || len(c.Order.Handles) != 1 || !c.Order.AssignedPosition {
 			t.Fatalf("command: %+v", c)
 		}
@@ -428,6 +431,10 @@ func TestCommandDragAttackMarchKeepsTheFormationMove(t *testing.T) {
 	}
 	if len(goals) != 3 {
 		t.Fatalf("coincident goals: %+v", goals)
+	}
+	stance := cmds[len(handles)]
+	if stance.Kind != session.HumanStance || !stance.Stance.Fire || stance.Stance.Value != 2 || len(stance.Stance.Handles) != len(handles) {
+		t.Fatalf("fire at will: %+v", stance)
 	}
 	if goals[dragPoint{350, 250}] {
 		t.Fatal("curve collapsed to chord")
