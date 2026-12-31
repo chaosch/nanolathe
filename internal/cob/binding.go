@@ -340,6 +340,23 @@ func bindStrict(fs vfs.FSOps, req BindingRequest, authority *checkpoint.BindingA
 	return binding, nil
 }
 
+// COBPieceOf resolves a MODEL piece index back to the COB piece that owns it,
+// the inverse of PieceMap. It is for callers that walk the model's own piece
+// hierarchy -- a carrier's attachment points, for one -- and still have to
+// compose through the COB index the locator takes. A model piece no script
+// piece owns has no answer and reports false [03 §2.4] C21.
+func (b *Binding) COBPieceOf(modelPiece int) (int, bool) {
+	if b == nil || b.Model == nil || b.VM == nil || modelPiece < 0 || modelPiece >= len(b.Model.Pieces) {
+		return 0, false
+	}
+	b.prepareModelToCob()
+	cobPiece := b.modelToCob[modelPiece]
+	if cobPiece < 0 || int(cobPiece) >= len(b.VM.Pieces) {
+		return 0, false
+	}
+	return int(cobPiece), true
+}
+
 // ComposePiece is retail's piece locator [03 R-RAST-01 §8]: the one routine
 // every simulation consumer of a piece position goes through. COB piece
 // indices are not model indices: PieceMap is the link produced by the strict

@@ -392,6 +392,51 @@ func TestCommandDragFormationUsesCurveAndIndividualActors(t *testing.T) {
 	}
 }
 
+// The armed attack shares the freehand gesture: the drawn line is a march the
+// group closes onto, so every actor gets the ordinary move to its own point on
+// it — the shape forms as they walk, and no point on the curve is attacked.
+func TestCommandDragAttackMarchKeepsTheFormationMove(t *testing.T) {
+	b, cl, _, builder := resourceFixture(t, false)
+	def := b.cat.Units["armcons"]
+	handles := []pool.Handle{builder}
+	for i := 0; i < 2; i++ {
+		h, err := b.sess.Units.Create(def, 0, numeric.FixedFromInt(int64(180+i*40)), 0, 160<<16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handles = append(handles, h)
+	}
+	b.sess.Step(b.sess.Clock.ScaledAnchor + 1)
+	if err := b.enqueueSelectionCommand(session.HumanCommand{Kind: session.HumanSelectionReplace, Selection: session.HumanSelectionCommand{Handles: handles}}); err != nil {
+		t.Fatal(err)
+	}
+	b.sess.Step(b.sess.Clock.ScaledAnchor + 1)
+	b.battleState().SetLatch(input.LatchAttack)
+	dragInput(b, cl, 300, 200, input.MouseButtonLeft, "press", input.Modifiers{})
+	dragInput(b, cl, 300, 300, input.MouseButtonLeft, "held", input.Modifiers{})
+	dragInput(b, cl, 400, 300, input.MouseButtonLeft, "release", input.Modifiers{})
+	cmds := b.sess.PendingHumanCommands()
+	if len(cmds) != len(handles) {
+		t.Fatalf("commands: %+v", cmds)
+	}
+	goals := map[dragPoint]bool{}
+	for _, c := range cmds {
+		if c.Kind != session.HumanOrder || c.Order.Code != int(input.LatchMove) || len(c.Order.Handles) != 1 || !c.Order.AssignedPosition {
+			t.Fatalf("command: %+v", c)
+		}
+		goals[dragPoint{int32(c.Order.Position.X.Floor()), int32(c.Order.Position.Z.Floor())}] = true
+	}
+	if len(goals) != 3 {
+		t.Fatalf("coincident goals: %+v", goals)
+	}
+	if goals[dragPoint{350, 250}] {
+		t.Fatal("curve collapsed to chord")
+	}
+	if b.battleState().Input.DragActive {
+		t.Fatal("attack march became box selection")
+	}
+}
+
 func TestCommandDragAreaReleaseProducesOneBatch(t *testing.T) {
 	b, cl, _, builder := resourceFixture(t, false)
 	f, _ := b.currentSnapshot()

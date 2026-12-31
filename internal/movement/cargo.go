@@ -276,7 +276,32 @@ func (s *System) syncCarriedUnit(w *units.World, cargo *units.Unit) {
 	// [04 R-FAC-02 §1][04 R-REV-02].
 	hangX, hangY, hangZ := carrier.X, carrier.Y, carrier.Z
 	pieceRoll, pieceHeading, piecePitch := uint16(0), uint16(0), uint16(0)
-	if piece := cargo.Attachment.AttachPiece; piece >= 0 {
+	// A deck that holds several pieces hangs each one on its own hardpoint of
+	// the hull; a deck of one, or a hull that offers a single point, keeps the
+	// one attach piece the recorded link names.
+	piece := cargo.Attachment.AttachPiece
+	if held, ok := s.transportHoldPiece(carrier, cargo, piece); ok {
+		piece = held
+	}
+	// A hull that declares a run of hardpoints is a hull whose own load script
+	// lifts each piece instead of leaving it on the hull's plane: CORMAT runs
+	// `attach-unit stored_unit to linkN` and then `move linkN to y-axis 0 - h
+	// NOW`, `h = get UNIT_HEIGHT` (scripts/cormat.bos, LoadInUnit), and
+	// `get UNIT_HEIGHT` is the definition's model bounding-box maximum Y
+	// [04 R-MOV-03 §5] -- the same word the engine keeps as `ModelTopFixed`.
+	// The engine takes over the attach on those decks, so it applies the same
+	// lowering; otherwise the whole piece stands on the hull's plane and the
+	// deck reads as cargo stacked on the fuselage rather than set into it.
+	// Only a carrier that loads at all is asked: a landing pad's guests and a
+	// factory's product compose on their own points, and their decks are not
+	// this script's lowering either.
+	belly := false
+	if carrier.Def != nil && carrier.Def.CanLoad {
+		if _, ok := s.transportHoldRun(carrier, cargo.Attachment.AttachPiece); ok {
+			belly = true
+		}
+	}
+	if piece >= 0 {
 		if binding := carrier.COBBinding(); binding != nil {
 			if origin, ok := binding.ComposePiece(piece, carrier.Move.Heading, carrier.Move.Pitch, carrier.Move.Bank); ok {
 				// ComposePiece returns the locator's world offset
@@ -299,6 +324,9 @@ func (s *System) syncCarriedUnit(w *units.World, cargo *units.Unit) {
 				pieceRoll, pieceHeading, piecePitch = state.RotZ, state.RotY, state.RotX
 			}
 		}
+	}
+	if belly && cargo.Def != nil {
+		hangY = hangY.Sub(numeric.Fixed(cargo.Def.ModelTopFixed))
 	}
 	cargo.X, cargo.Y, cargo.Z = hangX, hangY, hangZ
 	if cargo.Def != nil && cargo.Def.Floater {
