@@ -75,7 +75,10 @@ func (s *Session) publishCommunityHUD(u *units.Unit) frame.UnitHUDView {
 			}
 		}
 	}
-	out.TransportCapacity = uint32(u.Def.TransportCapacity)
+	// The denominator is the same deck every count gate asks, so the lamp never
+	// reads fuller than the load rule allows: CORTSHIP shows 18/24, not 18/5.
+	limit := u.Def.TransportCountLimit()
+	out.TransportCapacity = uint32(limit)
 	out.SingleUnitFlyingTransport = u.Def.CanFly
 	if s.Units != nil {
 		for _, handle := range u.Attachment.Cargo {

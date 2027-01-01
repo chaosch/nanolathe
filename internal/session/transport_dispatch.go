@@ -334,20 +334,21 @@ func (s *Session) routeNextLoad(r *orders.TransportRoute, carrier *units.Unit, d
 }
 
 // routeDeckFull is reject 3 of the nine [movement.CanTransport] as the fast leg
-// applies it: the carried count against the deck the definition declares.
+// applies it: the carried count against the deck the definition declares, asked
+// through content.UnitDef.TransportCountLimit -- the authored
+// `transportmaxunits` when there is one, else `transportcapacity`.
 //
 // It is applied here and not inside orders.TransportCandidateFits because the
-// two legs answer to different masters. On the retail leg the deck is the
-// carrier script's and the script counts for itself -- a stock CORTSHIP
-// declares five and links seven or eight -- so a count test there would cut a
-// script short. On the fast leg the engine links the pieces itself, so nothing
-// else can stop it: a Mayhem CORTSHIP with no count in its script filled
-// thirty-five cormist and never left the lamp.
+// two legs answer to different masters. On the retail leg the piece reaches the
+// deck through the carrier's own script, so the count that stops it belongs to
+// the load order's resolution; on the fast leg the engine links the pieces
+// itself and nothing else can stop it: a Mayhem CORTSHIP with no count in its
+// script filled thirty-five cormist and never left the lamp.
 func routeDeckFull(carrier *units.Unit) bool {
 	if carrier == nil || carrier.Def == nil {
 		return false
 	}
-	deck := int(carrier.Def.TransportCapacity)
+	deck := carrier.Def.TransportCountLimit()
 	return deck > 0 && len(carrier.Attachment.Cargo) >= deck
 }
 

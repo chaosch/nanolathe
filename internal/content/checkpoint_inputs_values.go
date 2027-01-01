@@ -83,6 +83,7 @@ func sameCheckpointInputUnit(a, b *UnitDef) bool {
 		a.CruiseAlt == b.CruiseAlt &&
 		a.TransportSize == b.TransportSize &&
 		a.TransportCapacity == b.TransportCapacity &&
+		a.TransportMaxUnits == b.TransportMaxUnits &&
 		a.BuildAngle == b.BuildAngle &&
 		a.BuildDistance == b.BuildDistance &&
 		a.SortBias == b.SortBias &&

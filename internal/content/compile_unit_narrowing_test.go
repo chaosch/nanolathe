@@ -52,6 +52,7 @@ func TestUnitRecordStoreWidths(t *testing.T) {
 	// 70000 & 0xFFFF = 4464; 300 & 0xFF = 44; 40000 as a signed word = -25536.
 	u := compileOneUnit(t, `
 TurnRate=70000; WaterLine=300; TransportSize=300; TransportCapacity=-1;
+TransportMaxUnits=300;
 MakesMetal=256; WorkerTime=-1; HealTime=70000; BuildTime=70000;
 CruiseAlt=40000; BuildAngle=40000; BuildDistance=70000; SortBias=70000;
 ManeuverLeashLength=-1; AttackRunLength=70000; KamikazeDistance=-1;
@@ -66,6 +67,7 @@ RadarDistanceJam=40000; SonarDistanceJam=70000;`)
 		{"waterline", u.Waterline, 44},
 		{"transportsize", u.TransportSize, 44},
 		{"transportcapacity", u.TransportCapacity, 255},
+		{"transportmaxunits", u.TransportMaxUnits, 44},
 		{"makesmetal", u.MakesMetal, 0},
 		{"workertime", u.WorkerTime, 65535},
 		{"healtime", u.HealTime, 4464},

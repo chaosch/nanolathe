@@ -95,15 +95,18 @@ const (
 
 // routeHoldOpen reports whether a hull's hold can take another piece at all.
 //
-// Only one gate remains, and it is the air load executor's: a flying carrier
-// must present an EMPTY cargo list, so every aircraft is capped at one piece
-// per trip whatever its `transportcapacity` reads [04 §10.2]. There is no
-// engine capacity test for anything else -- a ground carrier's load is the
-// carrier script's own business, since `Ground_Pickup` fires the
-// `TransportPickup` callback and the COB attach commit tests only liveness and
-// ownership [04 R-AIR-01 §9][04 R-COB-03 §5]. Stock CORTSHIP authors
-// `transportcapacity=5` and carries seven or eight cormist for exactly that
-// reason: the deck is the script's.
+// Two gates, and they answer different questions.
+//   - A flying carrier must present an EMPTY hold, the air load executor's
+//     fourth entry gate [04 §10.2]: an aircraft lifts one piece a trip. This is
+//     what caps ARMATLAS, which declares a capacity of 5 and a maxunits of 1.
+//   - Every carrier's declared deck caps it: content.UnitDef.TransportCountLimit,
+//     the larger of `transportmaxunits` and `transportcapacity`. It is asked
+//     here as well as in the candidate scan because the scan is not the only way
+//     a piece can come aboard: a carrier whose script answers the pickup
+//     callback puts the piece on the deck itself, and a hold that keeps asking
+//     past its deck is what filled a five-capacity hull with eighteen pieces and
+//     then never left the lamp. CORTSHIP declares 24 and the hull really holds
+//     24; a definition that declares no deck keeps its script's own.
 func routeHoldOpen(u *units.Unit) bool {
 	if u == nil || u.Def == nil || !u.Def.CanLoad {
 		return false
@@ -111,14 +114,7 @@ func routeHoldOpen(u *units.Unit) bool {
 	if u.Def.CanFly && len(u.Attachment.Cargo) > 0 {
 		return false
 	}
-	// The deck is reject 3 of the nine [movement.CanTransport] and it is asked
-	// here as well as in the candidate scan, because the scan is not the only
-	// way a piece can come aboard: a carrier whose script answers the pickup
-	// callback puts the piece on the deck itself, and a hold that keeps asking
-	// past its declared capacity is what filled a five-deck hull with eight
-	// pieces and then never left the lamp. A definition that declares no count
-	// keeps its script's own deck.
-	if deck := int(u.Def.TransportCapacity); deck > 0 && len(u.Attachment.Cargo) >= deck {
+	if deck := u.Def.TransportCountLimit(); deck > 0 && len(u.Attachment.Cargo) >= deck {
 		return false
 	}
 	return true
@@ -2755,19 +2751,20 @@ func routeScriptPair(u *units.Unit) (pickup, unload string, ok bool) {
 
 // routeAttachBatch moves one piece onto the carrier's deck.
 //
-// There is no capacity test on this path, because retail has none: the hold is
-// as big as the carrier's script makes it.
-//   - A FLYING carrier takes its piece by engine. Retail's AIR executor moves
-//     the cargo itself and no stock aircraft script answers a pickup callback
-//     at all -- ARMATLAS and CORVALK carry zero attach-unit opcodes -- and the
-//     executor's own empty-hold gate is what caps a flying carrier at one
-//     piece per trip [04 §10.2].
-//   - A GROUND or WATER carrier's deck belongs to its script. Retail fires
+// The deck is one number, content.UnitDef.TransportCountLimit -- the larger of
+// `transportmaxunits` and `transportcapacity` -- and it bounds both kinds of
+// carrier:
+//   - A FLYING carrier takes its piece by engine and one piece a trip, because
+//     the load executor refuses a second piece onto a hold that is not empty
+//     [04 §10.2]. No stock single-piece aircraft script answers a pickup
+//     callback at all -- ARMATLAS and CORVALK carry zero attach-unit opcodes.
+//   - A GROUND or WATER carrier's deck belongs to its script: retail fires
 //     `TransportPickup` and waits for the COB attach opcode, whose shared
 //     commit tests only liveness and ownership, never a count or a size
-//     [04 R-AIR-01 §9][04 R-COB-03 §5]. That is why stock CORTSHIP
-//     (`transportcapacity=5`) carries seven or eight cormist and ARMTSHIP
-//     (20) carries seven: the deck is the script's.
+//     [04 R-AIR-01 §9][04 R-COB-03 §5]. A script with no count of its own
+//     therefore never fills, which is why the limit is asked here as well.
+//     CORTSHIP declares 24 through `transportmaxunits` and the hull really
+//     holds 24.
 func (s *Session) routeAttachBatch(u *units.Unit, r *orders.TransportRoute, tick uint32) bool {
 	if s.Units == nil || u.Def == nil || !u.Def.CanLoad {
 		return false

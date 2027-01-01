@@ -244,7 +244,9 @@ func (s *System) legVTOLPickup(u *units.Unit, n *orders.Node, satisfied uint32, 
 //     SIGNED greater than sea level shifted into 16.16;
 //  4. the carrier's cargo-list head must be null — the air-carrier executor
 //     requires an EMPTY cargo list even though general admission only compares
-//     count against capacity.
+//     count against capacity. This is what caps a stock Atlas at one piece a
+//     trip, and it is the reason the deck limit is not the whole answer for an
+//     aircraft whose pieces the engine places.
 //
 // Gate failures one and two share the `Transport mission failed` terminal with
 // result 8; gate three emits that same message directly, also 8; gate four

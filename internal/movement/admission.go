@@ -65,43 +65,34 @@ func (s *System) CanTransport(carrierHandle, candidateHandle pool.Handle, w *uni
 	if !carrier.Def.CanLoad {
 		return AdmissionResult{Allowed: false, Reason: "canload"}
 	}
-	// 3) capacity is the carrier script's business, not the engine's.
+	// 3) the carried count reaches the carrier's declared deck [04 §10.2].
 	//
-	// Retail's gate 3 counts cargo entries against `transportcapacity`
-	// [04 §10.2], but that count lives on the path where the ENGINE performs
-	// the attach. A ground carrier never takes that path: `Ground_Pickup`
-	// fires the carrier's `TransportPickup` callback and waits for the SCRIPT
-	// to attach through the COB transport opcode [04 R-AIR-01 §9], and that
-	// opcode's shared commit tests only liveness and ownership -- no count,
-	// no size [04 R-COB-03 §5]. The stock ships show the split: CORTSHIP
-	// authors `transportcapacity=5` and carries seven or eight cormist, and
-	// ARMTSHIP authors 20 and carries seven, because the deck layout is the
-	// script's, not a number in the FBI.
+	// Retail's gate 3 counts cargo entries against the carrier's deck [04 §10.2].
+	// The deck is TransportCountLimit: the larger of the two counts a definition
+	// declares, `transportmaxunits` and `transportcapacity`. That is the number
+	// the stock data asks for and what reading the capacity alone cannot give:
+	// CORTSHIP writes `transportcapacity=5` beside `transportmaxunits=24` and
+	// carries 24, ARMTSHIP writes 20 and carries 20, ARMATLAS writes 5 beside
+	// `TransMaxUnits=1` and lifts one piece a trip because the load executor
+	// refuses a second piece onto a hold that is not empty. A definition that
+	// authors neither word keeps the writer's own deck, and one that authors only
+	// a capacity keeps exactly the deck it had.
 	//
-	// So no capacity test stood here, and the deck was left entirely to the
-	// script. Mayhem showed where that ends: its CORTSHIP links cormist and
-	// nothing in that script counts them, so a hull took thirty-five and was
-	// still asking for more -- it never filled, so it never left the load lamp.
-	// The gate is restored as this build's own, and it is data-driven: it bites
-	// only on a carrier that declares a count. A definition that authors no
-	// `transportcapacity` keeps the old rule exactly, so the carriers whose
-	// scripts do their own bookkeeping are unchanged.
-	// The declared deck bites a FLYING carrier too, and it is a different gate
-	// from the load executor's empty-hold rule: this one counts against the
-	// deck the definition declares, that one demanded a wholly empty hold. The
-	// air executor's empty hold is gone (transportLoadGates), so the count is
-	// the only thing standing between a stock aircraft and an unbounded hold:
-	// those hulls answer no pickup pair, so nothing but this count limits them.
-	// The gate stays data-driven exactly as it was: a definition that
-	// authors no count keeps the old rule, and a carrier whose script does its
-	// own bookkeeping is unchanged.
-	if deck := int(carrier.Def.TransportCapacity); deck > 0 && len(carrier.Attachment.Cargo) >= deck {
+	// The count sits at the moment the ORDER is resolved, and that placement is
+	// the load: a carrier whose script lifts its pieces itself answers the
+	// `TransportPickup` callback and attaches through the COB transport opcode,
+	// whose shared commit tests only liveness and ownership -- no count, no size
+	// [04 R-AIR-01 §9][04 R-COB-03 §5]. Nothing on that path can stop a hull, so
+	// the refusal has to happen while the clicks are still orders: Mayhem's
+	// CORTSHIP queued thirty-five cormist and never filled, and its script was
+	// never going to say no. Refusing here also means the answer is the same on
+	// every leg -- admission, the fast branch's hold (routeHoldOpen) and its
+	// leave test (routeDeckFull), the candidate scan
+	// (orders.TransportCandidateFits) and the commit re-check in composition all
+	// ask this one function.
+	if deck := carrier.Def.TransportCountLimit(); deck > 0 && len(carrier.Attachment.Cargo) >= deck {
 		return AdmissionResult{Allowed: false, Reason: "transportcapacity"}
 	}
-	// The two paths that cannot reach a script keep their own gate: the air
-	// executor's empty-hold rule is in TransportCandidateFits and the route
-	// dispatcher, and `transportmaxunits` has no retail parser read at all
-	// [fbi.md].
 	// 4) candidate has no mover [04 §10.2][04 R-AIR-01 §12]. The executable
 	// tests the candidate's mover reference itself, and does so BEFORE the size
 	// compare, so a moverless candidate is refused as such rather than as too

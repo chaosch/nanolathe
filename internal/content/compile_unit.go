@@ -179,25 +179,36 @@ type UnitDef struct {
 	CloakCostMoving int32   // cloakcostmoving integer stored as floating default cloakcost just read [02 "Unit record"]
 
 	// Movement and geometry [02 "Unit record"].
-	MaxVelocity         int32 // maxvelocity fixed default 0 [02 "Unit record"]
-	BrakeRate           int32 // brakerate fixed default 0 [02 "Unit record"]
-	Acceleration        int32 // acceleration fixed default 0 [02 "Unit record"]
-	BankScale           int32 // bankscale fixed default 65536 (1.0) [02 "Unit record"]
-	PitchScale          int32 // pitchscale fixed default 0 [02 "Unit record"]
-	DamageModifier      int32 // damagemodifier fixed default 65536 (1.0) [02 "Unit record"]
-	MoveRate1           int32 // moverate1 fixed default twice maxvelocity just read [02 "Unit record"]
-	MoveRate2           int32 // moverate2 fixed default twice maxvelocity just read [02 "Unit record"]
-	TurnRate            int32 // turnrate integer default 0, wrapped to an unsigned 16-bit store [02 R-KEYS-01 §5]
-	Waterline           int32 // waterline integer default 0, wrapped to an unsigned 8-bit store [02 R-KEYS-01 §5]
-	MinWaterDepth       int32 // scratch-profile signed-16 minimum depth; template −10000 [02 §5 "Movement class record"][04 §6.1 R-DOC04-A]
-	MaxWaterDepth       int32 // scratch-profile signed-16 maximum depth; template 10000 [02 §5 "Movement class record"][04 §6.1 R-DOC04-A]
-	MaxSlope            int32 // scratch-profile byte slope after the ordered clamps [02 §5 "Movement class record"]
-	BadSlope            int32 // scratch-profile byte soft land-slope threshold [02 §5 "Movement class record"]
-	MaxWaterSlope       int32 // scratch-profile byte water slope copied with MaxSlope [02 §5 "Movement class record"]
-	BadWaterSlope       int32 // scratch-profile byte soft water-slope threshold [02 §5 "Movement class record"]
-	CruiseAlt           int32 // cruisealt integer default 0, wrapped to a signed 16-bit store [02 R-KEYS-01 §5]
-	TransportSize       int32 // transportsize integer default 0, wrapped to an unsigned 8-bit store [02 R-KEYS-01 §5]
-	TransportCapacity   int32 // transportcapacity integer default 0, wrapped to an unsigned 8-bit store [02 R-KEYS-01 §5]
+	MaxVelocity       int32 // maxvelocity fixed default 0 [02 "Unit record"]
+	BrakeRate         int32 // brakerate fixed default 0 [02 "Unit record"]
+	Acceleration      int32 // acceleration fixed default 0 [02 "Unit record"]
+	BankScale         int32 // bankscale fixed default 65536 (1.0) [02 "Unit record"]
+	PitchScale        int32 // pitchscale fixed default 0 [02 "Unit record"]
+	DamageModifier    int32 // damagemodifier fixed default 65536 (1.0) [02 "Unit record"]
+	MoveRate1         int32 // moverate1 fixed default twice maxvelocity just read [02 "Unit record"]
+	MoveRate2         int32 // moverate2 fixed default twice maxvelocity just read [02 "Unit record"]
+	TurnRate          int32 // turnrate integer default 0, wrapped to an unsigned 16-bit store [02 R-KEYS-01 §5]
+	Waterline         int32 // waterline integer default 0, wrapped to an unsigned 8-bit store [02 R-KEYS-01 §5]
+	MinWaterDepth     int32 // scratch-profile signed-16 minimum depth; template −10000 [02 §5 "Movement class record"][04 §6.1 R-DOC04-A]
+	MaxWaterDepth     int32 // scratch-profile signed-16 maximum depth; template 10000 [02 §5 "Movement class record"][04 §6.1 R-DOC04-A]
+	MaxSlope          int32 // scratch-profile byte slope after the ordered clamps [02 §5 "Movement class record"]
+	BadSlope          int32 // scratch-profile byte soft land-slope threshold [02 §5 "Movement class record"]
+	MaxWaterSlope     int32 // scratch-profile byte water slope copied with MaxSlope [02 §5 "Movement class record"]
+	BadWaterSlope     int32 // scratch-profile byte soft water-slope threshold [02 §5 "Movement class record"]
+	CruiseAlt         int32 // cruisealt integer default 0, wrapped to a signed 16-bit store [02 R-KEYS-01 §5]
+	TransportSize     int32 // transportsize integer default 0, wrapped to an unsigned 8-bit store [02 R-KEYS-01 §5]
+	TransportCapacity int32 // transportcapacity integer default 0, wrapped to an unsigned 8-bit store [02 R-KEYS-01 §5]
+	// TransportMaxUnits is the second count the definition may declare, read
+	// through `transportmaxunits` / `transmaxunits` (`TransMaxUnits` is the same
+	// key, matched case-insensitively), and 0 when it declares none. The
+	// recovered key table lists no parser read for the spelling
+	// [research/formats/fbi.md], but the stock data authors it and it is part of
+	// the deck: CORTSHIP writes `transportmaxunits=24` next to
+	// `transportcapacity=5` and carries 24, while ARMATLAS writes
+	// `TransMaxUnits=1` next to the same 5 and carries one because the air
+	// executor refuses a second piece onto a hold that is not empty. See
+	// TransportCountLimit for the one rule the count gates ask.
+	TransportMaxUnits   int32
 	BuildAngle          int32 // buildangle integer default 0, wrapped to an unsigned 16-bit store [02 R-P28-ANG-01R §1]
 	BuildDistance       int32 // builddistance integer default 0, wrapped to an unsigned 16-bit store [02 R-KEYS-01 §5]
 	SortBias            int32 // sortbias integer default 0, wrapped to a 16-bit store [02 R-KEYS-01 §5]
@@ -669,15 +680,18 @@ func compileUnitSection(section *formats.Section, logicalPath string, language s
 	// transportsize and transportcapacity are 8-bit stores; the capacity's
 	// reader zero-extends it before the signed load-count compare [04 §10.2].
 	//
-	// One key: `transportcapacity` is the only transport capacity retail's
-	// parser reads. `TransMaxUnits` / `transportmaxunits` are not an alias and
-	// have no recovered parser read at all [research/formats/fbi.md]; the two
-	// stock units that author one (CORTSHIP `transportmaxunits=24`, ARMATLAS
-	// `TransMaxUnits=1`) are read as a plain `transportcapacity` value, which is
-	// why CORTSHIP's 5 never limited its deck -- the script's attach calls do,
-	// not this word [04 R-AIR-01 §9][04 R-COB-03 §5].
+	// `transportmaxunits` is the deck's count limit and it is read here as one,
+	// taking the same unsigned 8-bit width as the rest of the transport group.
+	// Retail's recovered key table gives it no parser read of its own
+	// [research/formats/fbi.md], but the observable decks follow it: CORTSHIP
+	// authors `transportmaxunits=24` beside `transportcapacity=5` and carries 24,
+	// ARMATLAS authors `TransMaxUnits=1` beside `transportcapacity=5` and carries
+	// one, and reading only the capacity cannot produce either number. The key
+	// is matched case-insensitively like every other FBI key, so the three
+	// spellings the community uses are one read [fmt fbi].
 	transportSize := int32(uint8(section.IntValue("transportsize", 0)))
 	transportCapacity := int32(uint8(section.IntValue("transportcapacity", 0)))
+	transportMaxUnits := int32(uint8(section.IntValue("transportmaxunits", section.IntValue("transmaxunits", 0))))
 	// buildangle is a 16-bit store used as an UNSIGNED bound: its readers hand
 	// the 16-bit word straight to the simulation-RNG sampler and halve it with
 	// a logical shift [02 R-P28-ANG-01R §1].
@@ -868,6 +882,7 @@ func compileUnitSection(section *formats.Section, logicalPath string, language s
 		CruiseAlt:                    cruiseAlt,
 		TransportSize:                transportSize,
 		TransportCapacity:            transportCapacity,
+		TransportMaxUnits:            transportMaxUnits,
 		BuildAngle:                   buildAngle,
 		BuildDistance:                buildDistance,
 		SortBias:                     sortBias,
@@ -1054,7 +1069,51 @@ func writeUnitCanonical(u *UnitDef) []byte {
 	if u.extensionKeys&unitExtPreviewFaceOpponent != 0 {
 		fmt.Fprintf(&b, "previewfaceopponent=%t|", u.PreviewFaceOpponent)
 	}
+	// The deck's count limit enters the identity only when authored, exactly
+	// like the extension keys above, so a definition that leaves the key out
+	// keeps the digest it had. It is genuinely a simulation input -- every count
+	// gate reads it -- so a data pack that changes it must change the digest
+	// rather than silently run a different deck under the same identity
+	// [DESIGN_COMMUNITY_PATCH §5].
+	if u.TransportMaxUnits != 0 {
+		fmt.Fprintf(&b, "transportmaxunits=%d|", u.TransportMaxUnits)
+	}
 	return []byte(b.String())
+}
+
+// TransportCountLimit is the single count rule every transport gate asks: the
+// larger of the two counts the definition declares, `transportmaxunits` and
+// `transportcapacity`. Zero means the definition is not a carrier at all.
+//
+// The larger one, because either key can be the leftover. Read off the two
+// packages that ship these words:
+//
+//   - OTA CORTSHIP writes `transportcapacity=5` and `transportmaxunits=24` and
+//     the hull really holds 24; ARMTSHIP writes 20 and no maxunits and holds 20
+//     -- the pair the 1998 play guides record as "Hulks can hold 20 units while
+//     Envoys can hold 24". Only the larger of the two gives 24 and 20.
+//   - Mayhem CORTSHIP, ARMTSHIP, CORTHOVR and ARMTHOVR declare no maxunits at
+//     all and put 24, 24, 16 and 9 in the capacity; its CORMAT declares
+//     `TransMaxUnits=1` beside `transportcapacity=15`, a copy of the stock
+//     Atlas line, while its own `LoadAllUnits` script counts to a literal 15 --
+//     so 1 is the leftover there and 15 is the deck. ARMHERC pairs
+//     `TransMaxUnits=12` with capacity 12 and counts to 12.
+//
+// The one place the larger number is not the whole story is the aircraft whose
+// deck the ENGINE fills: ARMATLAS declares capacity 5 beside `TransMaxUnits=1`
+// and lifts one piece a trip, because the load executor refuses a second piece
+// onto a hold that is not empty (transportLoadGates gate 4). That gate is the
+// stricter one and it is untouched; what this number bounds is the carriers
+// whose pieces their own scripts place, and the fast leg's deck test.
+func (u *UnitDef) TransportCountLimit() int {
+	if u == nil {
+		return 0
+	}
+	limit := int(u.TransportCapacity)
+	if maxUnits := int(u.TransportMaxUnits); maxUnits > limit {
+		limit = maxUnits
+	}
+	return limit
 }
 
 // CompileUnits compiles units from the VFS. Discovery is units/*.fbi (278) — filter .fbi only

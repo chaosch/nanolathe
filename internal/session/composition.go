@@ -3283,9 +3283,10 @@ func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
 	piece := -1
 	if u := s.Units.Unit(carrier); u != nil && u.Def != nil && u.Def.CanFly {
 		// The declared deck is re-read at the commit as well as at the resolver:
-		// two Load orders resolved on one tick both saw an empty hold, so the
+		// two Load orders resolved on one tick both saw an open hold, so the
 		// second piece arrives here with the deck already full. A piece already
-		// aboard is a re-link, not a second piece.
+		// aboard is a re-link, not a second piece. The deck is the same
+		// content.UnitDef.TransportCountLimit every other gate asks.
 		alreadyAboard := false
 		for _, h := range u.Attachment.Cargo {
 			if h == cargo {
@@ -3293,7 +3294,7 @@ func (c sessionTransportCommit) AttachCargo(carrier, cargo pool.Handle) bool {
 				break
 			}
 		}
-		if deck := int(u.Def.TransportCapacity); deck > 0 && !alreadyAboard && len(u.Attachment.Cargo) >= deck {
+		if deck := u.Def.TransportCountLimit(); deck > 0 && !alreadyAboard && len(u.Attachment.Cargo) >= deck {
 			return false
 		}
 		if bridge := u.ScriptBridge(); bridge != nil {

@@ -135,25 +135,36 @@ func TestDispatchIdlesWhenTheBoxIsEmpty(t *testing.T) {
 	}
 }
 
-// A carrier already carrying is not "full": retail's count gate lives on the
-// path where the engine performs the attach, and a ground carrier's deck is its
-// script's, so a hold of three keeps taking what the box still offers.
+// A carrier already carrying is not "full" until its deck is: the count is the
+// definition's content.UnitDef.TransportCountLimit, so the fixture's hold of
+// three keeps taking what the box still offers at two aboard and stops at
+// three. Reading the deck is what keeps a script-only hull from queueing past
+// it forever.
 func TestDispatchCarrierWithCargoKeepsLoading(t *testing.T) {
-	s, carrierDef, cargoDef := dispatchFixture(t)
-	truck, _ := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(40), 0)
-	one, _ := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(40), numeric.FixedFromInt(8))
-	// Pretend the script already attached three units: nothing in the engine
-	// counts them, so the box is still the only thing that ends the pass.
-	s.Units.Unit(truck).Attachment.Cargo = []pool.Handle{one, one, one}
-	id, _ := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
-	_ = s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial})
-	s.stepTransportRoutes(1)
-	q := orders.QueueForUnit(s.Units.Unit(truck))
-	if q == nil || q.LenPrimary() != 1 {
-		t.Fatalf("carrying carrier queue: %v", q)
-	}
-	if got := q.PrimaryAt(0).ID; got != orders.Lookup(routePickupOrder) {
-		t.Fatalf("carrying carrier job = %d, want Ground_Pickup", got)
+	for _, tc := range []struct {
+		name   string
+		aboard int
+		pickup bool
+	}{
+		{"one short of the deck", 2, true},
+		{"at the deck", 3, false},
+	} {
+		s, carrierDef, cargoDef := dispatchFixture(t)
+		truck, _ := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(40), 0)
+		one, _ := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(40), numeric.FixedFromInt(8))
+		cargo := make([]pool.Handle, tc.aboard)
+		for i := range cargo {
+			cargo[i] = one
+		}
+		s.Units.Unit(truck).Attachment.Cargo = cargo
+		id, _ := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
+		_ = s.routes.Assign(id, orders.RouteMember{Handle: truck, AllocSeq: s.Units.Unit(truck).AllocationSerial})
+		s.stepTransportRoutes(1)
+		q := orders.QueueForUnit(s.Units.Unit(truck))
+		pickup := q != nil && q.LenPrimary() == 1 && q.PrimaryAt(0).ID == orders.Lookup(routePickupOrder)
+		if pickup != tc.pickup {
+			t.Fatalf("%s: pickup queued = %v, want %v (queue %v)", tc.name, pickup, tc.pickup, q)
+		}
 	}
 }
 

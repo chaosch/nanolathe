@@ -416,8 +416,9 @@ func init() { ensureTransportHandlers() }
 
 // TransportCandidateFits answers the part of the admission rule a dispatcher
 // must ask before it commits a carrier to a pickup: the carrier's own
-// `canload`, the candidate not already attached somewhere, the air executor's
-// empty-hold rule, and the size gate. Every one of these is the rule the load
+// `canload`, the candidate not already attached somewhere, the carrier's
+// declared deck (content.UnitDef.TransportCountLimit), and the size gate. Every
+// one of these is the rule the load
 // executor tests again at phase 0, read from the same definitions and the same
 // counters, so a dispatcher that asks this cannot admit something the executor
 // would then refuse.
@@ -440,18 +441,24 @@ func TransportCandidateFits(w *units.World, carrier, candidate *units.Unit) bool
 	// (transportsize 8) passes reject 5 and must still never leave the ground.
 	if candidate.Def.CantBeTransported {
 		return false
-	} // A piece rides a ground carrier only after the carrier's
-	// SCRIPT attaches it through the COB transport opcode, whose shared commit
-	// tests liveness and ownership but never a count or a size [04 R-COB-03 §5],
-	// and `Ground_Pickup` performs no capacity test of its own [04 R-AIR-01 §9].
-	// That is why stock CORTSHIP (`transportcapacity=5`) carries seven or eight
-	// cormist and ARMTSHIP (20) carries seven: the deck is the script's.
-	// The load executor's own fourth entry gate, which sits in front of every
-	// phase: an AIR carrier must present an EMPTY cargo list [04 §10.2]. That is
-	// the whole reason a stock Atlas takes one piece per trip -- once the first
-	// piece is aboard the head is not null and every later pickup is refused --
-	// and it holds whatever the hold's capacity reads.
+	}
+	// A piece rides a ground carrier only after the carrier's SCRIPT attaches it
+	// through the COB transport opcode, whose shared commit tests liveness and
+	// ownership but never a count or a size [04 R-COB-03 §5], and `Ground_Pickup`
+	// performs no capacity test of its own [04 R-AIR-01 §9]. What bounds it is
+	// the deck the definition declares, read through
+	// content.UnitDef.TransportCountLimit (the larger of `transportmaxunits` and
+	// `transportcapacity`), and asked again at admission and at the commit.
+	//
+	// The load executor's own fourth entry gate sits in front of every phase: an
+	// AIR carrier must present an EMPTY cargo list [04 §10.2]. That is what caps
+	// a stock Atlas at one piece a trip, and it is stricter than any deck number,
+	// so it stays; a script that fills a multi-piece air deck (CORMAT's
+	// `LoadAllUnits` counts to fifteen) attaches without asking this scan.
 	if carrier.Def.CanFly && len(carrier.Attachment.Cargo) > 0 {
+		return false
+	}
+	if limit := carrier.Def.TransportCountLimit(); limit > 0 && len(carrier.Attachment.Cargo) >= limit {
 		return false
 	}
 	if candidate.Attachment.Carrier != 0 {

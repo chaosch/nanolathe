@@ -1014,7 +1014,8 @@ func (s *Session) routeAirPick(r *orders.TransportRoute, u *units.Unit, inBox bo
 			dz = int64(c.Z) - int64(u.Z)
 		}
 		// The same gates the load executor applies, asked before the aircraft
-		// flies: cantbetransported, canload, an empty hold and the size byte. The
+		// flies: cantbetransported, canload, the deck's count limit and the size
+		// byte. The
 		// hull's own scan has always asked them; the air pass did not, and a piece
 		// the executor would refuse was flown to and then declined on every tick.
 		if !orders.TransportCandidateFits(s.Units, u, c) {

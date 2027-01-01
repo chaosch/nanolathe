@@ -215,7 +215,7 @@ and [04 §6.4]; the character names alone do not define those rules.
 | `MetalMake` | Metal produced while active (also used by builders) |
 | `CanCapture`, `CanReclamate` | Capture / reclaim abilities. `CanReclamate` is stored in capability bit 10, and the parser also writes capability bit 9 as a **copy of bit 10** while storing `CanResurrect` — no FBI key maps to bit 9 [02 R-KEYS-01 §1]. |
 | `IsAirBase` | Repair-pad/carrier flag |
-| `transportcapacity`, `transportsize`, `cantbetransported`, `canload` | Transport capacity and eligibility [04 R-AIR-01 §9]. `TransMaxUnits` and `TransportMaxUnits` have no recovered parser read; they are not aliases. |
+| `transportcapacity`, `transportsize`, `cantbetransported`, `canload` | Transport capacity and eligibility [04 R-AIR-01 §9]. `TransMaxUnits` and `TransportMaxUnits` have no recovered parser read; they are not aliases. This build reads the key as the deck's second count anyway (`content.UnitDef.TransportMaxUnits`, matched case-insensitively, `transmaxunits` accepted as the one non-case variant), because the numbers do not resolve without it: CORTSHIP writes `transportmaxunits=24` beside `transportcapacity=5` and holds 24, ARMATLAS writes `TransMaxUnits=1` beside 5 and lifts one per trip. The effective deck is the larger of the two (`TransportCountLimit`). |
 | `teleporter` | Parsed flag with no recovered consumer; it does not establish a teleport ability [04 R-SPEC-01 §2]. |
 
 ### Resources
