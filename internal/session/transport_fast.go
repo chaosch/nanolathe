@@ -3031,6 +3031,10 @@ func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tic
 	if attached == 0 {
 		return false
 	}
+	// The engine made the linkage, so a hull whose script owns the arm has not
+	// moved yet. Ask it once for this visit; a hull that performs its own attach
+	// is not asked twice (transport_anim.go).
+	s.playCarrierDemo(u, true, tick)
 	s.routeHoldClock(u, tick)
 	s.noteRouteState(r.ID, frame.TransportRouteLoading)
 	return true
@@ -3264,6 +3268,10 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 	for _, h := range landed {
 		s.routeDropped[h] = routeDroppedPiece{route: r.ID, tick: tick}
 	}
+	// The pieces are off the hull and the yard walk starts here; a hull whose
+	// script owns the set-down artwork has still not moved, so ask it once for
+	// this visit (transport_anim.go).
+	s.playCarrierDemo(u, false, tick)
 	s.noteRouteState(r.ID, frame.TransportRouteUnloading)
 	return true
 }

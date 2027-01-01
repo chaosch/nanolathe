@@ -401,6 +401,13 @@ type Session struct {
 	// the script's choice, exactly as retail's Ground_Unload leaves it
 	// [04 R-AIR-01 §9].
 	routeDropWait map[pool.Handle]routeDropWait
+	// carrierDemoAt is the tick each hull last played its load or set-down
+	// artwork. The Fast branch links cargo with the engine, so a hull whose
+	// script owns the arm never runs it; the drive in transport_anim.go plays
+	// it once per hand-over instead. Presentation only: it never enters a
+	// checkpoint, a save or the checksum, and a restored battle simply plays
+	// the next hand-over.
+	carrierDemoAt map[pool.Handle]uint32
 	// routeDropped remembers the pieces a route has just set down, so the yard
 	// can be swept again until they actually walk off. The walk-out fires once,
 	// on the tick the piece lands, and a piece with no legal cell that tick
