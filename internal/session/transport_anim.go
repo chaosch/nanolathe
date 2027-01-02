@@ -137,3 +137,39 @@ func (s *Session) playCarrierDemo(u *units.Unit, load bool, tick uint32) {
 	}
 	s.carrierDemoAt[u.Handle] = tick
 }
+
+// observeCarrierCargo plays the drive off the hold's own count: a hull whose
+// hold grew since the last tick lifted something and one whose hold shrank set
+// something down, whatever path did it -- a route visit, a hand box, a retail
+// order, an aircraft's own deck. The count is the one place every path agrees,
+// so no commit site has to remember to call here.
+//
+// The first sight of a hull only records its count: a restored battle or a
+// piece that arrives already loaded must not fire artwork for freight it was
+// carrying when the sample started.
+func (s *Session) observeCarrierCargo(tick uint32) {
+	if s == nil || s.Units == nil {
+		return
+	}
+	if s.carrierCargoSeen == nil {
+		s.carrierCargoSeen = make(map[pool.Handle]int)
+	}
+	for p := 0; p < pool.PlayerCount; p++ {
+		s.Units.ForEachPlayerSliceLive(p, func(u *units.Unit) {
+			if u == nil || u.Dying || u.Def == nil || !u.Def.CanLoad {
+				return
+			}
+			held := len(u.Attachment.Cargo)
+			seen, known := s.carrierCargoSeen[u.Handle]
+			if !known {
+				s.carrierCargoSeen[u.Handle] = held
+				return
+			}
+			if held == seen {
+				return
+			}
+			s.carrierCargoSeen[u.Handle] = held
+			s.playCarrierDemo(u, held > seen, tick)
+		})
+	}
+}

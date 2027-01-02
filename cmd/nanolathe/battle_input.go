@@ -222,6 +222,12 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	if b.serviceTransportRouteHold(cl, mouse, pointerModifiers, routeFrame) {
 		return
 	}
+	// The hand-drawn box is taken before the panel's capture: with the panel
+	// off and carriers selected, the press belongs to it.
+	if b.serviceHandBoxDrag(in, cl, mouse, pointerModifiers) {
+		shortcutsServiced = battleShortcutKeyboard(in).KeyDown(input.KeyEscape)
+		return
+	}
 	if b.serviceCommandDrag(in, cl, mouse, pointerModifiers) {
 		// The modern gesture already applies Escape's cancellation; applying
 		// it twice would deselect after clearing the latch.
@@ -291,6 +297,9 @@ func (b *battleSession) handleInput(in *input.State, cl *client.Client) {
 	// Reuse that verdict; direct controller samples service the same retained
 	// panel here [07 §3][07 R-WGT-01 §3].
 	if b.hud != nil && b.hud.servicePalettePointer(b, in) {
+		return
+	}
+	if b.beginHandBoxDrag(cl, mouse, pointerModifiers) {
 		return
 	}
 	if b.beginCommandDrag(cl, mouse, pointerModifiers) {

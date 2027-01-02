@@ -159,6 +159,13 @@ func TestFastLegAirCarrierKeepsWorking(t *testing.T) {
 		t.Fatalf("second load: hold %d, want 1 — the carrier stopped after one trip", got)
 	}
 }
+// An aircraft takes what its arm covers from the lamp and nothing beyond it: a
+// piece standing outside the reach is not dragged across the map, the hull flies
+// out to it instead.
+//
+// This replaces the rule that a piece was only lifted from directly under the
+// fuselage. The fast leg sweeps the arm in one pass now, so the reach is what
+// bounds a lift from the lamp, and the fuselage is not the net.
 func TestFastLegAirCarrierOnlyLiftsUnderTheFuselage(t *testing.T) {
 	s, carrierDef, cargoDef := dispatchFixture(t)
 	s.World = &world.Terrain{CellW: 16, CellH: 16, SeaLevel: 0}
@@ -173,13 +180,12 @@ func TestFastLegAirCarrierOnlyLiftsUnderTheFuselage(t *testing.T) {
 	s.Movement = movement.NewSystem(s.World, movement.Template(), movement.NewOccupancyGrid())
 	s.Movement.BindWorld(s.Units)
 
-	// Fifty-six world units apart: three and a half cells, outside the 0x30
-	// arrival radius the pass stops at, and still inside the load box.
-	plane, err := s.Units.Create(carrierDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(0))
+	// Twenty-six cells apart, well outside the arm, and inside the map.
+	plane, err := s.Units.Create(carrierDef, 0, numeric.FixedFromInt(30), 0, numeric.FixedFromInt(0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Units.Create(cargoDef, 0, 0, numeric.FixedFromInt(30), numeric.FixedFromInt(56)); err != nil {
+	if _, err := s.Units.Create(cargoDef, 0, numeric.FixedFromInt(30), 0, numeric.FixedFromInt(400)); err != nil {
 		t.Fatal(err)
 	}
 	id, err := s.routes.Create(0, routeTestBox(0, 0), routeTestBox(200, 0))
@@ -192,20 +198,11 @@ func TestFastLegAirCarrierOnlyLiftsUnderTheFuselage(t *testing.T) {
 	s.setTransportLeg(TransportLegFast)
 	u := s.Units.Unit(plane)
 
-	// Short of the radius: no lift, and the hull is sent toward the piece.
+	// On the lamp with the piece beyond the arm: nothing is lifted, and the hull
+	// is sent out to the piece instead.
 	s.stepTransportRoutes(1)
 	if got := len(u.Attachment.Cargo); got != 0 {
-		t.Fatalf("lifted from across the box: hold %d, want 0", got)
-	}
-	// Over it: the pass takes it, wherever the route decided the piece stands.
-	cand := s.routeNextLoad(s.routes.Route(id), u, true)
-	if cand == nil {
-		t.Fatal("no piece on offer")
-	}
-	u.X, u.Z = cand.X, cand.Z
-	s.stepTransportRoutes(2)
-	if got := len(u.Attachment.Cargo); got != 1 {
-		t.Fatalf("over the piece: hold %d, want 1", got)
+		t.Fatalf("lifted from beyond the arm: hold %d, want 0", got)
 	}
 }
 

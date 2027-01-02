@@ -449,8 +449,21 @@ func checkSeatWire(sc seatCodec, c *SeatCommand) error {
 			if p.Load != ([4]numeric.Fixed{}) || p.Drop != ([4]numeric.Fixed{}) {
 				return fail("transportRoute.rect", "zero rectangles on a membership change")
 			}
+		case TransportRouteHandLoad, TransportRouteHandDrop:
+			if p.RouteID != 0 {
+				return fail("transportRoute.id", "zero on a hand box: it never touches the route table")
+			}
+			if !zoneRectValid(p.Load) {
+				return fail("transportRoute.rect", "a rectangle with positive extents in world units")
+			}
+			if p.Drop != ([4]numeric.Fixed{}) {
+				return fail("transportRoute.drop", "nothing on a hand box: the operation is the direction")
+			}
+			if p.Handle == 0 || p.AllocSeq == 0 {
+				return fail("transportRoute.handle", "the carrier's handle and the allocation sequence it was created with")
+			}
 		default:
-			return fail("transportRoute.op", "an operation 0 add, 1 remove, 2 move, 3 assign or 4 unassign")
+			return fail("transportRoute.op", "an operation 0 add, 1 remove, 2 move, 3 assign, 4 unassign, 5 hand-load or 6 hand-drop")
 		}
 	case SeatCancelProduction:
 		return checkWireRef(sc, "cancelProduction.unit", c.CancelProduction.Unit, false)

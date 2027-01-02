@@ -262,7 +262,7 @@ func (b *battleSession) worldOverlayArmed(cur *frame.Frame) bool {
 	// inside the world region the executor scales. Left outside, its projected
 	// rectangle would be laid down in presented pixels and drift from the cell
 	// by the live zoom factor.
-	return b.modernDrag != nil || state.PlacementArmed() || b.cheatPlacementArmed() || b.communityReclaimSnapOverlayArmed() || (cur != nil && state.Input.ShiftHeld)
+	return b.modernDrag != nil || b.handBoxDrag != nil || state.PlacementArmed() || b.cheatPlacementArmed() || b.communityReclaimSnapOverlayArmed() || (cur != nil && state.Input.ShiftHeld)
 }
 
 // drawBuildGhost draws the armed build site the way retail does [07 §9].

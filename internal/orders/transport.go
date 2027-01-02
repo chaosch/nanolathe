@@ -450,14 +450,12 @@ func TransportCandidateFits(w *units.World, carrier, candidate *units.Unit) bool
 	// content.UnitDef.TransportCountLimit (the larger of `transportmaxunits` and
 	// `transportcapacity`), and asked again at admission and at the commit.
 	//
-	// The load executor's own fourth entry gate sits in front of every phase: an
-	// AIR carrier must present an EMPTY cargo list [04 §10.2]. That is what caps
-	// a stock Atlas at one piece a trip, and it is stricter than any deck number,
-	// so it stays; a script that fills a multi-piece air deck (CORMAT's
-	// `LoadAllUnits` counts to fifteen) attaches without asking this scan.
-	if carrier.Def.CanFly && len(carrier.Attachment.Cargo) > 0 {
-		return false
-	}
+	// A flying carrier is not held to one piece here. The retail load executor's
+	// own fourth entry gate does demand an empty cargo list from an AIR carrier
+	// [04 §10.2], and that is what caps a stock Atlas at one piece a trip, but it
+	// lives in the executor: the Fast leg reads the deck the definition declares
+	// and takes everything its arm covers in one pass, so a cormat fills its hold
+	// instead of carrying one piece per trip. Retail never comes through here.
 	if limit := carrier.Def.TransportCountLimit(); limit > 0 && len(carrier.Attachment.Cargo) >= limit {
 		return false
 	}

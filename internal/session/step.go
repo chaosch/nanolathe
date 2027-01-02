@@ -75,6 +75,12 @@ func (s *Session) stepOneSubTick(tick uint32) {
 func (s *Session) stepCommunityTickTail(tick uint32) {
 	s.stepCommunitySchema(tick)
 	s.tickTransportDeaths(tick)
+	// The hand-drawn box runs at the same tail: it was issued as a command in
+	// phase 1 and walks or works one step per tick from there.
+	s.advanceHandTransport(tick)
+	// The drive is read off the holds after every path has run, so a hand box,
+	// a route visit and a retail order all play the same artwork.
+	s.observeCarrierCargo(tick)
 	if s.Combat != nil && s.Rules.Combat != nil {
 		s.Rules.Combat.AreaIndexTick(combat.AreaVictimQuery{Service: s.Combat, World: s.Units, Terrain: s.World, Tick: tick})
 	}

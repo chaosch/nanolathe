@@ -307,6 +307,7 @@ type battleSession struct {
 	interfaceType         int
 	resourceQueueFeedback *resourceQueueFeedback // transient modern queue overlay; DESIGN_INTERFACE_HUD_INPUT §3.10
 	modernDrag            *battleCommandDrag     // modern command capture; DESIGN_INTERFACE_HUD_INPUT §3.11
+	handBoxDrag           *handBoxDrag           // hand-drawn Load/Unload box; battle_transport_hand.go
 	formations            []*formationLine       // the released attack-formation lines kept on the map, one per drawn command (battle_command_drag.go)
 	// The transport route list: the HUD panel owns the pairs, not the units the
 	// player happens to have selected (battle_route_panel.go). routeArmedRow is

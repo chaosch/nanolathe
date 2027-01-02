@@ -408,6 +408,17 @@ type Session struct {
 	// checkpoint, a save or the checksum, and a restored battle simply plays
 	// the next hand-over.
 	carrierDemoAt map[pool.Handle]uint32
+	// carrierCargoSeen is the hold count each hull had at the last sample. The
+	// drive is played off the difference, so every path that loads or unloads
+	// gets the artwork without calling for it (transport_anim.go). Presentation
+	// only: it never enters a checkpoint, a save or the checksum.
+	carrierCargoSeen map[pool.Handle]int
+	// handTransports is the hand-drawn box work in flight: one record per
+	// rectangle a player drew with Load or Unload armed over a selected carrier.
+	// A job travels to the box, works it once, and is dropped; it is never
+	// saved, because the command that made it is in the recording and replays
+	// into the same record on the same tick (transport_hand.go).
+	handTransports []*handTransportJob
 	// routeDropped remembers the pieces a route has just set down, so the yard
 	// can be swept again until they actually walk off. The walk-out fires once,
 	// on the tick the piece lands, and a piece with no legal cell that tick

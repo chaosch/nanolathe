@@ -73,8 +73,14 @@ func TestRouteHoldOpenAsksTheCountLimit(t *testing.T) {
 		{"stock CORTSHIP at its deck", 5, 24, 24, false, false},
 		{"mayhem CORMAT with fourteen", 15, 1, 14, false, true},
 		{"mayhem CORMAT with fifteen", 15, 1, 15, false, false},
-		{"stock ARMATLAS with its one piece", 5, 1, 1, true, false},
+		// The fast leg reads the declared deck whatever the hull does with it: an
+		// aircraft that declares 5 keeps working its hold past the first piece.
+		// The retail leg's air gate, which caps a stock ARMATLAS at one piece a
+		// trip, is not this function and is untouched.
+		{"stock ARMATLAS with its one piece", 5, 1, 1, true, true},
 		{"stock ARMATLAS empty", 5, 1, 0, true, true},
+		{"stock ARMATLAS at its deck", 5, 1, 5, true, false},
+		{"mayhem CORMAT flying with one aboard", 15, 1, 1, true, true},
 	} {
 		carrier := carrierWith(tc.capacity, tc.maxUnits, tc.aboard)
 		carrier.Def.CanFly = tc.flying

@@ -95,11 +95,7 @@ const (
 
 // routeHoldOpen reports whether a hull's hold can take another piece at all.
 //
-// Two gates, and they answer different questions.
-//   - A flying carrier must present an EMPTY hold, the air load executor's
-//     fourth entry gate [04 §10.2]: an aircraft lifts one piece a trip. This is
-//     what caps ARMATLAS, which declares a capacity of 5 and a maxunits of 1.
-//   - Every carrier's declared deck caps it: content.UnitDef.TransportCountLimit,
+// The one gate that remains is the declared deck: content.UnitDef.TransportCountLimit,
 //     the larger of `transportmaxunits` and `transportcapacity`. It is asked
 //     here as well as in the candidate scan because the scan is not the only way
 //     a piece can come aboard: a carrier whose script answers the pickup
@@ -107,11 +103,14 @@ const (
 //     past its deck is what filled a five-capacity hull with eighteen pieces and
 //     then never left the lamp. CORTSHIP declares 24 and the hull really holds
 //     24; a definition that declares no deck keeps its script's own.
+// The air load executor's fourth entry gate -- an aircraft lifts one piece a
+// trip, which caps a stock ARMATLAS at one -- belongs to the retail leg and is
+// untouched there. The fast leg reads the deck its content declares instead: a
+// MOD hull that puts 15 pieces on a flying hold and comments canload out runs
+// its own arms, and a hold that stops at the first piece is not what its content
+// says it is. A definition that declares no deck keeps the retail answer.
 func routeHoldOpen(u *units.Unit) bool {
 	if u == nil || u.Def == nil || !u.Def.CanLoad {
-		return false
-	}
-	if u.Def.CanFly && len(u.Attachment.Cargo) > 0 {
 		return false
 	}
 	if deck := u.Def.TransportCountLimit(); deck > 0 && len(u.Attachment.Cargo) >= deck {
@@ -3031,10 +3030,6 @@ func (s *Session) routeAttachEngine(u *units.Unit, r *orders.TransportRoute, tic
 	if attached == 0 {
 		return false
 	}
-	// The engine made the linkage, so a hull whose script owns the arm has not
-	// moved yet. Ask it once for this visit; a hull that performs its own attach
-	// is not asked twice (transport_anim.go).
-	s.playCarrierDemo(u, true, tick)
 	s.routeHoldClock(u, tick)
 	s.noteRouteState(r.ID, frame.TransportRouteLoading)
 	return true
@@ -3268,10 +3263,6 @@ func (s *Session) routeDropEngine(u *units.Unit, r *orders.TransportRoute, tick 
 	for _, h := range landed {
 		s.routeDropped[h] = routeDroppedPiece{route: r.ID, tick: tick}
 	}
-	// The pieces are off the hull and the yard walk starts here; a hull whose
-	// script owns the set-down artwork has still not moved, so ask it once for
-	// this visit (transport_anim.go).
-	s.playCarrierDemo(u, false, tick)
 	s.noteRouteState(r.ID, frame.TransportRouteUnloading)
 	return true
 }

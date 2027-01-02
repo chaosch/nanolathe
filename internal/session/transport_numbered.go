@@ -1053,11 +1053,12 @@ func (s *Session) routeAirLift(u *units.Unit, r *orders.TransportRoute, c *units
 }
 
 // routeAirJob is one step of a flying carrier: the load lamp, then the piece,
-// then the drop lamp. Neither end is skipped -- a lift happens over the piece and
+// then the drop lamp. Neither end is skipped -- a lift happens under the arm and
 // nowhere else, and a release happens over the aircraft's own drop stop and
-// nowhere else. An aircraft carries one piece a trip, so the cycle is short:
-// lamp, piece, lamp. This is the one path every route uses; only the lamps
-// themselves differ between a battle and a preview.
+// nowhere else. On the fast leg the hold takes everything the arm covers in one
+// pass, so the cycle is lamp, the whole row, drop; retail keeps its one piece a
+// trip. This is the one path every route uses; only the lamps themselves differ
+// between a battle and a preview.
 func (s *Session) routeAirJob(u *units.Unit, r *orders.TransportRoute, tick uint32, slot routeSlot) bool {
 	if u == nil || u.Def == nil || r == nil {
 		return false
@@ -1089,7 +1090,42 @@ func (s *Session) routeAirJob(u *units.Unit, r *orders.TransportRoute, tick uint
 		}
 		s.routeAirRun[u.Handle] = true
 	}
-	c := s.routeAirCargo(r, u)
+	// Fast leg: everything the arm covers goes aboard in this one pass, not one
+	// piece a trip. The loop asks the aircraft's own pick again after each lift,
+	// so a row of pieces standing at the lamp all leave the ground on the tick
+	// the hull arrives and the whole lift plays as one animation (the demo is
+	// sampled from the hold's count). The declared deck is what ends the sweep.
+	//
+	// It deliberately does not go through the ground leg's batch loader: that
+	// one marks a candidate refused when its attach fails, and a refusal recorded
+	// on this path took every piece of the route out of the scan, which is what
+	// an aircraft that stopped loading altogether looked like.
+	lifted := 0
+	var c *units.Unit
+	for routeHoldOpen(u) {
+		c = s.routeAirCargo(r, u)
+		if c == nil {
+			break
+		}
+		dx := int64(c.X) - int64(u.X)
+		dz := int64(c.Z) - int64(u.Z)
+		over := int64(routeOverheadWorld)
+		if dx*dx+dz*dz > over*over {
+			// Out of the hover footprint: fly to it and lift on arrival, which is
+			// the same cycle one piece at a time.
+			break
+		}
+		if !s.routeAirLift(u, r, c, tick) {
+			// The attach was refused; the piece keeps its place and the hull is
+			// done for this tick rather than spinning on it.
+			c = nil
+			break
+		}
+		lifted++
+	}
+	if lifted > 0 {
+		return true
+	}
 	if c == nil {
 		// Nothing to lift and nothing beside the arm: wave the idle pieces in,
 		// the same call a hull makes from its berth. The mark is near the

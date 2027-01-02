@@ -271,7 +271,7 @@ func foldSelectionAggregate(page *frame.CommandPageView, f *frame.Frame, cat *co
 		page.CanReclaim = page.CanReclaim || def.CanReclamate
 		page.CanCapture = page.CanCapture || def.CanCapture
 		page.CanRepair = page.CanRepair || def.CanReclamate
-		page.IsTransport = page.IsTransport || def.CanLoad
+		page.IsTransport = page.IsTransport || def.CarriesFreight()
 		page.CanBlast = page.CanBlast || def.CanDGun
 	}
 }

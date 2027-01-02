@@ -13,6 +13,7 @@ import (
 	"github.com/nanolathe-gg/nanolathe/internal/pool"
 	"github.com/nanolathe-gg/nanolathe/internal/sim/numeric"
 	"github.com/nanolathe-gg/nanolathe/internal/units"
+	"github.com/nanolathe-gg/nanolathe/internal/world"
 )
 
 // TransportRoutes is the authoritative route table, for publication, the save
@@ -322,8 +323,57 @@ func routeRectOf(w [4]numeric.Fixed) orders.RouteRect {
 // The command is a simulation mutation bound to a tick, and it happens before
 // the dispatch pass of that tick, so every client reaches the same table from
 // the same stream.
+// clearBoxFeatures tears down every removable feature the rectangle covers and
+// plays the disappearance artwork once per object, at the object's own cell. The
+// teardown is the ordinary one, so an indestructible definition is left standing
+// and a fringe cell is cleared through its anchor.
+func (s *Session) clearBoxFeatures(box orders.RouteRect, tick uint32) {
+	if s == nil || s.World == nil || box.Empty() {
+		return
+	}
+	// The rectangle is in world units and the plot is addressed in cells, one
+	// cell being sixteen map pixels: WorldToCell is the only conversion allowed
+	// here, and an inline shift would look at a patch of ground sixteen times the
+	// size of the one the player drew.
+	minX, minZ := world.WorldToCell(box.X), world.WorldToCell(box.Z)
+	maxX, maxZ := world.WorldToCell(box.X+box.W-1), world.WorldToCell(box.Z+box.H-1)
+	for cz := minZ; cz <= maxZ; cz++ {
+		for cx := minX; cx <= maxX; cx++ {
+			ax, az, ok := s.World.ClearFeatureAt(cx, cz)
+			if !ok {
+				continue
+			}
+			// The artwork lands on the anchor cell at its own ground height, so a
+			// footprint's fringe rows do not each fire an artwork of their own.
+			cell := world.CellSize()
+			fx := world.CellToWorld(ax) + cell/2
+			fz := world.CellToWorld(az) + cell/2
+			y := s.World.HeightAt(fx, fz)
+			if y < 0 {
+				y = 0
+			}
+			s.routeTransportBurst(tick, routeTransportLoadBurstArt, fx, y, fz)
+		}
+	}
+}
+
 func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8, tick uint32) {
-	_ = tick
+	// The hand-drawn box rides this command and nothing else: one carrier, one
+	// rectangle, one pass. It travels to the box and works it once, so it never
+	// enters the route table, takes no berth and leaves the running routes'
+	// lamps alone -- which is why it returns before the berth pass below.
+	if c.Op == TransportRouteHandLoad || c.Op == TransportRouteHandDrop {
+		// The drop box is a claim on the ground under it: what stands there that
+		// can be torn down is torn down, so the pieces have ground to stand on.
+		// A load box claims nothing -- the freight walks to the hull by itself,
+		// and clearing the box a lift was drawn over levelled the scenery for a
+		// job that never needed it.
+		if c.Op == TransportRouteHandDrop {
+			s.clearBoxFeatures(c.Drop, tick)
+		}
+		s.StartHandTransport(issuer, c.Member, c.Load, c.Op == TransportRouteHandLoad, tick)
+		return
+	}
 	// The berth of every hull on the route is settled here, once, when the route
 	// or its roster changes -- never searched for again while it runs.
 	defer s.routeLockAllBerths()
@@ -332,6 +382,10 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		if c.Route != 0 {
 			return
 		}
+		// Drawing the drop box is the claim, whether or not a route is created on
+		// it: the same pair drawn again still clears what has grown back under it,
+		// so the clear sits before the duplicate check below.
+		s.clearBoxFeatures(c.Drop, tick)
 		// The same pair of boxes drawn twice is the same route: the gesture
 		// hands its carriers to the route already standing on those cells
 		// instead of stacking a second one over it, so two identical boxes can
@@ -377,6 +431,9 @@ func (s *Session) applyTransportRoute(c HumanTransportRouteCommand, issuer uint8
 		// the other routes keep the lamps they were given.
 		s.routeClearRouteBerths(c.Route)
 		_ = s.routes.SetRectangles(c.Route, c.Load, c.Drop)
+		// The drop rectangle moved, so the ground it now covers is claimed the
+		// same way the rectangle that created the route claimed its own.
+		s.clearBoxFeatures(c.Drop, tick)
 	case TransportRouteAssign:
 		r := s.routes.Route(c.Route)
 		if r == nil || r.Owner != issuer {

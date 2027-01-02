@@ -316,7 +316,7 @@ func cursorForActor(latch input.Latch, u *units.Unit, h CursorHover, sel CursorS
 		return render.CursorTooFar
 
 	case input.LatchUnload:
-		if !def.CanLoad {
+		if !def.CarriesFreight() {
 			return render.CursorNormal
 		}
 		return render.CursorUnload
@@ -579,7 +579,7 @@ func underConstruction(t *units.Unit) bool {
 // canCarry is the transport admission gate for the shape only; the full
 // capacity/size admission lives in the order path [04 §10.2].
 func canCarry(def *content.UnitDef, t *units.Unit) bool {
-	if !def.CanLoad || t == nil || t.Def == nil {
+	if !def.CarriesFreight() || t == nil || t.Def == nil {
 		return false
 	}
 	return !t.Def.CantBeTransported

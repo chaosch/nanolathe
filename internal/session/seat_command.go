@@ -431,6 +431,15 @@ const (
 	// TransportRouteUnassign removes one carrier, matched by Handle and
 	// AllocSeq exactly.
 	TransportRouteUnassign uint8 = 4
+	// TransportRouteHandLoad and TransportRouteHandDrop are the hand-drawn box:
+	// the selected carrier travels to the rectangle in Load, lifts what stands
+	// in it -- or sets its whole hold down in it -- once, and the job ends
+	// there. One carrier, one command: a selection of three hulls is three
+	// commands on the same tick, each with its own rectangle and its own
+	// carrier. Route is zero, so a hand box never touches the route table and
+	// never carries a berth or a lamp.
+	TransportRouteHandLoad uint8 = 5
+	TransportRouteHandDrop uint8 = 6
 )
 
 // TransportRoutePayload is kind 51: one transport route operation. The four

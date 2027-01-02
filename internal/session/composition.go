@@ -3360,19 +3360,25 @@ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z num
 	// EndTransport). The callback is queued on every accepted release below and
 	// on nothing else -- a refused site must not raise the hook while the piece
 	// is still aboard.
+	//
+	// It is queued with the wake barrier, not as a plain deferred start. Retail
+	// labels this callback D with wake=1, and the load side already does the same
+	// for BeginTransport: a script thread parked on a wait is only reachable
+	// through that barrier, so a plain deferral left the hang piece down where
+	// BeginTransport had put it -- the set-down landed and nothing came back up.
 	var bridge *cob.CallbackBridge
 	if c := s.Units.Unit(carrier); c != nil && c.Def != nil && c.Def.CanFly {
 		bridge = c.ScriptBridge()
 		if ok, _ := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z); ok {
 			if bridge != nil {
-				bridge.Deferred("EndTransport", nil, nil)
+				bridge.DeferredWake("EndTransport", nil, nil)
 			}
 			return true
 		}
 	}
 	if ok, _ := s.Movement.TryUnload(s.Units, carrier, cargo, x, z); ok {
 		if bridge != nil {
-			bridge.Deferred("EndTransport", nil, nil)
+			bridge.DeferredWake("EndTransport", nil, nil)
 		}
 		return true
 	}
@@ -3382,7 +3388,7 @@ func (c sessionTransportCommit) DetachCargo(carrier, cargo pool.Handle, x, z num
 	// refuses open water.
 	ok, why := s.Movement.TryUnloadLoose(s.Units, carrier, cargo, x, z)
 	if ok && bridge != nil {
-		bridge.Deferred("EndTransport", nil, nil)
+		bridge.DeferredWake("EndTransport", nil, nil)
 	}
 	if !ok {
 		sessionUnloadRefusals++

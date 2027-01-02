@@ -37,7 +37,16 @@ func (b *battleSession) updateCursor(cl *client.Client) {
 	// The footer's pointer record is written by the same per-frame pointer
 	// pass, and by nothing else [07 R-HUD-03 §1].
 	b.updateFooterHover(mx, my)
-	cursors.SetIndex(b.cursorShapeAt(b.battleState().Input.Latch, mx, my))
+	shape := b.cursorShapeAt(b.battleState().Input.Latch, mx, my)
+	// The hand transport gesture owns the pointer outright: while its rectangle
+	// is being drawn, and while a LOAD/UNLOAD latch is armed over a selection
+	// that can carry freight, the shape is the transport one. The chooser's
+	// per-actor rows answer a different question -- what an armed click on the
+	// unit under the pointer would do -- while a box is drawn over open ground.
+	if s, ok := b.handTransportCursor(); ok {
+		shape = s
+	}
+	cursors.SetIndex(shape)
 }
 
 // cursorShapeAt is the shape the chooser gives for the pointer's own position

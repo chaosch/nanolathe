@@ -129,6 +129,30 @@ func (t *Terrain) densePackTeardown(anchorX, anchorZ int32, footX, footZ int32) 
 	return true
 }
 
+// ClearFeatureAt tears one plot feature down through the ordinary teardown and
+// answers the anchor cell it removed, so a caller can play the disappearance
+// artwork where the object stood rather than where the cell it sampled sits. A
+// fringe cell resolves to its anchor first. An indestructible definition, a void
+// cell and a cell with no feature are all refused, which is the same answer the
+// teardown itself gives.
+func (t *Terrain) ClearFeatureAt(cx, cz int32) (int32, int32, bool) {
+	if t == nil {
+		return 0, 0, false
+	}
+	cell := t.PlotAt(cx, cz)
+	if cell == nil {
+		return 0, 0, false
+	}
+	ax, az := cx, cz
+	if cell.Feature() == PlotFeatureFringe {
+		ax, az = cx+int32(cell.AnchorDXSigned()), cz+int32(cell.AnchorDZSigned())
+	}
+	if !t.tearDownFeatureAt(cx, cz) {
+		return 0, 0, false
+	}
+	return ax, az, true
+}
+
 // tearDownFeatureAt is the teardown routine of [05 R-FEAT-01 §4] restricted to
 // the ordinary placement path and the plot writes this package owns. This
 // path refuses indestructible features. Retail also has separate forced
